@@ -22,7 +22,6 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.TextView
-import androidx.core.app.NotificationCompat
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
@@ -73,11 +72,17 @@ class ScreenTranslateService : Service() {
 
     private fun startCapture(intent: Intent) {
         createChannel()
-        startForeground(19, NotificationCompat.Builder(this, CHANNEL)
-            .setSmallIcon(R.drawable.ic_stat_translate)
+        // minSdk is 26, so use the platform Notification.Builder with the
+        // notification channel created above. The framework icon avoids an
+        // app R.drawable lookup and keeps this notification build independent
+        // of custom drawable resource generation.
+        val notification = Notification.Builder(this, CHANNEL)
+            .setSmallIcon(android.R.drawable.ic_menu_view)
             .setContentTitle("屏幕实时翻译器正在运行")
             .setContentText("正在识别翻译框内的文字")
-            .setOngoing(true).build())
+            .setOngoing(true)
+            .build()
+        startForeground(19, notification)
         val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
         @Suppress("DEPRECATION")
         val data = if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra(EXTRA_DATA, Intent::class.java) else intent.getParcelableExtra(EXTRA_DATA)
