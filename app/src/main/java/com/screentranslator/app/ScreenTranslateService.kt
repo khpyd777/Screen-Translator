@@ -74,7 +74,7 @@ class ScreenTranslateService : Service() {
     private fun startCapture(intent: Intent) {
         createChannel()
         startForeground(19, NotificationCompat.Builder(this, CHANNEL)
-            .setSmallIcon(android.R.drawable.ic_menu_translate)
+            .setSmallIcon(R.drawable.ic_stat_translate)
             .setContentTitle("屏幕实时翻译器正在运行")
             .setContentText("正在识别翻译框内的文字")
             .setOngoing(true).build())

@@ -2,11 +2,13 @@ package com.screentranslator.app
 
 import android.app.Activity
 import android.content.Intent
+import android.content.Context
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
@@ -68,7 +70,7 @@ private fun TranslatorHome(activity: MainActivity) {
                         activity.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${activity.packageName}")))
                         status = "请允许显示在其他应用上层，然后返回并再次点击开始"
                     } else {
-                        val manager = activity.getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                        val manager = activity.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
                         captureLauncher.launch(manager.createScreenCaptureIntent())
                     }
                 }, modifier = Modifier.fillMaxWidth()) { Text("开始翻译") }
