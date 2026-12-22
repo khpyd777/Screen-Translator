@@ -80,8 +80,8 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun TranslatorHome(activity: MainActivity) {
-    var online by remember { mutableStateOf(false) }
-    var opacity by remember { mutableFloatStateOf(0.76f) }
+    var online by remember { mutableStateOf(true) }
+    var opacity by remember { mutableFloatStateOf(0.88f) }
     var status by remember { mutableStateOf("准备就绪") }
 
     val captureLauncher = rememberLauncherForActivityResult(
@@ -195,7 +195,7 @@ private fun TranslatorHome(activity: MainActivity) {
                     }
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        "拖动顶部玻璃栏移动识别区域，拖动右下角调整大小。系统按文字段落识别，译文贴近原文位置显示。",
+                        "拖动顶部液态玻璃栏移动识别区域，拖动右下角调整大小。系统逐行识别并翻译，减少译文错位和重叠。",
                         color = MutedInk,
                         fontSize = 13.sp,
                         lineHeight = 20.sp
@@ -221,7 +221,7 @@ private fun TranslatorHome(activity: MainActivity) {
                     }
                     Text(
                         if (online) {
-                            "在线优先：并行请求在线翻译，网络超时或失败时自动回退到离线模型。"
+                            "在线优先：优先在线翻译以缩短首次等待；网络失败时回退到离线模型。首次离线使用仍需下载语言模型。"
                         } else {
                             "离线优先：使用本机 ML Kit 模型，首次使用需下载英文/日文模型；之后可离线翻译。"
                         },
@@ -240,9 +240,9 @@ private fun TranslatorHome(activity: MainActivity) {
                     Slider(
                         value = opacity,
                         onValueChange = { opacity = it },
-                        valueRange = 0.35f..0.8f
+                        valueRange = 0.45f..0.92f
                     )
-                    Text("透明度上限设为 80%，尽量保留穿透操作空间；部分系统可能仍会限制透明悬浮窗触控。", color = MutedInk, fontSize = 11.sp)
+                    Text("调节译文层透明度；玻璃标题栏保持高透亮度，便于拖动和查看状态。", color = MutedInk, fontSize = 11.sp)
                 }
 
                 Button(

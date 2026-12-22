@@ -28,7 +28,7 @@ class TranslatorEngine(private val onlineMode: Boolean) {
         if (text.isBlank()) return text
         if (onlineMode) {
             val online = try { onlineTranslate(text, japaneseSource) } catch (_: Exception) { null }
-            if (!online.isNullOrBlank()) return online
+            if (!online.isNullOrBlank() && !online.equals(text, ignoreCase = true)) return online
         }
         return try {
             val client = translator(japaneseSource)
@@ -51,7 +51,8 @@ class TranslatorEngine(private val onlineMode: Boolean) {
         require(text.length <= 450) { "Text exceeds online endpoint limit" }
         val source = if (japaneseSource) "ja" else "en"
         val encoded = URLEncoder.encode(text, "UTF-8")
-        val url = URL("https://api.mymemory.translated.net/get?q=$encoded&langpair=$source|zh-CN")
+        val pair = URLEncoder.encode("$source|zh-CN", "UTF-8")
+        val url = URL("https://api.mymemory.translated.net/get?q=$encoded&langpair=$pair")
         val connection = (url.openConnection() as HttpURLConnection).apply {
             connectTimeout = 4500
             readTimeout = 5500
