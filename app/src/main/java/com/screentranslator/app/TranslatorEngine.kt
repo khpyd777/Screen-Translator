@@ -6,11 +6,15 @@ import com.google.mlkit.nl.translate.TranslateLanguage
 import com.google.mlkit.nl.translate.Translation
 import com.google.mlkit.nl.translate.Translator
 import com.google.mlkit.nl.translate.TranslatorOptions
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
@@ -18,18 +22,36 @@ import java.net.URLEncoder
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
-/** Online translation with a synchronized, reusable on-device ML Kit fallback. */
+/**
+ * Online-first translation with an on-device ML Kit fallback.
+ * Online calls are deliberately short so a slow public endpoint cannot freeze the overlay.
+ * The first offline translation can take longer while ML Kit downloads its language model.
+ */
 class TranslatorEngine(private val onlineMode: Boolean) {
     private var english: Translator? = null
     private var japanese: Translator? = null
-    private val modelMutex = Mutex()
+    private val englishMutex = Mutex()
+    private val japaneseMutex = Mutex()
+
+    @Volatile
+    var onStatus: ((String) -> Unit)? = null
 
     suspend fun translate(text: String, japaneseSource: Boolean): String {
-        if (text.isBlank()) return text
+        if (text.isBlank()) return ""
+
         if (onlineMode) {
-            val online = try { onlineTranslate(text, japaneseSource) } catch (_: Exception) { null }
-            if (!online.isNullOrBlank() && !online.equals(text, ignoreCase = true)) return online
+            val online = withTimeoutOrNull(1400L) {
+                try {
+                    onlineTranslate(text, japaneseSource)
+                } catch (_: Exception) {
+                    null
+                }
+            }
+            if (!online.isNullOrBlank() && !online.equals(text, ignoreCase = true)) {
+                return online
+            }
         }
+
         return try {
             val client = translator(japaneseSource)
             suspendCancellableCoroutine { continuation ->
@@ -40,22 +62,64 @@ class TranslatorEngine(private val onlineMode: Boolean) {
                     .addOnFailureListener { error ->
                         if (continuation.isActive) continuation.resumeWithException(error)
                     }
-            }
-        } catch (_: Exception) {
-            text
+            }.trim().takeIf { it.isNotBlank() && !it.equals(text, ignoreCase = true) }.orEmpty()
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            onStatus?.invoke("离线翻译暂不可用，请检查语言模型")
+            ""
         }
     }
 
     private suspend fun onlineTranslate(text: String, japaneseSource: Boolean): String = withContext(Dispatchers.IO) {
-        // Public MyMemory requests are kept short; long paragraphs fall back to the local model.
+        runInterruptible {
+            val source = if (japaneseSource) "ja" else "en"
+            runCatching { googleQuickTranslate(text, source) }.getOrNull()
+                ?.takeIf { it.isNotBlank() }
+                ?: myMemoryTranslate(text, source)
+        }
+    }
+
+    /** Fast Google web endpoint; it is public but undocumented and may be rate-limited. */
+    private fun googleQuickTranslate(text: String, source: String): String? {
+        if (text.length > 420) return null
+        val encoded = URLEncoder.encode(text, "UTF-8")
+        val url = URL(
+            "https://translate.googleapis.com/translate_a/single?client=gtx&sl=$source&tl=zh-CN&dt=t&q=$encoded"
+        )
+        val connection = (url.openConnection() as HttpURLConnection).apply {
+            connectTimeout = 650
+            readTimeout = 800
+            requestMethod = "GET"
+            setRequestProperty("Accept", "application/json")
+            setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android) ScreenTranslator/1.2")
+        }
+        try {
+            if (connection.responseCode !in 200..299) return null
+            val body = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val root = JSONArray(body)
+            val segments = root.optJSONArray(0) ?: return null
+            val translated = buildString {
+                for (index in 0 until segments.length()) {
+                    val segment = segments.optJSONArray(index) ?: continue
+                    append(segment.optString(0))
+                }
+            }.trim()
+            translated.takeIf { it.isNotBlank() && !it.equals(text, ignoreCase = true) }
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    /** MyMemory backup endpoint, also time-bounded. */
+    private fun myMemoryTranslate(text: String, source: String): String {
         require(text.length <= 450) { "Text exceeds online endpoint limit" }
-        val source = if (japaneseSource) "ja" else "en"
         val encoded = URLEncoder.encode(text, "UTF-8")
         val pair = URLEncoder.encode("$source|zh-CN", "UTF-8")
         val url = URL("https://api.mymemory.translated.net/get?q=$encoded&langpair=$pair")
         val connection = (url.openConnection() as HttpURLConnection).apply {
-            connectTimeout = 4500
-            readTimeout = 5500
+            connectTimeout = 550
+            readTimeout = 700
             requestMethod = "GET"
             setRequestProperty("Accept", "application/json")
             setRequestProperty("User-Agent", "ScreenTranslator/1.2 Android")
@@ -82,11 +146,13 @@ class TranslatorEngine(private val onlineMode: Boolean) {
     private suspend fun translator(japaneseSource: Boolean): Translator {
         val current = if (japaneseSource) japanese else english
         if (current != null) return current
+        val mutex = if (japaneseSource) japaneseMutex else englishMutex
 
-        return modelMutex.withLock {
+        return mutex.withLock {
             val existing = if (japaneseSource) japanese else english
             if (existing != null) return@withLock existing
 
+            onStatus?.invoke(if (japaneseSource) "首次准备日文离线模型" else "首次准备英文离线模型")
             val options = TranslatorOptions.Builder()
                 .setSourceLanguage(if (japaneseSource) TranslateLanguage.JAPANESE else TranslateLanguage.ENGLISH)
                 .setTargetLanguage(TranslateLanguage.CHINESE)
@@ -107,6 +173,7 @@ class TranslatorEngine(private val onlineMode: Boolean) {
                 throw error
             }
             if (japaneseSource) japanese = created else english = created
+            onStatus?.invoke("离线语言模型已就绪")
             created
         }
     }

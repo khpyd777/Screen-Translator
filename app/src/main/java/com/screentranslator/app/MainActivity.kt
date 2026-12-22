@@ -11,8 +11,15 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,6 +39,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -40,14 +48,12 @@ import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.lightColorScheme
+import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -64,16 +70,19 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 
-private val Ink = Color(0xFF202640)
-private val MutedInk = Color(0xFF65708D)
-private val Violet = Color(0xFF6257B7)
-private val GlassWhite = Color.White.copy(alpha = 0.60f)
+private val Night = Color(0xFF080D1B)
+private val NightBlue = Color(0xFF101B35)
+private val Ink = Color(0xFFF3F6FF)
+private val Muted = Color(0xFFADB9D3)
+private val Violet = Color(0xFF9A8BFF)
+private val Cyan = Color(0xFF7ADAF2)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.statusBarColor = android.graphics.Color.rgb(235, 239, 255)
-        window.navigationBarColor = android.graphics.Color.rgb(235, 239, 255)
+        window.statusBarColor = android.graphics.Color.rgb(8, 13, 27)
+        window.navigationBarColor = android.graphics.Color.rgb(8, 13, 27)
+        window.decorView.systemUiVisibility = 0
         setContent { TranslatorHome(this) }
     }
 }
@@ -96,18 +105,29 @@ private fun TranslatorHome(activity: MainActivity) {
                 putExtra(ScreenTranslateService.EXTRA_OPACITY, opacity)
             }
             ContextCompat.startForegroundService(activity, service)
-            status = "翻译服务已启动 · 自由框模式"
+            status = "服务已启动 · 只识别自由框内部"
         } else {
             status = "未授予屏幕录制权限"
         }
     }
 
+    val transition = rememberInfiniteTransition(label = "ambient-glass")
+    val glow by transition.animateFloat(
+        initialValue = 0.24f,
+        targetValue = 0.52f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(2600, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "glow"
+    )
+
     MaterialTheme(
-        colorScheme = lightColorScheme(
+        colorScheme = darkColorScheme(
             primary = Violet,
             onPrimary = Color.White,
-            background = Color(0xFFEFF2FF),
-            surface = Color(0xFFF7F8FF),
+            background = Night,
+            surface = Color(0xFF17233B),
             onSurface = Ink
         )
     ) {
@@ -116,23 +136,20 @@ private fun TranslatorHome(activity: MainActivity) {
                 .fillMaxSize()
                 .background(
                     Brush.linearGradient(
-                        colors = listOf(
-                            Color(0xFFF8F5FF),
-                            Color(0xFFE8EEFF),
-                            Color(0xFFF4F0FF)
-                        )
+                        listOf(Night, NightBlue, Color(0xFF211B43), Color(0xFF0A1429))
                     )
                 )
         ) {
-            // Soft light pools create a glass-like depth without expensive real-time blur.
+            // Ambient color fields behind translucent controls create depth without
+            // continuously blurring the entire screen (which is expensive on phones).
             Box(
                 Modifier
                     .align(Alignment.TopEnd)
-                    .offset(x = 68.dp, y = (-42).dp)
-                    .size(230.dp)
+                    .offset(x = 90.dp, y = (-56).dp)
+                    .size(270.dp)
                     .background(
                         Brush.radialGradient(
-                            listOf(Color(0xFFB9C7FF).copy(alpha = 0.65f), Color.Transparent)
+                            listOf(Color(0xFF6B7EF2).copy(alpha = glow), Color(0xFF6B7EF2).copy(alpha = 0.03f), Color.Transparent)
                         ),
                         CircleShape
                     )
@@ -140,11 +157,11 @@ private fun TranslatorHome(activity: MainActivity) {
             Box(
                 Modifier
                     .align(Alignment.BottomStart)
-                    .offset(x = (-78).dp, y = 54.dp)
-                    .size(250.dp)
+                    .offset(x = (-100).dp, y = 90.dp)
+                    .size(290.dp)
                     .background(
                         Brush.radialGradient(
-                            listOf(Color(0xFFE7C9FF).copy(alpha = 0.62f), Color.Transparent)
+                            listOf(Color(0xFF9B64E7).copy(alpha = glow), Color(0xFF9B64E7).copy(alpha = 0.02f), Color.Transparent)
                         ),
                         CircleShape
                     )
@@ -155,189 +172,148 @@ private fun TranslatorHome(activity: MainActivity) {
                     .fillMaxSize()
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp, vertical = 18.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+                verticalArrangement = Arrangement.spacedBy(15.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Surface(
-                        shape = RoundedCornerShape(20.dp),
-                        color = Color.White.copy(alpha = 0.67f),
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.95f)),
-                        shadowElevation = 8.dp
+                        shape = RoundedCornerShape(21.dp),
+                        color = Color.White.copy(alpha = 0.10f),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.45f)),
+                        shadowElevation = 18.dp
                     ) {
-                        Box(Modifier.size(54.dp), contentAlignment = Alignment.Center) {
-                            Icon(
-                                Icons.Default.Translate,
-                                contentDescription = null,
-                                tint = Violet,
-                                modifier = Modifier.size(29.dp)
-                            )
+                        Box(Modifier.size(58.dp), contentAlignment = Alignment.Center) {
+                            Icon(Icons.Default.Translate, null, tint = Cyan, modifier = Modifier.size(31.dp))
                         }
                     }
                     Spacer(Modifier.width(14.dp))
                     Column(Modifier.weight(1f)) {
-                        Text(
-                            "屏幕实时翻译器",
-                            color = Ink,
-                            fontSize = 23.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text("ENGLISH / 日本語  →  简体中文", color = MutedInk, fontSize = 11.sp)
+                        Text("屏幕实时翻译器", color = Ink, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                        Text("SCREEN TRANSLATOR  /  LIQUID GLASS", color = Muted, fontSize = 9.sp, letterSpacing = 1.1.sp)
                     }
                 }
 
-                GlassPanel {
+                GlassCard {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.Bolt, contentDescription = null, tint = Violet)
-                        Spacer(Modifier.width(8.dp))
-                        Text("快速翻译", color = Ink, fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
-                        Spacer(Modifier.weight(1f))
-                        GlassTag("自由框")
+                        Column(Modifier.weight(1f)) {
+                            Text("框内实时翻译", color = Ink, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                            Text("AUTO DETECT  ·  EN / JA  →  ZH", color = Cyan, fontSize = 10.sp, letterSpacing = 1.sp)
+                        }
+                        GlassPill("2.0 SEC", accent = Cyan)
                     }
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(13.dp))
                     Text(
-                        "拖动顶部液态玻璃栏移动识别区域，拖动右下角调整大小。系统逐行识别并翻译，减少译文错位和重叠。",
-                        color = MutedInk,
+                        "只识别自由框内部。自动判断英文或日文，不需要手动切换语言。翻译结果贴回原文字块位置。",
+                        color = Muted,
                         fontSize = 13.sp,
                         lineHeight = 20.sp
                     )
+                    Spacer(Modifier.height(14.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
+                        StepChip("01", "截图", Cyan)
+                        Text("›", color = Muted, fontSize = 18.sp)
+                        StepChip("02", "自动识别", Violet)
+                        Text("›", color = Muted, fontSize = 18.sp)
+                        StepChip("03", "覆盖中文", Color(0xFF75D9B8))
+                    }
                 }
 
-                GlassPanel {
-                    Text("翻译引擎", color = Ink, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
-                    Spacer(Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                GlassCard {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("翻译引擎", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                        Spacer(Modifier.weight(1f))
+                        Text("在线 / 离线", color = Muted, fontSize = 11.sp)
+                    }
+                    Spacer(Modifier.height(9.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
                         FilterChip(
                             selected = !online,
                             onClick = { online = false },
-                            label = { Text("离线优先") },
-                            leadingIcon = { Icon(Icons.Default.Cloud, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                            label = { Text("离线翻译") },
+                            leadingIcon = { Icon(Icons.Default.Cloud, null, modifier = Modifier.size(16.dp)) }
                         )
                         FilterChip(
                             selected = online,
                             onClick = { online = true },
                             label = { Text("在线优先") },
-                            leadingIcon = { Icon(Icons.Default.Bolt, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                            leadingIcon = { Icon(Icons.Default.Bolt, null, modifier = Modifier.size(16.dp)) }
                         )
                     }
                     Text(
-                        if (online) {
-                            "在线优先：优先在线翻译以缩短首次等待；网络失败时回退到离线模型。首次离线使用仍需下载语言模型。"
-                        } else {
-                            "离线优先：使用本机 ML Kit 模型，首次使用需下载英文/日文模型；之后可离线翻译。"
-                        },
-                        color = MutedInk,
-                        fontSize = 12.sp,
-                        lineHeight = 18.sp
+                        if (online) "在线优先；网络超时或不可用时回退到本地模型。" else "本地 ML Kit 模型；首次使用需要下载英语 / 日语模型。",
+                        color = Muted,
+                        fontSize = 11.sp,
+                        lineHeight = 17.sp
                     )
                 }
 
-                GlassPanel {
+                GlassCard {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("悬浮框透明度", color = Ink, fontWeight = FontWeight.SemiBold)
+                        Text("译文层透明度", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                         Spacer(Modifier.weight(1f))
-                        Text("${(opacity * 100).toInt()}%", color = Violet, fontWeight = FontWeight.Bold)
+                        Text("${(opacity * 100).toInt()}%", color = Cyan, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                     }
-                    Slider(
-                        value = opacity,
-                        onValueChange = { opacity = it },
-                        valueRange = 0.45f..0.92f
-                    )
-                    Text("调节译文层透明度；玻璃标题栏保持高透亮度，便于拖动和查看状态。", color = MutedInk, fontSize = 11.sp)
+                    Slider(value = opacity, onValueChange = { opacity = it }, valueRange = 0.45f..0.95f)
+                    Text("翻译框边缘带动态反射亮边；拖动顶部玻璃栏移动区域，拖动右下角调整大小。", color = Muted, fontSize = 11.sp, lineHeight = 17.sp)
                 }
 
                 Button(
                     onClick = {
                         if (!Settings.canDrawOverlays(activity)) {
                             activity.startActivity(
-                                Intent(
-                                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                                    Uri.parse("package:${activity.packageName}")
-                                )
+                                Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${activity.packageName}"))
                             )
-                            status = "请允许显示在其他应用上层，然后返回并再次开始"
+                            status = "请先允许显示在其他应用上层，再返回点击开始"
                         } else {
                             val manager = activity.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
                             captureLauncher.launch(manager.createScreenCaptureIntent())
                         }
                     },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(56.dp),
-                    shape = RoundedCornerShape(22.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Violet),
-                    elevation = ButtonDefaults.buttonElevation(defaultElevation = 6.dp)
+                    modifier = Modifier.fillMaxWidth().height(59.dp),
+                    shape = RoundedCornerShape(23.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF7668D7)),
+                    elevation = ButtonDefaults.buttonElevation(defaultElevation = 12.dp)
                 ) {
-                    Icon(Icons.Default.PlayArrow, contentDescription = null)
+                    Icon(Icons.Default.PlayArrow, null)
                     Spacer(Modifier.width(8.dp))
-                    Text("开始实时翻译", fontWeight = FontWeight.SemiBold)
+                    Text("开始 · 2 秒循环翻译", fontWeight = FontWeight.Bold, fontSize = 15.sp)
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedButton(
-                        onClick = {
-                            activity.startService(Intent(activity, ScreenTranslateService::class.java).setAction(ScreenTranslateService.ACTION_PAUSE))
-                            status = "翻译已暂停"
-                        },
-                        modifier = Modifier.weight(1f).height(52.dp),
-                        shape = RoundedCornerShape(18.dp),
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.95f))
-                    ) {
-                        Icon(Icons.Default.Pause, contentDescription = null)
-                        Spacer(Modifier.width(5.dp))
-                        Text("暂停")
+                    GlassAction("暂停", Icons.Default.Pause, Modifier.weight(1f)) {
+                        activity.startService(Intent(activity, ScreenTranslateService::class.java).setAction(ScreenTranslateService.ACTION_PAUSE))
+                        status = "翻译已暂停"
                     }
-                    OutlinedButton(
-                        onClick = {
-                            activity.startService(Intent(activity, ScreenTranslateService::class.java).setAction(ScreenTranslateService.ACTION_RESUME))
-                            status = "翻译继续运行"
-                        },
-                        modifier = Modifier.weight(1f).height(52.dp),
-                        shape = RoundedCornerShape(18.dp),
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.95f))
-                    ) {
-                        Icon(Icons.Default.PlayArrow, contentDescription = null)
-                        Spacer(Modifier.width(5.dp))
-                        Text("继续")
+                    GlassAction("继续", Icons.Default.PlayArrow, Modifier.weight(1f)) {
+                        activity.startService(Intent(activity, ScreenTranslateService::class.java).setAction(ScreenTranslateService.ACTION_RESUME))
+                        status = "翻译继续运行"
                     }
                 }
-                OutlinedButton(
-                    onClick = {
-                        activity.startService(Intent(activity, ScreenTranslateService::class.java).setAction(ScreenTranslateService.ACTION_STOP))
-                        status = "悬浮框已关闭"
-                    },
-                    modifier = Modifier.fillMaxWidth().height(52.dp),
-                    shape = RoundedCornerShape(18.dp),
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.95f))
-                ) {
-                    Icon(Icons.Default.Stop, contentDescription = null)
-                    Spacer(Modifier.width(8.dp))
-                    Text("停止并关闭悬浮框")
+                GlassAction("停止并关闭悬浮框", Icons.Default.Stop, Modifier.fillMaxWidth(), danger = true) {
+                    activity.startService(Intent(activity, ScreenTranslateService::class.java).setAction(ScreenTranslateService.ACTION_STOP))
+                    status = "悬浮框已关闭"
                 }
 
                 Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = Color.White.copy(alpha = 0.48f),
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.8f))
+                    shape = RoundedCornerShape(18.dp),
+                    color = Color.White.copy(alpha = 0.075f),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f))
                 ) {
                     Row(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 13.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Box(Modifier.size(8.dp).background(Color(0xFF43A889), CircleShape))
+                        Icon(Icons.Default.CheckCircle, null, tint = Color(0xFF69DDBB), modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(9.dp))
                         Text("状态：$status", color = Ink, fontSize = 12.sp)
                     }
                 }
-
-                GlassPanel {
-                    Text("本次性能优化", color = Ink, fontWeight = FontWeight.SemiBold)
-                    Text(
-                        "• 限制截图频率，避免重复处理每一帧\n• 英文与日文 OCR 同时执行\n• 多段翻译并发处理，并缓存已翻译内容\n• 采集屏幕时短暂隐藏译文层，避免把译文再次识别",
-                        color = MutedInk,
-                        fontSize = 12.sp,
-                        lineHeight = 19.sp
-                    )
-                }
+                Text(
+                    "刷新原则：每 2 秒尝试一次；如果上一轮尚未完成，不堆积旧任务，完成后优先读取最新画面。首次离线模型下载可能超过 2 秒。",
+                    color = Muted.copy(alpha = 0.82f),
+                    fontSize = 10.sp,
+                    lineHeight = 16.sp,
+                    modifier = Modifier.padding(horizontal = 3.dp)
+                )
                 Spacer(Modifier.height(12.dp))
             }
         }
@@ -345,23 +321,24 @@ private fun TranslatorHome(activity: MainActivity) {
 }
 
 @Composable
-private fun GlassPanel(content: @Composable ColumnScope.() -> Unit) {
+private fun GlassCard(content: @Composable ColumnScope.() -> Unit) {
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .shadow(10.dp, RoundedCornerShape(26.dp)),
-        shape = RoundedCornerShape(26.dp),
-        color = GlassWhite,
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.94f))
+            .shadow(18.dp, RoundedCornerShape(27.dp)),
+        shape = RoundedCornerShape(27.dp),
+        color = Color.White.copy(alpha = 0.075f),
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f))
     ) {
         Column(
             modifier = Modifier
                 .background(
                     Brush.linearGradient(
-                        colors = listOf(
-                            Color.White.copy(alpha = 0.64f),
-                            Color(0xFFE7EAFF).copy(alpha = 0.35f),
-                            Color.White.copy(alpha = 0.52f)
+                        listOf(
+                            Color.White.copy(alpha = 0.13f),
+                            Color(0xFF7E91D8).copy(alpha = 0.055f),
+                            Color(0xFFB47CEB).copy(alpha = 0.08f),
+                            Color.White.copy(alpha = 0.035f)
                         )
                     )
                 )
@@ -372,18 +349,54 @@ private fun GlassPanel(content: @Composable ColumnScope.() -> Unit) {
 }
 
 @Composable
-private fun GlassTag(label: String) {
+private fun GlassPill(label: String, accent: Color) {
     Surface(
-        shape = RoundedCornerShape(50),
-        color = Color.White.copy(alpha = 0.72f),
-        border = BorderStroke(1.dp, Color.White),
+        shape = CircleShape,
+        color = accent.copy(alpha = 0.13f),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.50f))
     ) {
-        Text(
-            label,
-            modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
-            color = Violet,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.SemiBold
-        )
+        Text(label, color = accent, modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+    }
+}
+
+@Composable
+private fun StepChip(number: String, label: String, accent: Color) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = Color.White.copy(alpha = 0.07f),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.32f))
+    ) {
+        Row(modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(number, color = accent, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.width(5.dp))
+            Text(label, color = Ink, fontSize = 10.sp, fontWeight = FontWeight.Medium)
+        }
+    }
+}
+
+@Composable
+private fun GlassAction(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    modifier: Modifier = Modifier,
+    danger: Boolean = false,
+    onClick: () -> Unit
+) {
+    val tint = if (danger) Color(0xFFFF8E9F) else Color(0xFFB9B0FF)
+    Surface(
+        modifier = modifier.height(53.dp).clickable(onClick = onClick),
+        shape = RoundedCornerShape(18.dp),
+        color = Color.White.copy(alpha = 0.075f),
+        border = BorderStroke(1.dp, if (danger) tint.copy(alpha = 0.35f) else Color.White.copy(alpha = 0.19f))
+    ) {
+        Row(
+            modifier = Modifier.fillMaxSize().padding(horizontal = 13.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(icon, null, tint = tint, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(label, color = if (danger) tint else Ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        }
     }
 }

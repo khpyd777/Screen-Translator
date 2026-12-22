@@ -1,5 +1,6 @@
 package com.screentranslator.app
 
+import android.animation.ValueAnimator
 import android.app.Activity
 import android.app.Notification
 import android.app.NotificationChannel
@@ -8,6 +9,11 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Rect
@@ -27,6 +33,7 @@ import android.util.DisplayMetrics
 import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.animation.LinearInterpolator
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
@@ -66,9 +73,9 @@ class ScreenTranslateService : Service() {
         const val EXTRA_OPACITY = "opacity"
         private const val CHANNEL = "screen_translator"
         private const val NOTIFICATION_ID = 19
-        private const val FRAME_INTERVAL_MS = 420L
-        private const val HIDE_OVERLAY_BEFORE_CAPTURE_MS = 64L
-        private const val MAX_PARALLEL_TRANSLATIONS = 4
+        private const val FRAME_INTERVAL_MS = 2000L
+        private const val HIDE_OVERLAY_BEFORE_CAPTURE_MS = 72L
+        private const val MAX_PARALLEL_TRANSLATIONS = 8
     }
 
     private lateinit var wm: WindowManager
@@ -142,8 +149,10 @@ class ScreenTranslateService : Service() {
         }
 
         val onlineMode = intent.getBooleanExtra(EXTRA_ONLINE, false)
-        engine = TranslatorEngine(onlineMode)
-        updateHeaderStatus("屏幕捕获已启动")
+        engine = TranslatorEngine(onlineMode).also { translator ->
+            translator.onStatus = { message -> updateHeaderStatus(message) }
+        }
+        updateHeaderStatus("只识别自由框内部 · 自动判断英语 / 日语")
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
         val metrics = DisplayMetrics()
         @Suppress("DEPRECATION")
@@ -183,7 +192,10 @@ class ScreenTranslateService : Service() {
      * This prevents the next OCR pass from recognizing the app's own translated text.
      */
     private fun onFrameAvailable(source: ImageReader) {
-        if (capturePending) return
+        if (capturePending) {
+            try { source.acquireLatestImage()?.close() } catch (_: Exception) { }
+            return
+        }
         if (paused.get() || processing.get()) {
             try { source.acquireLatestImage()?.close() } catch (_: Exception) { }
             return
@@ -206,7 +218,7 @@ class ScreenTranslateService : Service() {
         // take the next compositor frame so OCR does not read the translated text.
         try { source.acquireLatestImage()?.close() } catch (_: Exception) { }
         currentFrame.output.visibility = View.INVISIBLE
-        updateHeaderStatus("正在读取屏幕")
+        updateHeaderStatus("正在截取自由框内部")
 
         mainHandler.postDelayed({
             val cleanImage = try { source.acquireLatestImage() } catch (error: Exception) {
@@ -255,7 +267,19 @@ class ScreenTranslateService : Service() {
             )
             elevation = dp(14).toFloat()
         }
-        root.addView(output, FrameLayout.LayoutParams(-1, -1).apply {
+        val outputBounds = FrameLayout.LayoutParams(-1, -1).apply {
+            bottomMargin = dp(34)
+            leftMargin = dp(3)
+            rightMargin = dp(3)
+        }
+        root.addView(output, outputBounds)
+        // Bright reflective frame: it marks the exact OCR crop and visually reads as glass.
+        // The body window is NOT_TOUCHABLE, so this outline does not block the app below.
+        val frameOutline = GlassFrameOutlineView(this).apply {
+            isClickable = false
+            isFocusable = false
+        }
+        root.addView(frameOutline, FrameLayout.LayoutParams(-1, -1).apply {
             bottomMargin = dp(34)
             leftMargin = dp(3)
             rightMargin = dp(3)
@@ -285,8 +309,8 @@ class ScreenTranslateService : Service() {
         // and a subtle violet reflection. System blur is enabled when supported.
         val header = FrameLayout(this).apply {
             background = glassDrawable(
-                intArrayOf(0xC9FFFFFF.toInt(), 0xA9EAF2FF.toInt(), 0x98D9D2F7.toInt()),
-                0xF2FFFFFF.toInt(), dp(28).toFloat()
+                intArrayOf(0xB8F8FCFF.toInt(), 0x88CBE9FF.toInt(), 0x84BBAEFF.toInt()),
+                0xF8FFFFFF.toInt(), dp(30).toFloat()
             )
             elevation = dp(18).toFloat()
             clipChildren = true
@@ -303,6 +327,7 @@ class ScreenTranslateService : Service() {
             rightMargin = dp(22)
             topMargin = dp(3)
         })
+        header.addView(GlassReflectionView(this), FrameLayout.LayoutParams(-1, -1))
         val iconBadge = TextView(this).apply {
             text = "✦"
             setTextColor(Color.WHITE)
@@ -322,7 +347,7 @@ class ScreenTranslateService : Service() {
             leftMargin = dp(12)
         })
         val title = TextView(this).apply {
-            text = "实时翻译  ·  正在初始化"
+            text = "自动识别英语 / 日语  →  简体中文"
             setTextColor(0xFF29324E.toInt())
             textSize = 13f
             typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD)
@@ -351,8 +376,9 @@ class ScreenTranslateService : Service() {
             x = initialX
             y = headerTop
             // Keep the glass chrome clear even when the translation patch opacity is reduced.
-            this.alpha = 0.97f
-            if (Build.VERSION.SDK_INT >= 31) setBlurBehindRadius(dp(42))
+            this.alpha = 0.94f
+            // Android 12+ cross-window blur. It is optional and may be disabled by the system.
+            if (Build.VERSION.SDK_INT >= 31) setBlurBehindRadius(dp(26))
         }
 
         val resizeParams = WindowManager.LayoutParams(
@@ -378,7 +404,7 @@ class ScreenTranslateService : Service() {
             wm.addView(root, bodyParams)
             wm.addView(header, headerParams)
             wm.addView(resize, resizeParams)
-            updateHeaderStatus("已启动，等待识别文字")
+            updateHeaderStatus("框内自动识别英语 / 日语")
         } catch (error: Exception) {
             Log.e("ScreenTranslator", "Unable to add overlay windows", error)
             try { wm.removeView(root) } catch (_: Exception) { }
@@ -397,10 +423,10 @@ class ScreenTranslateService : Service() {
 
     private fun updateHeaderStatus(message: String) {
         if (Looper.myLooper() == Looper.getMainLooper()) {
-            headerStatusText?.text = "实时翻译  ·  $message"
+            headerStatusText?.text = "自动翻译  ·  $message"
         } else {
             mainHandler.post {
-                headerStatusText?.text = "实时翻译  ·  $message"
+                headerStatusText?.text = "自动翻译  ·  $message"
             }
         }
     }
@@ -515,7 +541,7 @@ class ScreenTranslateService : Service() {
             val now = SystemClock.elapsedRealtime()
             // Retry a static frame every 2.8 seconds. This prevents one transient
             // OCR/model initialization failure from permanently freezing translation.
-            if (pixelHash == lastPixelHash && now - lastOcrAttemptAt < 2800L) {
+            if (pixelHash == lastPixelHash && now - lastOcrAttemptAt < 1800L) {
                 cropped.recycle()
                 processing.set(false)
                 return@launch
@@ -671,45 +697,61 @@ class ScreenTranslateService : Service() {
             return
         }
 
-        updateHeaderStatus("识别到 ${candidates.size} 行，正在翻译")
+        // Clear stale translations for a new page, then paint each line as soon as it returns.
+        // Waiting for the slowest line before drawing used to leave the entire frame blank.
+        frame?.output?.removeAllViews()
+        updateHeaderStatus("识别到 ${candidates.size} 行，正在并行翻译")
         scope.launch {
+            val completedItems = mutableListOf<BlockItem>()
+            var completedCount = 0
+            var successCount = 0
             try {
-                val translated = candidates.map { item ->
-                    async(Dispatchers.IO) {
-                        val japaneseSource = item.japaneseSource || item.text.any { isJapaneseKana(it) }
-                        val key = (if (japaneseSource) "ja:" else "en:") + item.text
-                        val cached = translationCache[key]
-                        val value = cached ?: translationSlots.withPermit {
-                            engine?.translate(item.text, japaneseSource)?.trim().orEmpty()
-                        }.also { resultText ->
-                            if (resultText.isNotBlank() && !resultText.equals(item.text, ignoreCase = true)) {
-                                translationCache[key] = resultText
-                                if (translationCache.size > 600) {
-                                    translationCache.keys.firstOrNull()?.let { translationCache.remove(it) }
+                val jobs = candidates.map { item ->
+                    launch {
+                        try {
+                            val japaneseSource = item.japaneseSource || item.text.any { isJapaneseKana(it) }
+                            val key = (if (japaneseSource) "ja:" else "en:") + item.text
+                            val cached = translationCache[key]
+                            val value = cached ?: translationSlots.withPermit {
+                                withContext(Dispatchers.IO) {
+                                    engine?.translate(item.text, japaneseSource)?.trim().orEmpty()
+                                }
+                            }.also { resultText ->
+                                if (resultText.isNotBlank() && !resultText.equals(item.text, ignoreCase = true)) {
+                                    translationCache[key] = resultText
+                                    if (translationCache.size > 600) {
+                                        translationCache.keys.firstOrNull()?.let { translationCache.remove(it) }
+                                    }
                                 }
                             }
-                        }
-                        item.copy(translated = value)
-                    }
-                }.awaitAll()
 
-                val translatedCount = translated.count {
-                    it.translated.isNotBlank() && !it.translated.equals(it.text, ignoreCase = true)
+                            completedCount++
+                            if (value.isNotBlank() && !value.equals(item.text, ignoreCase = true)) {
+                                completedItems.add(item.copy(translated = value))
+                                successCount++
+                                // Render progressively; the user sees fast lines without waiting for the slowest one.
+                                renderTranslations(crop, completedItems.toList())
+                                updateHeaderStatus("已翻译 $successCount / ${candidates.size} 行")
+                            }
+                        } catch (error: Exception) {
+                            if (error is kotlinx.coroutines.CancellationException) throw error
+                            completedCount++
+                            Log.w("ScreenTranslator", "A line could not be translated: ${item.text}", error)
+                        }
+                    }
                 }
-                if (translatedCount > 0) {
-                    renderTranslations(crop, translated)
+                jobs.forEach { it.join() }
+                if (successCount > 0) {
                     lastFingerprint = fingerprint
-                    updateHeaderStatus("已翻译 $translatedCount 行")
+                    updateHeaderStatus("已完成 $successCount 行 · 2 秒刷新")
                 } else {
-                    // Do not paint the original source over itself. Keep the previous
-                    // good frame visible and tell the user why no Chinese appeared.
-                    updateHeaderStatus("识别成功，但翻译未返回；请检查网络或离线模型")
                     lastFingerprint = ""
+                    updateHeaderStatus("未取得译文；检查网络或首次离线模型下载")
                 }
             } catch (error: Exception) {
                 Log.e("ScreenTranslator", "Translation pipeline failed", error)
                 lastFingerprint = ""
-                updateHeaderStatus("翻译失败，正在重试")
+                updateHeaderStatus("翻译流程异常，下一轮自动重试")
             } finally {
                 finishProcessing(crop)
             }
@@ -883,6 +925,132 @@ class ScreenTranslateService : Service() {
         val translated: String = "",
         val japaneseSource: Boolean = false
     )
+}
+
+/** Soft diagonal highlight that travels across the draggable glass title bar. */
+private class GlassReflectionView(context: Context) : View(context) {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val path = android.graphics.Path()
+    private var phase = 0f
+    private var animator: ValueAnimator? = null
+    private val radius = 28f * resources.displayMetrics.density
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        animator = ValueAnimator.ofFloat(-0.35f, 1.35f).apply {
+            duration = 3600L
+            repeatCount = ValueAnimator.INFINITE
+            interpolator = LinearInterpolator()
+            addUpdateListener {
+                phase = it.animatedValue as Float
+                invalidate()
+            }
+            start()
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        animator?.cancel()
+        animator = null
+        super.onDetachedFromWindow()
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        if (width <= 0 || height <= 0) return
+        path.reset()
+        path.addRoundRect(0f, 0f, width.toFloat(), height.toFloat(), radius, radius, android.graphics.Path.Direction.CW)
+        val save = canvas.save()
+        canvas.clipPath(path)
+        val center = width * phase
+        val stripe = width * 0.17f
+        paint.shader = LinearGradient(
+            center - stripe, 0f, center + stripe, height.toFloat(),
+            intArrayOf(0x00FFFFFF, 0x30FFFFFF, 0x68FFFFFF, 0x20D7F4FF, 0x00FFFFFF),
+            null, Shader.TileMode.CLAMP
+        )
+        canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), paint)
+        paint.shader = null
+        canvas.restoreToCount(save)
+    }
+}
+
+/** Animated glass edge with a cool luminous rim and a moving specular reflection. */
+private class GlassFrameOutlineView(context: Context) : View(context) {
+    private val density = resources.displayMetrics.density
+    private val bounds = RectF()
+    private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 5f * density
+        color = 0x568DEBFF
+        setShadowLayer(8f * density, 0f, 0f, 0x668BDFFF.toInt())
+    }
+    private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 1.7f * density
+    }
+    private val innerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 0.8f * density
+        color = 0xBFFFFFFF.toInt()
+    }
+    private val sheenPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 3f * density
+        strokeCap = Paint.Cap.ROUND
+    }
+    private var phase = 0f
+    private var animator: ValueAnimator? = null
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        animator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 3200L
+            repeatCount = ValueAnimator.INFINITE
+            interpolator = LinearInterpolator()
+            addUpdateListener {
+                phase = it.animatedValue as Float
+                invalidate()
+            }
+            start()
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        animator?.cancel()
+        animator = null
+        super.onDetachedFromWindow()
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val inset = 7f * density
+        bounds.set(inset, inset, width - inset, height - inset)
+        val radius = 17f * density
+        canvas.drawRoundRect(bounds, radius, radius, glowPaint)
+        rimPaint.shader = LinearGradient(
+            0f, 0f, width.toFloat(), height.toFloat(),
+            intArrayOf(0xF4FFFFFF.toInt(), 0xA7B8F8FF.toInt(), 0xD48B9BFF.toInt(), 0xBFFFFFFF.toInt()),
+            null, Shader.TileMode.CLAMP
+        )
+        canvas.drawRoundRect(bounds, radius, radius, rimPaint)
+        rimPaint.shader = null
+        val inner = RectF(bounds).apply { inset(1.5f * density, 1.5f * density) }
+        canvas.drawRoundRect(inner, radius - density, radius - density, innerPaint)
+
+        // A narrow traveling highlight gives the edge a dynamic, reflective glass glint.
+        val centerX = (width * phase).coerceIn(8f * density, width - 8f * density)
+        val glowWidth = 44f * density
+        val startX = (centerX - glowWidth).coerceAtLeast(inset)
+        val endX = (centerX + glowWidth).coerceAtMost(width - inset)
+        sheenPaint.shader = LinearGradient(
+            startX, 0f, endX.coerceAtLeast(startX + 1f), 0f,
+            intArrayOf(0x00FFFFFF, 0xF5FFFFFF.toInt(), 0x00C8F7FF),
+            null, Shader.TileMode.CLAMP
+        )
+        canvas.drawLine(startX, inset, endX, inset, sheenPaint)
+        sheenPaint.shader = null
+    }
 }
 
 data class TranslationFrame(
