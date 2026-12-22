@@ -1,10 +1,14 @@
 package com.screentranslator.app
 
 import android.text.Html
+import com.google.android.gms.tasks.Task
+import com.google.mlkit.common.model.DownloadConditions
+import com.google.mlkit.common.model.RemoteModelManager
 import android.os.Build
 import android.util.Log
 import com.google.mlkit.nl.translate.TranslateLanguage
 import com.google.mlkit.nl.translate.Translation
+import com.google.mlkit.nl.translate.TranslateRemoteModel
 import com.google.mlkit.nl.translate.Translator
 import com.google.mlkit.nl.translate.TranslatorOptions
 import kotlinx.coroutines.CancellationException
@@ -155,13 +159,83 @@ class TranslatorEngine(private val onlineMode: Boolean) {
         }
     }
 
-    /** Download both supported offline language models before the user starts translation. */
+    /**
+     * Download both supported offline translation models through ML Kit's model manager.
+     * These models are installed and verified by Google Play services; they are not raw
+     * APK assets and must not be copied into the app's private files by a manual URL.
+     */
+    suspend fun areRequiredModelsDownloaded(): Boolean {
+        val manager = RemoteModelManager.getInstance()
+        val chineseTargetReady = awaitBoolean(manager.isModelDownloaded(remoteModel(false)))
+        val japaneseSourceReady = awaitBoolean(manager.isModelDownloaded(remoteModel(true)))
+        return chineseTargetReady && japaneseSourceReady
+    }
+
     suspend fun downloadRequiredModels(onProgress: ((String) -> Unit)? = null) {
-        onProgress?.invoke("正在下载英语离线模型…")
-        translator(false)
-        onProgress?.invoke("英语模型完成，正在下载日语离线模型…")
-        translator(true)
-        onProgress?.invoke("英语和日语离线模型均已下载")
+        ensureModelDownloaded(false, onProgress)
+        ensureModelDownloaded(true, onProgress)
+        if (!areRequiredModelsDownloaded()) {
+            throw IllegalStateException("模型下载任务已结束，但设备未通过离线模型完整性检查")
+        }
+        onProgress?.invoke("英语和日语离线模型均已验证，可以离线翻译")
+    }
+
+    private fun remoteModel(japaneseSource: Boolean): TranslateRemoteModel {
+        val language = if (japaneseSource) TranslateLanguage.JAPANESE else TranslateLanguage.CHINESE
+        return TranslateRemoteModel.Builder(language).build()
+    }
+
+    private suspend fun ensureModelDownloaded(
+        japaneseSource: Boolean,
+        onProgress: ((String) -> Unit)? = null
+    ) {
+        val languageName = if (japaneseSource) "日语源语言" else "简体中文目标语言"
+        val model = remoteModel(japaneseSource)
+        val manager = RemoteModelManager.getInstance()
+
+        if (awaitBoolean(manager.isModelDownloaded(model))) {
+            onProgress?.invoke("$languageName离线模型已存在，正在校验…")
+            return
+        }
+
+        onProgress?.invoke("正在连接 Google Play 服务，准备下载$languageName离线模型…")
+        try {
+            // No Wi-Fi-only restriction: user-initiated downloads can also proceed on mobile data.
+            withTimeout(5 * 60_000L) {
+                awaitVoid(manager.download(model, DownloadConditions.Builder().build()))
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            val detail = error.cause?.message ?: error.message ?: error.javaClass.simpleName
+            throw IllegalStateException("$languageName离线模型下载失败：$detail", error)
+        }
+
+        val verified = awaitBoolean(manager.isModelDownloaded(model))
+        if (!verified) {
+            throw IllegalStateException("$languageName模型下载任务结束，但设备中没有检测到模型")
+        }
+        onProgress?.invoke("$languageName离线模型下载并验证成功")
+    }
+
+    private suspend fun awaitVoid(task: Task<Void>) {
+        suspendCancellableCoroutine<Unit> { continuation ->
+            task.addOnSuccessListener {
+                if (continuation.isActive) continuation.resume(Unit)
+            }.addOnFailureListener { error ->
+                if (continuation.isActive) continuation.resumeWithException(error)
+            }
+        }
+    }
+
+    private suspend fun awaitBoolean(task: Task<Boolean>): Boolean {
+        return suspendCancellableCoroutine { continuation ->
+            task.addOnSuccessListener { result ->
+                if (continuation.isActive) continuation.resume(result)
+            }.addOnFailureListener { error ->
+                if (continuation.isActive) continuation.resumeWithException(error)
+            }
+        }
     }
 
     private suspend fun translator(japaneseSource: Boolean): Translator {
@@ -173,26 +247,17 @@ class TranslatorEngine(private val onlineMode: Boolean) {
             val existing = if (japaneseSource) japanese else english
             if (existing != null) return@withLock existing
 
-            onStatus?.invoke(if (japaneseSource) "正在准备日文离线模型（首次需要下载）" else "正在准备英文离线模型（首次需要下载）")
+            val languageName = if (japaneseSource) "日语" else "英语"
+            onStatus?.invoke("正在检查$languageName模型…")
+            ensureModelDownloaded(japaneseSource) { onStatus?.invoke(it) }
+
             val options = TranslatorOptions.Builder()
                 .setSourceLanguage(if (japaneseSource) TranslateLanguage.JAPANESE else TranslateLanguage.ENGLISH)
                 .setTargetLanguage(TranslateLanguage.CHINESE)
                 .build()
             val created = Translation.getClient(options)
-            try {
-                withTimeout(90_000L) {
-                    suspendCancellableCoroutine<Unit> { continuation ->
-                        created.downloadModelIfNeeded()
-                            .addOnSuccessListener { if (continuation.isActive) continuation.resume(Unit) }
-                            .addOnFailureListener { error -> if (continuation.isActive) continuation.resumeWithException(error) }
-                    }
-                }
-            } catch (error: Exception) {
-                created.close()
-                throw error
-            }
             if (japaneseSource) japanese = created else english = created
-            onStatus?.invoke("离线模型已就绪")
+            onStatus?.invoke("$languageName离线模型已就绪")
             created
         }
     }
