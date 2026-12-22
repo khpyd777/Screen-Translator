@@ -371,7 +371,7 @@ class ScreenTranslateService : Service() {
             gravity = Gravity.CENTER_VERTICAL or Gravity.LEFT
             includeFontPadding = false
             setPadding(dp(4), 0, dp(12), 0)
-            alpha = 0f
+            this.alpha = 0f
             visibility = View.GONE
             isClickable = false
             isFocusable = false
@@ -396,9 +396,9 @@ class ScreenTranslateService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.LEFT
-            x = initialX + dp(4)
-            y = frameTop + dp(4)
-            alpha = 0.92f
+            this.x = initialX + dp(4)
+            this.y = frameTop + dp(4)
+            this.alpha = 0.92f
         }
         val resize = FrameLayout(this).apply {
             background = glassDrawable(
@@ -428,9 +428,9 @@ class ScreenTranslateService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.LEFT
-            x = initialX + initialWidth - dp(46)
-            y = frameTop + initialHeight - dp(46)
-            alpha = 0.88f
+            this.x = initialX + initialWidth - dp(46)
+            this.y = frameTop + initialHeight - dp(46)
+            this.alpha = 0.88f
         }
 
         var moveExpanded = false
