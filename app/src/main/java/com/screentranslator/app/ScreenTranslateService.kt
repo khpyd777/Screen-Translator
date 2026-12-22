@@ -22,13 +22,16 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.SystemClock
 import android.util.DisplayMetrics
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.TextView
+import com.google.android.gms.tasks.Tasks
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.Text
 import com.google.mlkit.vision.text.TextRecognition
@@ -38,8 +41,14 @@ import com.google.mlkit.vision.text.japanese.JapaneseTextRecognizerOptions
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.max
 import kotlin.math.min
@@ -56,6 +65,9 @@ class ScreenTranslateService : Service() {
         const val EXTRA_OPACITY = "opacity"
         private const val CHANNEL = "screen_translator"
         private const val NOTIFICATION_ID = 19
+        private const val FRAME_INTERVAL_MS = 350L
+        private const val HIDE_OVERLAY_BEFORE_CAPTURE_MS = 42L
+        private const val MAX_PARALLEL_TRANSLATIONS = 4
     }
 
     private lateinit var wm: WindowManager
@@ -64,17 +76,23 @@ class ScreenTranslateService : Service() {
     private var reader: ImageReader? = null
     private var frame: TranslationFrame? = null
     private var overlay: FrameLayout? = null
-    private var paused = AtomicBoolean(false)
-    private var processing = AtomicBoolean(false)
-    private var engine: TranslatorEngine? = null
+    private var headerOverlay: TextView? = null
+    private var resizeOverlay: TextView? = null
+    private val paused = AtomicBoolean(false)
+    private val processing = AtomicBoolean(false)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val translationSlots = Semaphore(MAX_PARALLEL_TRANSLATIONS)
+    private val translationCache = ConcurrentHashMap<String, String>()
+
     private var screenWidth = 0
     private var screenHeight = 0
     private var density = 1f
     private var latinRecognizer: TextRecognizer? = null
     private var japaneseRecognizer: TextRecognizer? = null
-    private val translationCache = LinkedHashMap<String, String>()
+    private var capturePending = false // Accessed only on main thread.
+    private var lastCaptureAt = 0L
+    private var lastPixelHash = Long.MIN_VALUE
     private var lastFingerprint = ""
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -92,22 +110,34 @@ class ScreenTranslateService : Service() {
     private fun startCapture(intent: Intent) {
         if (projection != null) return
         createChannel()
-        val notification = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, CHANNEL) else Notification.Builder(this)
-        val builtNotification = notification
+        val notificationBuilder = if (Build.VERSION.SDK_INT >= 26) {
+            Notification.Builder(this, CHANNEL)
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(this)
+        }
+        val notification = notificationBuilder
             .setSmallIcon(android.R.drawable.ic_menu_view)
             .setContentTitle("屏幕实时翻译器正在运行")
             .setContentText("正在识别自由框内的文字")
             .setOngoing(true)
             .build()
-        startForeground(NOTIFICATION_ID, builtNotification)
+        startForeground(NOTIFICATION_ID, notification)
 
         val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
         @Suppress("DEPRECATION")
-        val data = if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra(EXTRA_DATA, Intent::class.java)
-        else intent.getParcelableExtra(EXTRA_DATA)
-        if (data == null || resultCode != Activity.RESULT_OK) { stopSelf(); return }
+        val data = if (Build.VERSION.SDK_INT >= 33) {
+            intent.getParcelableExtra(EXTRA_DATA, Intent::class.java)
+        } else {
+            intent.getParcelableExtra(EXTRA_DATA)
+        }
+        if (data == null || resultCode != Activity.RESULT_OK) {
+            stopSelf()
+            return
+        }
 
-        engine = TranslatorEngine(intent.getBooleanExtra(EXTRA_ONLINE, false))
+        val onlineMode = intent.getBooleanExtra(EXTRA_ONLINE, false)
+        engine = TranslatorEngine(onlineMode)
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
         val metrics = DisplayMetrics()
         @Suppress("DEPRECATION")
@@ -115,96 +145,221 @@ class ScreenTranslateService : Service() {
         screenWidth = metrics.widthPixels
         screenHeight = metrics.heightPixels
         density = metrics.density
+
         latinRecognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
         japaneseRecognizer = TextRecognition.getClient(JapaneseTextRecognizerOptions.Builder().build())
-        showFrame(intent.getFloatExtra(EXTRA_OPACITY, 0.94f))
+        showFrame(intent.getFloatExtra(EXTRA_OPACITY, 0.92f))
 
         val manager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         projection = manager.getMediaProjection(resultCode, data)
         projection?.registerCallback(object : MediaProjection.Callback() {
-            override fun onStop() { stopSelf() }
+            override fun onStop() {
+                stopSelf()
+            }
         }, mainHandler)
+
         reader = ImageReader.newInstance(screenWidth, screenHeight, PixelFormat.RGBA_8888, 3)
-        reader?.setOnImageAvailableListener({ source ->
-            val image = try { source.acquireLatestImage() } catch (_: Exception) { null }
-            if (image != null) processImage(image)
-        }, mainHandler)
+        reader?.setOnImageAvailableListener({ source -> onFrameAvailable(source) }, mainHandler)
         virtualDisplay = projection?.createVirtualDisplay(
-            "ScreenTranslator", screenWidth, screenHeight, metrics.densityDpi,
-            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader?.surface, null, mainHandler
+            "ScreenTranslator",
+            screenWidth,
+            screenHeight,
+            metrics.densityDpi,
+            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+            reader?.surface,
+            null,
+            mainHandler
         )
     }
 
-    private fun showFrame(alpha: Float) {
-        val root = FrameLayout(this)
-        // The window itself is transparent. Only translated text labels draw a background;
-        // this avoids the large blue rectangle that previously obscured the source screen.
-        root.setBackgroundColor(Color.TRANSPARENT)
-        val header = TextView(this).apply {
-            text = "☰  翻译框（拖动移动）"
-            setTextColor(Color.WHITE)
-            textSize = 13f
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(12), 0, dp(12), 0)
-            setBackgroundColor(Color.rgb(21, 101, 192))
+    /**
+     * The translation layer is hidden very briefly before taking each frame.
+     * This prevents the next OCR pass from recognizing the app's own translated text.
+     */
+    private fun onFrameAvailable(source: ImageReader) {
+        if (capturePending) return
+        if (paused.get() || processing.get()) {
+            try { source.acquireLatestImage()?.close() } catch (_: Exception) { }
+            return
         }
-        val output = FrameLayout(this).apply { setBackgroundColor(Color.TRANSPARENT) }
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastCaptureAt < FRAME_INTERVAL_MS) {
+            try { source.acquireLatestImage()?.close() } catch (_: Exception) { }
+            return
+        }
+
+        val currentFrame = frame ?: return
+        capturePending = true
+        try { source.acquireLatestImage()?.close() } catch (_: Exception) { }
+        currentFrame.output.visibility = View.INVISIBLE
+
+        mainHandler.postDelayed({
+            val cleanImage = try { source.acquireLatestImage() } catch (_: Exception) { null }
+            currentFrame.output.visibility = View.VISIBLE
+            capturePending = false
+            if (cleanImage == null) return@postDelayed
+
+            val location = IntArray(2)
+            currentFrame.output.getLocationOnScreen(location)
+            val region = CaptureRegion(
+                left = location[0],
+                top = location[1],
+                width = currentFrame.output.width,
+                height = currentFrame.output.height
+            )
+            lastCaptureAt = SystemClock.elapsedRealtime()
+            processImage(cleanImage, region)
+        }, HIDE_OVERLAY_BEFORE_CAPTURE_MS)
+    }
+
+    private fun showFrame(alpha: Float) {
+        // The content window stays transparent; only per-block translation patches are drawn.
+        val root = FrameLayout(this).apply {
+            setBackgroundColor(Color.TRANSPARENT)
+            clipChildren = false
+            clipToPadding = false
+        }
+        val output = FrameLayout(this).apply {
+            setBackgroundColor(Color.TRANSPARENT)
+            clipChildren = false
+        }
         val resize = TextView(this).apply {
             text = "◢"
             setTextColor(Color.WHITE)
-            textSize = 20f
+            textSize = 18f
             gravity = Gravity.CENTER
-            setBackgroundColor(0xCC1565C0.toInt())
+            background = glassDrawable(
+                intArrayOf(0xE55E75B8.toInt(), 0xCC8F9FD1.toInt()),
+                0xCCFFFFFF.toInt(), dp(12).toFloat()
+            )
+            elevation = dp(8).toFloat()
         }
         root.addView(output, FrameLayout.LayoutParams(-1, -1).apply {
-            topMargin = dp(34); bottomMargin = dp(26)
+            bottomMargin = dp(34)
+            leftMargin = dp(3)
+            rightMargin = dp(3)
         })
-        root.addView(header, FrameLayout.LayoutParams(-1, dp(34), Gravity.TOP))
-        root.addView(resize, FrameLayout.LayoutParams(dp(34), dp(26), Gravity.BOTTOM or Gravity.RIGHT))
 
-        val params = WindowManager.LayoutParams(
-            (screenWidth * .82f).toInt(), (screenHeight * .42f).toInt(),
+        val initialWidth = (screenWidth * 0.84f).toInt()
+        val initialHeight = (screenHeight * 0.44f).toInt()
+        val initialX = dp(20)
+        val headerHeight = dp(44)
+        val headerTop = (screenHeight * 0.22f).toInt()
+        val bodyParams = WindowManager.LayoutParams(
+            initialWidth,
+            (initialHeight - headerHeight).coerceAtLeast(dp(150)),
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.LEFT
-            x = dp(24)
-            y = (screenHeight * .25f).toInt()
-            this.alpha = alpha.coerceIn(0.35f, 1f)
+            x = initialX
+            y = headerTop + headerHeight
+            this.alpha = alpha.coerceIn(0.35f, 0.8f)
         }
-        installDrag(header, root, params, false)
-        installDrag(resize, root, params, true)
+
+        // Separate 44dp header window allows Android's native cross-window blur to
+        // affect only the glass title bar, not the whole translation area.
+        val header = TextView(this).apply {
+            text = "✦  实时翻译  ·  拖动移动"
+            setTextColor(Color.WHITE)
+            textSize = 13f
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(15), 0, dp(15), 0)
+            background = glassDrawable(
+                intArrayOf(0xC92A3A62.toInt(), 0xB84F6FB7.toInt()),
+                0xDFFFFFFF.toInt(), dp(20).toFloat()
+            )
+            elevation = dp(10).toFloat()
+        }
+        val headerFlags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+            (if (Build.VERSION.SDK_INT >= 31) WindowManager.LayoutParams.FLAG_BLUR_BEHIND else 0)
+        val headerParams = WindowManager.LayoutParams(
+            initialWidth,
+            headerHeight,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            headerFlags,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.LEFT
+            x = initialX
+            y = headerTop
+            this.alpha = alpha.coerceIn(0.35f, 0.8f)
+            if (Build.VERSION.SDK_INT >= 31) setBlurBehindRadius(dp(24))
+        }
+
+        val resizeParams = WindowManager.LayoutParams(
+            dp(36), dp(30),
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.LEFT
+            x = initialX + initialWidth - dp(36)
+            y = bodyParams.y + bodyParams.height - dp(30)
+            this.alpha = alpha.coerceIn(0.35f, 0.8f)
+        }
+
+        installMoveDrag(header, root, bodyParams, header, headerParams, resize, resizeParams)
+        installResizeDrag(resize, root, bodyParams, header, headerParams, resizeParams)
         overlay = root
-        frame = TranslationFrame(root, output, params)
-        try { wm.addView(root, params) } catch (_: Exception) { stopSelf() }
+        headerOverlay = header
+        resizeOverlay = resize
+        frame = TranslationFrame(root, output, bodyParams)
+        try {
+            wm.addView(root, bodyParams)
+            wm.addView(header, headerParams)
+            wm.addView(resize, resizeParams)
+        } catch (_: Exception) {
+            try { wm.removeView(root) } catch (_: Exception) { }
+            try { wm.removeView(header) } catch (_: Exception) { }
+            try { wm.removeView(resize) } catch (_: Exception) { }
+            stopSelf()
+        }
     }
 
-    private fun installDrag(handle: View, root: View, params: WindowManager.LayoutParams, resizing: Boolean) {
-        var downX = 0f
-        var downY = 0f
-        var startW = 0
-        var startH = 0
+    private fun glassDrawable(colors: IntArray, strokeColor: Int, radius: Float): GradientDrawable {
+        return GradientDrawable(GradientDrawable.Orientation.TL_BR, colors).apply {
+            cornerRadius = radius
+            setStroke(dp(1), strokeColor)
+        }
+    }
+
+    private fun installMoveDrag(
+        handle: View,
+        body: View,
+        bodyParams: WindowManager.LayoutParams,
+        header: View,
+        headerParams: WindowManager.LayoutParams,
+        resizeHandle: View,
+        resizeParams: WindowManager.LayoutParams
+    ) {
+        var lastX = 0f
+        var lastY = 0f
         handle.setOnTouchListener { _, event ->
             when (event.action) {
                 MotionEvent.ACTION_DOWN -> {
-                    downX = event.rawX; downY = event.rawY
-                    startW = params.width; startH = params.height
+                    lastX = event.rawX
+                    lastY = event.rawY
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    val dx = (event.rawX - downX).toInt()
-                    val dy = (event.rawY - downY).toInt()
-                    if (resizing) {
-                        params.width = (startW + dx).coerceIn(dp(180), screenWidth)
-                        params.height = (startH + dy).coerceIn(dp(140), screenHeight)
-                    } else {
-                        params.x = (params.x + dx).coerceIn(0, max(0, screenWidth - dp(120)))
-                        params.y = (params.y + dy).coerceIn(0, max(0, screenHeight - dp(80)))
-                        downX = event.rawX; downY = event.rawY
-                    }
-                    try { wm.updateViewLayout(root, params) } catch (_: Exception) { }
+                    val dx = (event.rawX - lastX).toInt()
+                    val dy = (event.rawY - lastY).toInt()
+                    bodyParams.x = (bodyParams.x + dx).coerceIn(0, max(0, screenWidth - bodyParams.width))
+                    bodyParams.y = (bodyParams.y + dy).coerceIn(dp(44), max(dp(44), screenHeight - dp(90)))
+                    headerParams.x = bodyParams.x
+                    headerParams.y = bodyParams.y - headerParams.height
+                    resizeParams.x = bodyParams.x + bodyParams.width - resizeParams.width
+                    resizeParams.y = bodyParams.y + bodyParams.height - resizeParams.height
+                    lastX = event.rawX
+                    lastY = event.rawY
+                    try { wm.updateViewLayout(body, bodyParams) } catch (_: Exception) { }
+                    try { wm.updateViewLayout(header, headerParams) } catch (_: Exception) { }
+                    try { wm.updateViewLayout(resizeHandle, resizeParams) } catch (_: Exception) { }
                     true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> true
@@ -213,132 +368,324 @@ class ScreenTranslateService : Service() {
         }
     }
 
-    private fun processImage(image: Image) {
-        if (paused.get() || !processing.compareAndSet(false, true)) { image.close(); return }
-        val f = frame
-        if (f == null) { image.close(); processing.set(false); return }
-        val location = IntArray(2)
-        f.output.getLocationOnScreen(location)
-        val left = location[0].coerceIn(0, image.width - 1)
-        val top = location[1].coerceIn(0, image.height - 1)
-        val width = f.output.width.coerceIn(1, image.width - left)
-        val height = f.output.height.coerceIn(1, image.height - top)
-        val bitmap = try { imageToBitmap(image) } catch (_: Exception) { null }
-        image.close()
-        if (bitmap == null) { processing.set(false); return }
-        val crop = try { Bitmap.createBitmap(bitmap, left, top, width, height) }
-        catch (_: Exception) { bitmap.recycle(); processing.set(false); return }
-        bitmap.recycle()
-        val input = InputImage.fromBitmap(crop, 0)
-        val latin = latinRecognizer
-        val japanese = japaneseRecognizer
-        if (latin == null || japanese == null) { crop.recycle(); processing.set(false); return }
-
-        latin.process(input)
-            .addOnSuccessListener { latinResult ->
-                japanese.process(input)
-                    .addOnSuccessListener { jpResult ->
-                        val jpHasKana = jpResult.text.any { it.code in 0x3040..0x30FF }
-                        val useJapanese = jpHasKana && jpResult.text.isNotBlank()
-                        val chosen = if (useJapanese && jpResult.text.length >= latinResult.text.length) jpResult else latinResult
-                        translateLines(crop, chosen.textBlocks.flatMap { it.lines }, useJapanese)
-                    }
-                    .addOnFailureListener { translateLines(crop, latinResult.textBlocks.flatMap { it.lines }, false) }
+    private fun installResizeDrag(
+        handle: View,
+        body: View,
+        bodyParams: WindowManager.LayoutParams,
+        header: View,
+        headerParams: WindowManager.LayoutParams,
+        resizeParams: WindowManager.LayoutParams
+    ) {
+        var downX = 0f
+        var downY = 0f
+        var startW = 0
+        var startH = 0
+        handle.setOnTouchListener { _, event ->
+            when (event.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = event.rawX
+                    downY = event.rawY
+                    startW = bodyParams.width
+                    startH = bodyParams.height
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = (event.rawX - downX).toInt()
+                    val dy = (event.rawY - downY).toInt()
+                    bodyParams.width = (startW + dx).coerceIn(dp(190), screenWidth)
+                    val maxBodyHeight = (screenHeight - bodyParams.y).coerceAtLeast(dp(150))
+                    bodyParams.height = (startH + dy).coerceIn(dp(150), maxBodyHeight)
+                    headerParams.width = bodyParams.width
+                    resizeParams.x = bodyParams.x + bodyParams.width - resizeParams.width
+                    resizeParams.y = bodyParams.y + bodyParams.height - resizeParams.height
+                    try { wm.updateViewLayout(body, bodyParams) } catch (_: Exception) { }
+                    try { wm.updateViewLayout(header, headerParams) } catch (_: Exception) { }
+                    try { wm.updateViewLayout(handle, resizeParams) } catch (_: Exception) { }
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> true
+                else -> true
             }
-            .addOnFailureListener { finishProcessing(crop) }
+        }
     }
 
-    private fun translateLines(crop: Bitmap, lines: List<Text.Line>, japanese: Boolean) {
-        val candidates = lines.mapNotNull { line ->
-            val box = line.boundingBox ?: return@mapNotNull null
-            val value = line.text.trim()
-            if (value.isBlank()) null else LineItem(Rect(box), value)
+    private fun processImage(image: Image, region: CaptureRegion) {
+        if (paused.get() || !processing.compareAndSet(false, true)) {
+            image.close()
+            return
         }
-        val fingerprint = (if (japanese) "ja|" else "en|") + candidates.joinToString("|") { "${it.bounds.left},${it.bounds.top},${it.bounds.right},${it.bounds.bottom}:${it.text}" }
-        if (fingerprint == lastFingerprint) { finishProcessing(crop); return }
+
+        scope.launch(Dispatchers.Default) {
+            var crop: Bitmap? = null
+            try {
+                crop = imageToCropBitmap(image, region)
+            } catch (_: Exception) {
+                crop?.recycle()
+                crop = null
+            } finally {
+                try { image.close() } catch (_: Exception) { }
+            }
+
+            val cropped = crop
+            if (cropped == null) {
+                processing.set(false)
+                return@launch
+            }
+            val pixelHash = quickFrameHash(cropped)
+            if (pixelHash == lastPixelHash) {
+                cropped.recycle()
+                processing.set(false)
+                return@launch
+            }
+            lastPixelHash = pixelHash
+            withContext(Dispatchers.Main.immediate) {
+                recognizeCrop(cropped)
+            }
+        }
+    }
+
+    /** Cheap sampled hash: unchanged pages skip OCR entirely. */
+    private fun quickFrameHash(bitmap: Bitmap): Long {
+        val columns = 24
+        val rows = 24
+        val stepX = max(1, bitmap.width / columns)
+        val stepY = max(1, bitmap.height / rows)
+        var hash = 1125899906842597L
+        var y = stepY / 2
+        while (y < bitmap.height) {
+            var x = stepX / 2
+            while (x < bitmap.width) {
+                val pixel = bitmap.getPixel(x, y)
+                val quantized = ((Color.red(pixel) shr 4) shl 8) or
+                    ((Color.green(pixel) shr 4) shl 4) or
+                    (Color.blue(pixel) shr 4)
+                hash = hash * 31L + quantized
+                x += stepX
+            }
+            y += stepY
+        }
+        return hash
+    }
+
+    private fun recognizeCrop(crop: Bitmap) {
+        val latin = latinRecognizer
+        val japanese = japaneseRecognizer
+        if (latin == null || japanese == null) {
+            finishProcessing(crop)
+            return
+        }
+
+        val input = InputImage.fromBitmap(crop, 0)
+        val latinTask = latin.process(input)
+        val japaneseTask = japanese.process(input)
+        Tasks.whenAllComplete(latinTask, japaneseTask).addOnCompleteListener {
+            val latinResult = if (latinTask.isSuccessful) latinTask.result else null
+            val japaneseResult = if (japaneseTask.isSuccessful) japaneseTask.result else null
+            val availableResults = listOfNotNull(latinResult, japaneseResult)
+            if (availableResults.isEmpty()) {
+                finishProcessing(crop)
+                return@addOnCompleteListener
+            }
+            translateBlocks(crop, availableResults)
+        }
+    }
+
+    private fun translateBlocks(crop: Bitmap, results: List<Text>) {
+        // Merge both script recognizers so a mixed English/Japanese region does not
+        // lose one language just because the other was more common in the frame.
+        val rawCandidates = results.flatMap { result ->
+            result.textBlocks.mapNotNull { block ->
+                val bounds = block.boundingBox ?: return@mapNotNull null
+                val lines = block.lines.map { it.text.trim() }.filter { it.isNotBlank() }
+                val value = lines.joinToString("\n")
+                val meaningfulChars = value.count {
+                    it.isLetterOrDigit() || it.code in 0x3040..0x30FF || it.code in 0x4E00..0x9FFF
+                }
+                if (value.length < 2 || meaningfulChars < 2 || bounds.width() < dp(18) || bounds.height() < dp(10)) {
+                    null
+                } else {
+                    BlockItem(Rect(bounds), value, lines.size)
+                }
+            }
+        }
+        val uniqueCandidates = mutableListOf<BlockItem>()
+        rawCandidates.sortedByDescending { candidateQuality(it) }.forEach { candidate ->
+            val overlapIndex = uniqueCandidates.indexOfFirst { existing ->
+                overlapRatio(candidate.bounds, existing.bounds) > 0.55f
+            }
+            if (overlapIndex < 0) {
+                uniqueCandidates.add(candidate)
+            } else if (candidateQuality(candidate) > candidateQuality(uniqueCandidates[overlapIndex])) {
+                uniqueCandidates[overlapIndex] = candidate
+            }
+        }
+        val candidates = uniqueCandidates.sortedWith(
+            compareBy<BlockItem> { it.bounds.top }.thenBy { it.bounds.left }
+        )
+
+        val fingerprint = candidates.joinToString("|") {
+            val b = it.bounds
+            "${it.text}:${b.left / 8},${b.top / 8},${b.right / 8},${b.bottom / 8}"
+        }
+        if (fingerprint == lastFingerprint) {
+            finishProcessing(crop)
+            return
+        }
         lastFingerprint = fingerprint
+
+        if (candidates.isEmpty()) {
+            frame?.output?.removeAllViews()
+            finishProcessing(crop)
+            return
+        }
+
         scope.launch {
             try {
                 val translated = candidates.map { item ->
-                    val key = (if (japanese) "ja:" else "en:") + item.text
-                    val result = translationCache[key] ?: (engine?.translate(item.text, japanese) ?: item.text)
-                    translationCache[key] = result
-                    item.copy(translated = result)
-                }
-                renderTranslations(frame, crop, translated)
+                    async(Dispatchers.IO) {
+                        val japaneseSource = item.text.any { isJapaneseKana(it) }
+                        val key = (if (japaneseSource) "ja:" else "en:") + item.text
+                        val cached = translationCache[key]
+                        val value = cached ?: translationSlots.withPermit {
+                            engine?.translate(item.text, japaneseSource) ?: item.text
+                        }.also { resultText ->
+                            if (!resultText.isBlank()) {
+                                translationCache[key] = resultText
+                                if (translationCache.size > 500) {
+                                    val firstKey = translationCache.keys.firstOrNull()
+                                    if (firstKey != null) translationCache.remove(firstKey)
+                                }
+                            }
+                        }
+                        item.copy(translated = value)
+                    }
+                }.awaitAll()
+                renderTranslations(crop, translated)
             } catch (_: Exception) {
-                // Keep the previous visible translation if a transient translation failure occurs.
+                // Keep the previous frame and allow the same source frame to retry.
+                lastFingerprint = ""
             } finally {
                 finishProcessing(crop)
             }
         }
     }
 
-    private fun renderTranslations(f: TranslationFrame?, crop: Bitmap, items: List<LineItem>) {
-        if (f == null) return
-        f.output.removeAllViews()
+    private fun candidateQuality(item: BlockItem): Int {
+        val meaningful = item.text.count { it.isLetterOrDigit() || isJapaneseKana(it) || it.code in 0x4E00..0x9FFF }
+        val kanaBonus = if (item.text.any { isJapaneseKana(it) }) 18 else 0
+        return meaningful + kanaBonus + item.lineCount * 2
+    }
+
+    private fun overlapRatio(first: Rect, second: Rect): Float {
+        val intersection = Rect(first)
+        if (!intersection.intersect(second)) return 0f
+        val intersectionArea = intersection.width().toLong() * intersection.height().toLong()
+        val smallerArea = min(
+            first.width().toLong() * first.height().toLong(),
+            second.width().toLong() * second.height().toLong()
+        ).coerceAtLeast(1L)
+        return intersectionArea.toFloat() / smallerArea.toFloat()
+    }
+
+    private fun renderTranslations(crop: Bitmap, items: List<BlockItem>) {
+        val output = frame?.output ?: return
+        output.removeAllViews()
+
         items.forEach { item ->
-            val box = item.bounds
-            val bg = estimateBackground(crop, box)
-            val textSize = (box.height() / density * 0.78f).coerceIn(10f, 22f)
-            val tv = TextView(this).apply {
+            val box = Rect(item.bounds)
+            box.left = box.left.coerceIn(0, crop.width - 1)
+            box.top = box.top.coerceIn(0, crop.height - 1)
+            box.right = box.right.coerceIn(box.left + 1, crop.width)
+            box.bottom = box.bottom.coerceIn(box.top + 1, crop.height)
+
+            val backgroundColor = estimateBackground(crop, box)
+            val width = (box.width() + dp(8)).coerceAtMost(crop.width - box.left).coerceAtLeast(dp(40))
+            val height = (box.height() + dp(8)).coerceAtLeast(dp(24))
+            val label = TextView(this).apply {
                 text = item.translated.ifBlank { item.text }
-                setTextColor(contrastText(bg))
-                this.textSize = textSize
-                setPadding(dp(2), 0, dp(2), 0)
-                maxLines = 3
+                setTextColor(contrastText(backgroundColor))
+                textSize = (box.height() / density / max(1, item.lineCount) * 0.82f).coerceIn(8f, 18f)
+                setAutoSizeTextTypeUniformWithConfiguration(8, 18, 1, TypedValue.COMPLEX_UNIT_SP)
+                setPadding(dp(4), dp(2), dp(4), dp(2))
+                maxLines = max(1, item.lineCount + 1)
                 includeFontPadding = false
                 gravity = Gravity.CENTER_VERTICAL
-                background = GradientDrawable().apply {
-                    setColor(bg)
-                    cornerRadius = dp(2).toFloat()
+                background = GradientDrawable(
+                    GradientDrawable.Orientation.TL_BR,
+                    intArrayOf(withAlpha(backgroundColor, 0xF2), withAlpha(backgroundColor, 0xE8))
+                ).apply {
+                    cornerRadius = dp(7).toFloat()
+                    setStroke(dp(1), 0xA8FFFFFF.toInt())
                 }
-                contentDescription = "原文：${item.text}"
+                elevation = dp(3).toFloat()
+                contentDescription = "已翻译：${item.text}"
             }
-            val availableWidth = max(dp(42), min(crop.width - box.left, max(box.width() + dp(18), dp(80))))
-            val lp = FrameLayout.LayoutParams(availableWidth, max(dp(20), box.height() + dp(4)))
-            lp.leftMargin = box.left.coerceAtLeast(0)
-            lp.topMargin = box.top.coerceAtLeast(0)
-            f.output.addView(tv, lp)
+            val layoutParams = FrameLayout.LayoutParams(width, height)
+            layoutParams.leftMargin = box.left
+            layoutParams.topMargin = box.top
+            output.addView(label, layoutParams)
         }
     }
 
+    /** Sample the border around a text block; using a median reduces contamination by glyph pixels. */
     private fun estimateBackground(bitmap: Bitmap, rect: Rect): Int {
-        // Sample just outside the text box so page/background colors are approximated
-        // without using the old full-frame tint.
-        val x = (rect.left - 3).coerceIn(0, bitmap.width - 1)
-        val y = (rect.top - 3).coerceIn(0, bitmap.height - 1)
-        val c = bitmap.getPixel(x, y)
-        val r = (Color.red(c) * 0.92f + 255 * 0.08f).toInt().coerceIn(0, 255)
-        val g = (Color.green(c) * 0.92f + 255 * 0.08f).toInt().coerceIn(0, 255)
-        val b = (Color.blue(c) * 0.92f + 255 * 0.08f).toInt().coerceIn(0, 255)
+        val samples = ArrayList<Int>(24)
+        val stepX = max(1, rect.width() / 6)
+        val stepY = max(1, rect.height() / 4)
+        for (x in rect.left until rect.right step stepX) {
+            val top = (rect.top - dp(3)).coerceIn(0, bitmap.height - 1)
+            val bottom = (rect.bottom + dp(3)).coerceIn(0, bitmap.height - 1)
+            samples.add(bitmap.getPixel(x.coerceIn(0, bitmap.width - 1), top))
+            samples.add(bitmap.getPixel(x.coerceIn(0, bitmap.width - 1), bottom))
+        }
+        for (y in rect.top until rect.bottom step stepY) {
+            val left = (rect.left - dp(3)).coerceIn(0, bitmap.width - 1)
+            val right = (rect.right + dp(3)).coerceIn(0, bitmap.width - 1)
+            samples.add(bitmap.getPixel(left, y.coerceIn(0, bitmap.height - 1)))
+            samples.add(bitmap.getPixel(right, y.coerceIn(0, bitmap.height - 1)))
+        }
+        if (samples.isEmpty()) return Color.WHITE
+        fun median(channel: (Int) -> Int): Int = samples.map { color -> channel(color) }.sorted()[samples.size / 2]
+        val r = median { Color.red(it) }
+        val g = median { Color.green(it) }
+        val b = median { Color.blue(it) }
         return Color.rgb(r, g, b)
     }
 
+    private fun withAlpha(color: Int, alpha: Int): Int = Color.argb(alpha, Color.red(color), Color.green(color), Color.blue(color))
+
     private fun contrastText(background: Int): Int {
-        val luminance = (0.299 * Color.red(background) + 0.587 * Color.green(background) + 0.114 * Color.blue(background))
-        return if (luminance < 135) Color.WHITE else Color.BLACK
+        val luminance = 0.299 * Color.red(background) + 0.587 * Color.green(background) + 0.114 * Color.blue(background)
+        return if (luminance < 138) Color.WHITE else Color.rgb(24, 30, 44)
     }
+
+    private fun isJapaneseKana(char: Char): Boolean =
+        char.code in 0x3040..0x309F || char.code in 0x30A0..0x30FF || char.code == 0x30FC
 
     private fun finishProcessing(bitmap: Bitmap) {
         if (!bitmap.isRecycled) bitmap.recycle()
         processing.set(false)
     }
 
-    private fun imageToBitmap(image: Image): Bitmap {
+    private fun imageToCropBitmap(image: Image, region: CaptureRegion): Bitmap {
         val plane = image.planes[0]
         val buffer = plane.buffer
         val pixelStride = plane.pixelStride
         val rowStride = plane.rowStride
         val rowPadding = rowStride - pixelStride * image.width
-        val padded = Bitmap.createBitmap(
-            image.width + rowPadding / pixelStride, image.height, Bitmap.Config.ARGB_8888
-        )
-        buffer.rewind()
-        padded.copyPixelsFromBuffer(buffer)
-        val result = Bitmap.createBitmap(padded, 0, 0, image.width, image.height)
-        padded.recycle()
-        return result
+        val paddedWidth = image.width + rowPadding / pixelStride
+        val padded = Bitmap.createBitmap(paddedWidth, image.height, Bitmap.Config.ARGB_8888)
+        try {
+            buffer.rewind()
+            padded.copyPixelsFromBuffer(buffer)
+            val left = region.left.coerceIn(0, image.width - 1)
+            val top = region.top.coerceIn(0, image.height - 1)
+            val width = region.width.coerceIn(1, image.width - left)
+            val height = region.height.coerceIn(1, image.height - top)
+            return Bitmap.createBitmap(padded, left, top, width, height)
+        } finally {
+            padded.recycle()
+        }
     }
 
     private fun createChannel() {
@@ -355,13 +702,37 @@ class ScreenTranslateService : Service() {
         paused.set(true)
         scope.cancel()
         engine?.close()
-        latinRecognizer?.close(); japaneseRecognizer?.close()
-        try { virtualDisplay?.release(); reader?.close(); projection?.stop() } catch (_: Exception) { }
+        engine = null
+        latinRecognizer?.close()
+        japaneseRecognizer?.close()
+        latinRecognizer = null
+        japaneseRecognizer = null
+        try {
+            virtualDisplay?.release()
+            reader?.setOnImageAvailableListener(null, null)
+            reader?.close()
+            projection?.stop()
+        } catch (_: Exception) { }
         try { overlay?.let { wm.removeView(it) } } catch (_: Exception) { }
+        try { headerOverlay?.let { wm.removeView(it) } } catch (_: Exception) { }
+        try { resizeOverlay?.let { wm.removeView(it) } } catch (_: Exception) { }
+        overlay = null
+        headerOverlay = null
+        resizeOverlay = null
         super.onDestroy()
     }
 
-    private data class LineItem(val bounds: Rect, val text: String, val translated: String = "")
+    private data class CaptureRegion(val left: Int, val top: Int, val width: Int, val height: Int)
+    private data class BlockItem(
+        val bounds: Rect,
+        val text: String,
+        val lineCount: Int,
+        val translated: String = ""
+    )
 }
 
-data class TranslationFrame(val root: FrameLayout, val output: FrameLayout, val params: WindowManager.LayoutParams)
+data class TranslationFrame(
+    val root: FrameLayout,
+    val output: FrameLayout,
+    val params: WindowManager.LayoutParams
+)
