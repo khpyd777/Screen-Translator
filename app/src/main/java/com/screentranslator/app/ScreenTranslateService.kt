@@ -312,7 +312,7 @@ class ScreenTranslateService : Service() {
             gravity = Gravity.TOP or Gravity.LEFT
             x = initialX + dp(8)
             y = frameTop + dp(7)
-            alpha = 0.98f
+            this.alpha = 0.98f
         }
         val resize = TextView(this).apply {
             text = "↘"
@@ -336,7 +336,7 @@ class ScreenTranslateService : Service() {
             gravity = Gravity.TOP or Gravity.LEFT
             x = initialX + initialWidth - dp(42)
             y = frameTop + initialHeight - dp(42)
-            alpha = 0.98f
+            this.alpha = 0.98f
         }
         installMoveDrag(moveHandle, root, bodyParams, moveHandle, headerParams, resize, resizeParams)
         installResizeDrag(resize, root, bodyParams, moveHandle, headerParams, resizeParams)
