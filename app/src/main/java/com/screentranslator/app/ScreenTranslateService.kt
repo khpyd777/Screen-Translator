@@ -216,7 +216,6 @@ class ScreenTranslateService : Service() {
         // take the next compositor frame so OCR does not read the translated text.
         try { source.acquireLatestImage()?.close() } catch (_: Exception) { }
         currentFrame.output.visibility = View.INVISIBLE
-        headerOverlay?.visibility = View.INVISIBLE
         updateHeaderStatus("正在截取自由框内部")
 
         mainHandler.postDelayed({
@@ -225,7 +224,6 @@ class ScreenTranslateService : Service() {
                 null
             }
             currentFrame.output.visibility = View.VISIBLE
-            headerOverlay?.visibility = View.VISIBLE
             capturePending = false
             if (cleanImage == null) {
                 updateHeaderStatus("屏幕帧为空，正在重试")
@@ -291,7 +289,7 @@ class ScreenTranslateService : Service() {
             this.alpha = alpha.coerceIn(0.45f, 0.92f)
         }
         val moveHandle = TextView(this).apply {
-            text = "≡  移动调整位置"
+            text = "↔  调整位置"
             setTextColor(0xFFF5F7FF.toInt())
             textSize = 11f
             typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD)
@@ -299,18 +297,18 @@ class ScreenTranslateService : Service() {
             includeFontPadding = false
             background = glassDrawable(
                 intArrayOf(0xEE202A42.toInt(), 0xE91A2940.toInt()),
-                0x997F90FF.toInt(), dp(18).toFloat()
+                0xAAFFFFFF.toInt(), dp(8).toFloat()
             )
             elevation = dp(10).toFloat()
         }
         val headerParams = WindowManager.LayoutParams(
-            dp(148), dp(36),
+            dp(116), dp(32),
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.LEFT
-            x = initialX + dp(8)
+            x = initialX + initialWidth - dp(116) - dp(8)
             y = frameTop + dp(7)
             this.alpha = 0.98f
         }
@@ -408,7 +406,7 @@ class ScreenTranslateService : Service() {
                     val dy = (event.rawY - lastY).toInt()
                     bodyParams.x = (bodyParams.x + dx).coerceIn(0, max(0, screenWidth - bodyParams.width))
                     bodyParams.y = (bodyParams.y + dy).coerceIn(dp(44), max(dp(44), screenHeight - dp(90)))
-                    headerParams.x = bodyParams.x + dp(8)
+                    headerParams.x = bodyParams.x + bodyParams.width - headerParams.width - dp(8)
                     headerParams.y = bodyParams.y + dp(7)
                     resizeParams.x = bodyParams.x + bodyParams.width - resizeParams.width
                     resizeParams.y = bodyParams.y + bodyParams.height - resizeParams.height
@@ -452,6 +450,8 @@ class ScreenTranslateService : Service() {
                     bodyParams.width = (startW + dx).coerceIn(dp(190), screenWidth)
                     val maxBodyHeight = (screenHeight - bodyParams.y).coerceAtLeast(dp(150))
                     bodyParams.height = (startH + dy).coerceIn(dp(150), maxBodyHeight)
+                    headerParams.x = bodyParams.x + bodyParams.width - headerParams.width - dp(8)
+                    headerParams.y = bodyParams.y + dp(7)
                     resizeParams.x = bodyParams.x + bodyParams.width - resizeParams.width
                     resizeParams.y = bodyParams.y + bodyParams.height - resizeParams.height
                     try { wm.updateViewLayout(body, bodyParams) } catch (_: Exception) { }
