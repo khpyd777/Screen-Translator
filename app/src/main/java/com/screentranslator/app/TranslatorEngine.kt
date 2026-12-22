@@ -194,11 +194,11 @@ class TranslatorEngine(private val onlineMode: Boolean) {
         val manager = RemoteModelManager.getInstance()
 
         if (awaitBoolean(manager.isModelDownloaded(model))) {
-            onProgress?.invoke("$languageName离线模型已存在，正在校验…")
+            onProgress?.invoke("${languageName}离线模型已存在，正在校验…")
             return
         }
 
-        onProgress?.invoke("正在连接 Google Play 服务，准备下载$languageName离线模型…")
+        onProgress?.invoke("正在连接 Google Play 服务，准备下载${languageName}离线模型…")
         try {
             // No Wi-Fi-only restriction: user-initiated downloads can also proceed on mobile data.
             withTimeout(5 * 60_000L) {
@@ -208,14 +208,14 @@ class TranslatorEngine(private val onlineMode: Boolean) {
             throw cancelled
         } catch (error: Exception) {
             val detail = error.cause?.message ?: error.message ?: error.javaClass.simpleName
-            throw IllegalStateException("$languageName离线模型下载失败：$detail", error)
+            throw IllegalStateException("${languageName}离线模型下载失败：$detail", error)
         }
 
         val verified = awaitBoolean(manager.isModelDownloaded(model))
         if (!verified) {
-            throw IllegalStateException("$languageName模型下载任务结束，但设备中没有检测到模型")
+            throw IllegalStateException("${languageName}模型下载任务结束，但设备中没有检测到模型")
         }
-        onProgress?.invoke("$languageName离线模型下载并验证成功")
+        onProgress?.invoke("${languageName}离线模型下载并验证成功")
     }
 
     private suspend fun awaitVoid(task: Task<Void>) {
@@ -248,7 +248,7 @@ class TranslatorEngine(private val onlineMode: Boolean) {
             if (existing != null) return@withLock existing
 
             val languageName = if (japaneseSource) "日语" else "英语"
-            onStatus?.invoke("正在检查$languageName模型…")
+            onStatus?.invoke("正在检查${languageName}模型…")
             ensureModelDownloaded(japaneseSource) { onStatus?.invoke(it) }
 
             val options = TranslatorOptions.Builder()
@@ -257,7 +257,7 @@ class TranslatorEngine(private val onlineMode: Boolean) {
                 .build()
             val created = Translation.getClient(options)
             if (japaneseSource) japanese = created else english = created
-            onStatus?.invoke("$languageName离线模型已就绪")
+            onStatus?.invoke("${languageName}离线模型已就绪")
             created
         }
     }
