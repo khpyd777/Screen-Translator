@@ -72,6 +72,8 @@ class ScreenTranslateService : Service() {
 
     private lateinit var wm: WindowManager
     private var projection: MediaProjection? = null
+    // Translation engine is created when screen capture starts and closed with the service.
+    private var engine: TranslatorEngine? = null
     private var virtualDisplay: VirtualDisplay? = null
     private var reader: ImageReader? = null
     private var frame: TranslationFrame? = null
