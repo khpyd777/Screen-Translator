@@ -163,15 +163,15 @@ class TranslatorEngine(private val onlineMode: Boolean) {
     }
 
     /**
-     * Verify the two non-built-in models required by this app.
-     * English is built into ML Kit; Chinese and Japanese are downloaded.
+     * English and Japanese are source languages; simplified Chinese is the single target.
+     * ML Kit models are managed by target language, so only the Chinese model is required.
      */
     suspend fun areRequiredModelsDownloaded(): Boolean {
         return withTimeoutOrNull(12_000L) {
             val manager = RemoteModelManager.getInstance()
-            val chineseReady = awaitBoolean(manager.isModelDownloaded(remoteModel(TranslateLanguage.CHINESE)))
-            val japaneseReady = awaitBoolean(manager.isModelDownloaded(remoteModel(TranslateLanguage.JAPANESE)))
-            chineseReady && japaneseReady
+            withTimeoutOrNull(8_000L) {
+                awaitBoolean(manager.isModelDownloaded(remoteModel(TranslateLanguage.CHINESE)))
+            } ?: false
         } ?: false
     }
 
@@ -183,26 +183,18 @@ class TranslatorEngine(private val onlineMode: Boolean) {
         validateDownloadEnvironment(context)
         val manager = RemoteModelManager.getInstance()
         val chineseModel = remoteModel(TranslateLanguage.CHINESE)
-        val japaneseModel = remoteModel(TranslateLanguage.JAPANESE)
 
-        val chineseReady = awaitBoolean(manager.isModelDownloaded(chineseModel))
-        if (chineseReady) {
-            onProgress?.invoke("简体中文模型已存在，正在验证…")
-        } else {
+        onProgress?.invoke("正在检查简体中文目标模型状态…")
+        val chineseReady = isModelDownloaded(manager, chineseModel, "简体中文目标")
+        if (!chineseReady) {
             downloadForLanguage(false, "简体中文目标模型", onProgress)
         }
 
-        val japaneseReady = awaitBoolean(manager.isModelDownloaded(japaneseModel))
-        if (japaneseReady) {
-            onProgress?.invoke("日语模型已存在，正在验证…")
-        } else {
-            downloadForLanguage(true, "日语源模型", onProgress)
+        onProgress?.invoke("正在验证简体中文目标模型…")
+        if (!isModelDownloaded(manager, chineseModel, "简体中文目标")) {
+            throw IllegalStateException("ML Kit 下载任务已结束，但设备仍未检测到简体中文目标模型。请检查 Google Play 服务或网络后重试。")
         }
-
-        if (!areRequiredModelsDownloaded()) {
-            throw IllegalStateException("下载任务结束，但设备仍未检测到完整的中文和日语模型。请重试或检查 Google Play 服务。")
-        }
-        onProgress?.invoke("离线模型已验证完成：英语（内置）+ 简体中文 + 日语")
+        onProgress?.invoke("简体中文离线译文模型已就绪：支持英语和日语源文本")
     }
 
     private fun validateDownloadEnvironment(context: Context) {
@@ -218,6 +210,28 @@ class TranslatorEngine(private val onlineMode: Boolean) {
         if (!capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
             throw IllegalStateException("Android 尚未验证当前网络可访问互联网。请关闭需要登录的 Wi-Fi 门户、检查 VPN/私人 DNS，或切换网络。")
         }
+
+        val playServices = try {
+            @Suppress("DEPRECATION")
+            context.packageManager.getApplicationInfo("com.google.android.gms", 0)
+        } catch (_: Exception) {
+            throw IllegalStateException("设备未检测到 Google Play 服务。ML Kit 离线语言模型需要 Google Play 服务；请安装或启用 Google Play 服务后重试。")
+        }
+        if (!playServices.enabled) {
+            throw IllegalStateException("Google Play 服务当前已停用。请在系统设置中启用并更新 Google Play 服务后重试。")
+        }
+    }
+
+    private suspend fun isModelDownloaded(
+        manager: RemoteModelManager,
+        model: TranslateRemoteModel,
+        label: String
+    ): Boolean {
+        return withTimeoutOrNull(15_000L) {
+            awaitBoolean(manager.isModelDownloaded(model))
+        } ?: throw IllegalStateException(
+            "查询$label模型状态超过 15 秒，Google Play 服务没有响应。请更新/启用 Google Play 服务，切换网络后重试。"
+        )
     }
 
     private fun remoteModel(language: String): TranslateRemoteModel =
@@ -238,7 +252,7 @@ class TranslatorEngine(private val onlineMode: Boolean) {
     ) {
         val client = createTranslator(japaneseSource)
         try {
-            onProgress?.invoke("已连接网络，正在请求 ML Kit 下载$label…")
+            onProgress?.invoke("网络和 Google Play 服务检查通过，正在请求下载$label…")
             val completed = withTimeoutOrNull(120_000L) {
                 // The official API returns a Task that finishes only after the required models are installed.
                 awaitVoid(client.downloadModelIfNeeded(DownloadConditions.Builder().build()))

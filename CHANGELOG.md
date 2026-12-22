@@ -1,5 +1,14 @@
 # 更新记录
 
+## v1.3.6 - Stable text flow, change-aware refresh and bounded model checks
+- Moved the floating-frame move grip to the upper-left corner and kept it aligned there while moving or resizing.
+- Inspect the visible frame before hiding translated text; unchanged frames skip OCR and translation refresh, with a periodic clean scan to detect changes behind translated areas.
+- Reuse one translation TextView and flow all translated lines continuously from the first source line's top-left position, wrapping naturally without gaps between OCR fragments.
+- Preserve the previous translation when a refresh temporarily fails, and clear it only when the clean frame contains no detectable text.
+- Added a 15-second timeout around RemoteModelManager model-state checks, which previously could wait forever before the two-minute download timeout began.
+- Corrected model management: English and Japanese are source languages, while simplified Chinese is the only target language; download and verify only the Chinese target model instead of waiting for an unnecessary Japanese target model.
+- Check whether Google Play services is installed and enabled before requesting ML Kit models; show actionable errors when the service or network is unavailable.
+
 ## v1.3.5 - Liquid Glass refresh, reliable model requests and persistent drag handle
 - Rebuilt the complete app screen with layered translucent panels, subtle highlight strokes, navy glass surfaces and blue-violet-cyan reflections inspired by Apple's Liquid Glass direction.
 - Replaced the oval move control with a compact rectangular “调整位置” grip attached to the translation frame's upper-right edge; it follows the frame when moved or resized.
