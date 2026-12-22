@@ -1,21 +1,26 @@
 # 更新记录
 
+## v1.3.4 - Refined overlay, verified offline models and atomic refresh
+- Replaced the main screen styling with a midnight-navy palette and violet/cyan accents.
+- Removed the wide live-status bar above the translation frame. Added a compact top-left “移动调整位置” drag label inside the frame and a diagonal-arrow resize grip at the lower-right corner.
+- Switched offline model preparation to ML Kit RemoteModelManager, with per-model download stages, post-download verification, and actual downloaded-model checks when the app opens.
+- Download the Chinese target model and Japanese source model; English is built into ML Kit and is not incorrectly requested as a remote model.
+- Show the underlying model-download failure reason in the app instead of swallowing it behind a generic message.
+- Translate the complete OCR frame and atomically replace the previous set of translated labels once per pass, rather than clearing/repainting after every returned line.
+- Keep a 2-second target scan interval and reuse cached translations to reduce unnecessary network calls.
+
 ## v1.3.3 - Offline models, overlay opacity and glass UI
-- Added an in-app download step for English-to-Chinese and Japanese-to-Chinese ML Kit translation models, with progress status and retry after failure. Models are downloaded on demand by Google Play services and are not bundled in the APK.
-- Connected the translation overlay opacity slider to the overlay window alpha while keeping the glass controls readable.
-- Rendered translated labels at the OCR text-box coordinates and height so the translation stays over the original text instead of being shifted down.
-- Refined the main interface, buttons, floating title bar and selection frame with a restrained graphite frosted-glass treatment and reflective highlights.
-- Kept online translation and on-device offline translation as explicit modes, with bounded requests and progressive line rendering.
+- Added an in-app download step for ML Kit translation models.
+- Connected the translation overlay opacity slider to the overlay window alpha.
+- Rendered translated labels at OCR text-box coordinates.
+- Kept online and on-device offline translation as explicit modes.
 
 ## v1.3.1 - Translation response and restrained glass UI
 - Online and offline translation are explicit modes. Online failure no longer starts a potentially slow offline model download.
 - Online requests are bounded to about 4.8 seconds and try Google then MyMemory.
-- First offline model download is bounded to 90 seconds; one-line offline translation is bounded to 8 seconds.
+- One-line offline translation is bounded to 8 seconds.
 - Reduced translation concurrency to mitigate public endpoint throttling.
-- Increased the width allowance for Chinese overlay labels.
-- Replaced saturated lavender glass with a restrained graphite frosted-glass appearance and a narrower reflective frame edge.
 
 ## v1.3.0 - Translation stability
 - Added time limits for public translation endpoints and ML Kit model preparation.
-- Improved progressive line-by-line overlay rendering.
 - Improved translated-label width to reduce clipping.

@@ -43,12 +43,14 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -66,18 +68,18 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.launch
 
-private val Night = Color(0xFF11151B)
-private val NightBlue = Color(0xFF1B222B)
-private val Ink = Color(0xFFF2F5F7)
-private val Muted = Color(0xFFADB7C1)
-private val Violet = Color(0xFF9FBCCB)
-private val Cyan = Color(0xFFB7D7E2)
+private val Night = Color(0xFF080B14)
+private val NightBlue = Color(0xFF111A2A)
+private val Ink = Color(0xFFF5F7FF)
+private val Muted = Color(0xFFA1ABC2)
+private val Violet = Color(0xFF9B8CFF)
+private val Cyan = Color(0xFF55DCE5)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.statusBarColor = android.graphics.Color.rgb(17, 21, 27)
-        window.navigationBarColor = android.graphics.Color.rgb(17, 21, 27)
+        window.statusBarColor = android.graphics.Color.rgb(8, 11, 20)
+        window.navigationBarColor = android.graphics.Color.rgb(8, 11, 20)
         window.decorView.systemUiVisibility = 0
         setContent { TranslatorHome(this) }
     }
@@ -92,6 +94,22 @@ private fun TranslatorHome(activity: MainActivity) {
     var offlineModelsReady by remember { mutableStateOf(prefs.getBoolean("offline_models_ready", false)) }
     var downloadingModels by remember { mutableStateOf(false) }
     val uiScope = rememberCoroutineScope()
+
+    // Preferences are only a cache; verify the actual ML Kit model registry on launch.
+    LaunchedEffect(Unit) {
+        val modelEngine = TranslatorEngine(false)
+        try {
+            offlineModelsReady = modelEngine.areRequiredModelsDownloaded()
+            prefs.edit().putBoolean("offline_models_ready", offlineModelsReady).apply()
+            status = if (offlineModelsReady) "中文目标模型与日语源模型已验证" else "离线语言包尚未完整安装"
+        } catch (error: Exception) {
+            offlineModelsReady = false
+            prefs.edit().putBoolean("offline_models_ready", false).apply()
+            status = "无法检查离线模型：${error.message ?: error.javaClass.simpleName}"
+        } finally {
+            modelEngine.close()
+        }
+    }
 
     val captureLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -118,7 +136,7 @@ private fun TranslatorHome(activity: MainActivity) {
             primary = Violet,
             onPrimary = Color.White,
             background = Night,
-            surface = Color(0xFF17233B),
+            surface = NightBlue,
             onSurface = Ink
         )
     ) {
@@ -127,7 +145,7 @@ private fun TranslatorHome(activity: MainActivity) {
                 .fillMaxSize()
                 .background(
                     Brush.linearGradient(
-                        listOf(Color(0xFF101419), Color(0xFF1B222A), Color(0xFF121820))
+                        listOf(Color(0xFF080B14), Color(0xFF12172A), Color(0xFF101E2B), Color(0xFF080B14))
                     )
                 )
         ) {
@@ -137,32 +155,38 @@ private fun TranslatorHome(activity: MainActivity) {
                 modifier = Modifier
                     .fillMaxSize()
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp, vertical = 18.dp),
-                verticalArrangement = Arrangement.spacedBy(15.dp)
+                    .padding(horizontal = 18.dp, vertical = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(17.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Surface(
                         shape = RoundedCornerShape(21.dp),
-                        color = Color.White.copy(alpha = 0.07f),
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.24f)),
-                        shadowElevation = 7.dp
+                        color = Color(0xFF171C31),
+                        border = BorderStroke(1.dp, Violet.copy(alpha = 0.38f)),
+                        shadowElevation = 12.dp
                     ) {
-                        Box(Modifier.size(58.dp), contentAlignment = Alignment.Center) {
+                        Box(
+                            Modifier.size(58.dp).background(
+                                Brush.linearGradient(listOf(Color(0xFF665BD0), Color(0xFF267B91))),
+                                RoundedCornerShape(21.dp)
+                            ),
+                            contentAlignment = Alignment.Center
+                        ) {
                             Icon(Icons.Default.Translate, null, tint = Cyan, modifier = Modifier.size(31.dp))
                         }
                     }
                     Spacer(Modifier.width(14.dp))
                     Column(Modifier.weight(1f)) {
-                        Text("屏幕实时翻译器", color = Ink, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                        Text("SCREEN TRANSLATOR  /  FROSTED GLASS", color = Muted, fontSize = 9.sp, letterSpacing = 1.1.sp)
+                        Text("屏幕实时翻译器", color = Ink, fontSize = 23.sp, fontWeight = FontWeight.Bold)
+                        Text("SMART SCREEN TRANSLATION  ·  V1.3.4", color = Cyan, fontSize = 9.sp, letterSpacing = 1.3.sp)
                     }
                 }
 
                 GlassCard {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            Text("框内实时翻译", color = Ink, fontSize = 19.sp, fontWeight = FontWeight.Bold)
-                            Text("AUTO DETECT  ·  EN / JA  →  ZH", color = Cyan, fontSize = 10.sp, letterSpacing = 1.sp)
+                            Text("实时识别与翻译", color = Ink, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                            Text("ENGLISH / 日本語   →   简体中文", color = Cyan, fontSize = 10.sp, letterSpacing = 0.6.sp)
                         }
                         GlassPill("2.0 SEC", accent = Cyan)
                     }
@@ -185,7 +209,7 @@ private fun TranslatorHome(activity: MainActivity) {
 
                 GlassCard {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("翻译引擎", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                        Text("翻译模式", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                         Spacer(Modifier.weight(1f))
                         Text("在线 / 离线", color = Muted, fontSize = 11.sp)
                     }
@@ -205,7 +229,7 @@ private fun TranslatorHome(activity: MainActivity) {
                         )
                     }
                     Text(
-                        if (online) "在线翻译通过网络请求中文结果；需要可用网络。" else if (offlineModelsReady) "英语和日语离线模型已准备好，可以离线翻译。" else "请先下载英语和日语离线模型，下载完成后才能开始离线翻译。",
+                        if (online) "在线翻译通过网络请求中文结果；需要可用网络。" else if (offlineModelsReady) "离线所需的中文与日语模型已准备好，可以离线翻译。" else "请先下载中文目标模型和日语源模型，下载完成后才能开始离线翻译。",
                         color = Muted,
                         fontSize = 11.sp,
                         lineHeight = 17.sp
@@ -215,9 +239,9 @@ private fun TranslatorHome(activity: MainActivity) {
                 GlassCard {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            Text("离线语言包", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                            Text("离线翻译资源", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                             Text(
-                                if (offlineModelsReady) "英语 + 日语模型已下载" else "首次使用请先下载，约需等待网络完成",
+                                if (downloadingModels) status else if (offlineModelsReady) "中文目标模型与日语源模型均已在设备中验证" else "首次使用需下载约 2 个语言模型",
                                 color = if (offlineModelsReady) Color(0xFF75D9B8) else Muted,
                                 fontSize = 11.sp
                             )
@@ -234,13 +258,18 @@ private fun TranslatorHome(activity: MainActivity) {
                                 val modelEngine = TranslatorEngine(false)
                                 try {
                                     modelEngine.downloadRequiredModels { message -> status = message }
-                                    offlineModelsReady = true
+                                    offlineModelsReady = modelEngine.areRequiredModelsDownloaded()
+                                    if (!offlineModelsReady) {
+                                        throw IllegalStateException("设备未检测到完整的中文目标模型与日语源模型")
+                                    }
                                     prefs.edit().putBoolean("offline_models_ready", true).apply()
-                                    status = "英语和日语离线模型下载完成，可以开始翻译"
+                                    status = "中文目标模型与日语源模型下载并验证完成"
                                 } catch (error: Exception) {
                                     offlineModelsReady = false
                                     prefs.edit().putBoolean("offline_models_ready", false).apply()
-                                    status = "模型下载失败：请检查网络后重试"
+                                    var root: Throwable = error
+                                    while (root.cause != null) root = root.cause!!
+                                    status = "下载失败：${root.message ?: root.javaClass.simpleName}"
                                 } finally {
                                     modelEngine.close()
                                     downloadingModels = false
@@ -249,18 +278,28 @@ private fun TranslatorHome(activity: MainActivity) {
                         },
                         modifier = Modifier.fillMaxWidth().height(50.dp),
                         shape = RoundedCornerShape(15.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF344957))
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF4D4799))
                     ) {
                         Icon(Icons.Default.Download, null)
                         Spacer(Modifier.width(8.dp))
-                        Text(if (downloadingModels) "正在下载语言包…" else if (offlineModelsReady) "重新下载 / 检查语言包" else "先下载英语 + 日语语言包")
+                        Text(if (downloadingModels) "正在下载语言包…" else if (offlineModelsReady) "重新下载 / 检查语言包" else "下载中文 + 日语模型")
                     }
-                    Text("下载完成后，离线模式才允许启动。在线模式不需要下载语言包。", color = Muted, fontSize = 10.sp, lineHeight = 15.sp)
+                    if (downloadingModels) {
+                        Spacer(Modifier.height(9.dp))
+                        LinearProgressIndicator(
+                            modifier = Modifier.fillMaxWidth(),
+                            color = Cyan,
+                            trackColor = Color.White.copy(alpha = 0.09f)
+                        )
+                        Text(status, color = Cyan, fontSize = 11.sp, lineHeight = 17.sp)
+                    } else {
+                        Text("使用 ML Kit 官方模型管理器下载并校验；支持 Wi-Fi 或移动数据。", color = Muted, fontSize = 10.sp, lineHeight = 15.sp)
+                    }
                 }
 
                 GlassCard {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("译文层透明度", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                        Text("翻译层透明度", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                         Spacer(Modifier.weight(1f))
                         Text("${(opacity * 100).toInt()}%", color = Cyan, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                     }
@@ -271,7 +310,7 @@ private fun TranslatorHome(activity: MainActivity) {
                 Button(
                     onClick = {
                         if (!online && !offlineModelsReady) {
-                            status = "请先点击‘先下载英语 + 日语语言包’，下载完成后再开始翻译"
+                            status = "请先点击‘下载中文 + 日语模型’，下载完成后再开始翻译"
                         } else if (!Settings.canDrawOverlays(activity)) {
                             activity.startActivity(
                                 Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${activity.packageName}"))
@@ -284,7 +323,7 @@ private fun TranslatorHome(activity: MainActivity) {
                     },
                     modifier = Modifier.fillMaxWidth().height(59.dp),
                     shape = RoundedCornerShape(18.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF557080)),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF6259C9)),
                     elevation = ButtonDefaults.buttonElevation(defaultElevation = 5.dp)
                 ) {
                     Icon(Icons.Default.PlayArrow, null)
@@ -309,8 +348,8 @@ private fun TranslatorHome(activity: MainActivity) {
 
                 Surface(
                     shape = RoundedCornerShape(18.dp),
-                    color = Color.White.copy(alpha = 0.075f),
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f))
+                    color = Color(0xFF141D30),
+                    border = BorderStroke(1.dp, Color(0xFF7283A7).copy(alpha = 0.18f))
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 13.dp),
@@ -318,7 +357,7 @@ private fun TranslatorHome(activity: MainActivity) {
                     ) {
                         Icon(Icons.Default.CheckCircle, null, tint = Color(0xFF69DDBB), modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(9.dp))
-                        Text("状态：$status", color = Ink, fontSize = 12.sp)
+                        Text("系统状态  ·  $status", color = Ink, fontSize = 12.sp)
                     }
                 }
                 Text(
@@ -339,23 +378,23 @@ private fun GlassCard(content: @Composable ColumnScope.() -> Unit) {
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .shadow(7.dp, RoundedCornerShape(22.dp)),
-        shape = RoundedCornerShape(22.dp),
-        color = Color(0xFF303942).copy(alpha = 0.58f),
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f))
+            .shadow(12.dp, RoundedCornerShape(24.dp)),
+        shape = RoundedCornerShape(24.dp),
+        color = Color(0xFF141D30),
+        border = BorderStroke(1.dp, Color(0xFF7283A7).copy(alpha = 0.20f))
     ) {
         Column(
             modifier = Modifier
                 .background(
                     Brush.linearGradient(
                         listOf(
-                            Color.White.copy(alpha = 0.085f),
-                            Color(0xFF899BA7).copy(alpha = 0.035f),
-                            Color.Transparent
+                            Color(0xFF252D49).copy(alpha = 0.58f),
+                            Color(0xFF18273A).copy(alpha = 0.28f),
+                            Color(0xFF11192A)
                         )
                     )
                 )
-                .padding(18.dp),
+                .padding(19.dp),
             content = content
         )
     }
@@ -395,12 +434,12 @@ private fun GlassAction(
     danger: Boolean = false,
     onClick: () -> Unit
 ) {
-    val tint = if (danger) Color(0xFFE59A9A) else Color(0xFFBCD1DC)
+    val tint = if (danger) Color(0xFFFF8E9A) else Color(0xFF7EE2EC)
     Surface(
         modifier = modifier.height(53.dp).clickable(onClick = onClick),
         shape = RoundedCornerShape(18.dp),
-        color = Color.White.copy(alpha = 0.055f),
-        border = BorderStroke(1.dp, if (danger) tint.copy(alpha = 0.32f) else Color.White.copy(alpha = 0.15f))
+        color = Color(0xFF151F32),
+        border = BorderStroke(1.dp, if (danger) tint.copy(alpha = 0.32f) else Color(0xFF7283A7).copy(alpha = 0.18f))
     ) {
         Row(
             modifier = Modifier.fillMaxSize().padding(horizontal = 13.dp),
