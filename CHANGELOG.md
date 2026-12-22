@@ -1,3 +1,11 @@
+## v1.3.8 - OCR isolation, timeout recovery and glass overlay controls
+- Fix the appearance opacity readout so Kotlin string interpolation renders a numeric percentage instead of literal source text; correct the package URI interpolation used by the overlay permission shortcut.
+- Keep English and Japanese OCR candidates separate by language cues and recognizer preference, deduplicate overlapping recognizer results, and ignore numeric-noise blocks.
+- Render each Chinese paragraph at its own OCR rectangle instead of concatenating unrelated screen regions into one text flow, preventing distant right-side blocks from being mixed into a single overlay.
+- Add a 40-second per-frame watchdog. A stalled OCR/translation round now releases the processing gate, invalidates stale callbacks, resets the frame hash and resumes scanning.
+- Limit each frame to 12 paragraphs and three concurrent translations to bound load on slower phones.
+- Rework the floating frame, move/eye handle and resize grip with a lightly tinted glass surface, layered translucent gradients, animated specular reflections and brighter glass edges.
+
 # 更新记录
 
 ## v1.3.7 - Strict offline translation, paragraph OCR and reflective glass controls
