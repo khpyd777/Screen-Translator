@@ -12,8 +12,8 @@ android {
         applicationId = "com.screentranslator.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.1.0-glass"
+        versionCode = 3
+        versionName = "1.1.2-liquid-glass"
     }
 
     buildFeatures { compose = true }
