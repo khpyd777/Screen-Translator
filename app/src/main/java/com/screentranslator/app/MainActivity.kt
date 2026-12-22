@@ -236,7 +236,7 @@ private fun TranslatorHome(activity: MainActivity) {
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            "SCREEN TRANSLATOR  ·  1.3.7",
+                            "SCREEN TRANSLATOR  ·  1.3.8",
                             color = GlassCyan,
                             fontSize = 9.sp,
                             letterSpacing = 1.35.sp
@@ -449,7 +449,7 @@ private fun TranslatorHome(activity: MainActivity) {
                         PanelHeading("译文外观", "OVERLAY APPEARANCE")
                         Spacer(Modifier.weight(1f))
                         Text(
-                            "\${(opacity * 100).toInt()}%",
+                            "${(opacity * 100).toInt()}%",
                             color = GlassCyan,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.Bold
@@ -483,7 +483,7 @@ private fun TranslatorHome(activity: MainActivity) {
                                 activity.startActivity(
                                     Intent(
                                         Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                                        Uri.parse("package:\${activity.packageName}")
+                                        Uri.parse("package:${activity.packageName}")
                                     )
                                 )
                                 status = "请先允许显示在其他应用上层，再返回开始翻译"
@@ -575,7 +575,7 @@ private fun TranslatorHome(activity: MainActivity) {
                 }
 
                 Text(
-                    "SCREEN TRANSLATOR  ·  PRIVATE BUILD  ·  V1.3.7",
+                    "SCREEN TRANSLATOR  ·  PRIVATE BUILD  ·  V1.3.8",
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(top = 2.dp, bottom = 14.dp),
