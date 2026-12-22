@@ -385,6 +385,7 @@ class ScreenTranslateService : Service() {
             clipChildren = true
             clipToPadding = true
             addView(GlassReflectionView(this@ScreenTranslateService, 14f), FrameLayout.LayoutParams(-1, -1))
+            contentDescription = "点击眼睛展开或收起调整位置；拖动此控件移动翻译框"
             addView(eyeControl, FrameLayout.LayoutParams(dp(42), -1, Gravity.LEFT or Gravity.CENTER_VERTICAL))
             addView(moveLabel, FrameLayout.LayoutParams(-1, -1).apply { leftMargin = dp(43) })
         }
@@ -1280,8 +1281,9 @@ private class EyeControlView(
     private var eyeOpen = initiallyOpen
 
     init {
-        isClickable = true
-        isFocusable = true
+        // The parent glass capsule owns touch handling so a drag beginning on the eye can move the frame.
+        isClickable = false
+        isFocusable = false
         contentDescription = if (initiallyOpen) "收起调整位置手柄" else "展开调整位置手柄"
     }
 
