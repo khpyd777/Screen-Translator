@@ -64,6 +64,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -236,7 +237,7 @@ private fun TranslatorHome(activity: MainActivity) {
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            "SCREEN TRANSLATOR  ·  1.3.8",
+                            "SCREEN TRANSLATOR  ·  1.3.9",
                             color = GlassCyan,
                             fontSize = 9.sp,
                             letterSpacing = 1.35.sp
@@ -372,14 +373,17 @@ private fun TranslatorHome(activity: MainActivity) {
                                     prefs.edit().putBoolean("offline_models_ready", true).apply()
                                     status = "中文目标模型与日语源模型已下载并验证"
                                 } catch (error: Exception) {
-                                    var root: Throwable = error
-                                    while (root.cause != null) root = root.cause!!
                                     val modelStates = runCatching { modelEngine.requiredModelStates() }.getOrNull()
                                     chineseModelReady = modelStates?.first == true
                                     japaneseModelReady = modelStates?.second == true
                                     offlineModelsReady = chineseModelReady && japaneseModelReady
                                     prefs.edit().putBoolean("offline_models_ready", offlineModelsReady).apply()
-                                    status = root.message ?: root.javaClass.simpleName
+                                    val details = generateSequence(error as Throwable?) { it.cause }
+                                        .mapNotNull { cause ->
+                                            cause.message?.let { "${cause.javaClass.simpleName}: $it" }
+                                        }
+                                        .joinToString(" → ")
+                                    status = details.ifBlank { error.javaClass.simpleName }.take(420)
                                 } finally {
                                     modelEngine.close()
                                     downloadingModels = false
@@ -413,7 +417,7 @@ private fun TranslatorHome(activity: MainActivity) {
                                 when {
                                     checkingModels -> "正在检查模型…"
                                     offlineModelsReady -> "重新检查 / 下载模型"
-                                    else -> "下载中文 + 日语模型"
+                                    else -> "安装 / 修复离线模型"
                                 },
                                 fontWeight = FontWeight.SemiBold
                             )
@@ -430,13 +434,13 @@ private fun TranslatorHome(activity: MainActivity) {
                         color = if (downloadingModels) GlassCyan else Muted,
                         fontSize = 11.sp,
                         lineHeight = 17.sp,
-                        maxLines = 4,
+                        maxLines = 6,
                         overflow = TextOverflow.Ellipsis
                     )
                     if (!downloadingModels && !checkingModels && !offlineModelsReady) {
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            "模型状态查询最多等待 15 秒，单个模型下载最多等待 2 分钟；超时会显示具体原因。",
+                            "使用 Google 官方模型管理服务安装；ML Kit 不支持将外部 ZIP 模型包导入其模型库。",
                             color = Muted.copy(alpha = 0.76f),
                             fontSize = 10.sp,
                             lineHeight = 15.sp
@@ -517,7 +521,7 @@ private fun TranslatorHome(activity: MainActivity) {
                                 fontSize = 15.sp
                             )
                             Spacer(Modifier.width(8.dp))
-                            Text("·  每 2 秒扫描", color = Color(0xFF142942), fontSize = 11.sp)
+                            Text("·  1 秒检测变化", color = Color(0xFF142942), fontSize = 11.sp)
                         }
                     }
                 }
@@ -575,7 +579,7 @@ private fun TranslatorHome(activity: MainActivity) {
                 }
 
                 Text(
-                    "SCREEN TRANSLATOR  ·  PRIVATE BUILD  ·  V1.3.8",
+                    "SCREEN TRANSLATOR  ·  PRIVATE BUILD  ·  V1.3.9",
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(top = 2.dp, bottom = 14.dp),
@@ -602,22 +606,23 @@ private fun GlassPanel(content: @Composable ColumnScope.() -> Unit) {
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .shadow(22.dp, RoundedCornerShape(27.dp)),
-        shape = RoundedCornerShape(27.dp),
-        color = Color(0x6E405B78),
+            .shadow(18.dp, RoundedCornerShape(25.dp))
+            .clip(RoundedCornerShape(25.dp)),
+        shape = RoundedCornerShape(25.dp),
+        color = Color(0x70445F7A),
         border = BorderStroke(
             1.dp,
             Brush.linearGradient(
                 listOf(
-                    Color.White.copy(alpha = 0.76f),
-                    Color(0xA5BCE0F2),
-                    Color(0x55FFFFFF),
-                    Color(0x3387B6D1)
+                    Color.White.copy(alpha = 0.44f),
+                    Color(0x7CBCE0F2),
+                    Color(0x44FFFFFF),
+                    Color(0x4487B6D1)
                 )
             )
         )
     ) {
-        Box(Modifier.fillMaxWidth()) {
+        Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(25.dp))) {
             Box(
                 Modifier
                     .matchParentSize()
@@ -636,8 +641,8 @@ private fun GlassPanel(content: @Composable ColumnScope.() -> Unit) {
                 Modifier
                     .align(Alignment.TopStart)
                     .offset(x = (shine * 290f).dp, y = (-38).dp)
-                    .size(width = 104.dp, height = 225.dp)
-                    .graphicsLayer(rotationZ = 17f, alpha = 0.28f)
+                    .size(width = 78.dp, height = 190.dp)
+                    .graphicsLayer(rotationZ = 17f, alpha = 0.15f)
                     .background(
                         Brush.horizontalGradient(
                             listOf(

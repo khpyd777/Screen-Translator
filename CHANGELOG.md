@@ -1,3 +1,12 @@
+## v1.3.9 - Faster incremental refresh, refined glass controls and model install diagnostics
+- Start OCR immediately after a real screen change instead of waiting for the next scan interval; sample lightweight frame changes every second.
+- Stream translated paragraphs to the overlay as each request completes and keep keyed TextViews stable to reduce text blinking while the remaining blocks translate.
+- Replace the opaque move label and resize tile with small translucent corner grips integrated into the top-left and bottom-right frame corners.
+- Refine translated labels with softer translucent surfaces, rounded edges and restrained highlights; clip animated Liquid Glass reflections to the card shape.
+- Install the Chinese target and Japanese source models one-by-one with RemoteModelManager.download(), verify each installation and preserve the complete underlying ML Kit error chain. Remove the Android validated-network precondition so VPN/private-DNS connections are not rejected before the actual model request.
+- Avoid a redundant Google Play model-state query on the first live offline translation; the home screen has already checked model availability.
+- Bump app version to 1.3.9 (versionCode 14).
+
 ## v1.3.8 - OCR isolation, timeout recovery and glass overlay controls
 - Fix the appearance opacity readout so Kotlin string interpolation renders a numeric percentage instead of literal source text; correct the package URI interpolation used by the overlay permission shortcut.
 - Keep English and Japanese OCR candidates separate by language cues and recognizer preference, deduplicate overlapping recognizer results, and ignore numeric-noise blocks.

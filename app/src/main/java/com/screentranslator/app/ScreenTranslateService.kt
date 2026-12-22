@@ -76,7 +76,7 @@ class ScreenTranslateService : Service() {
         const val EXTRA_OPACITY = "opacity"
         private const val CHANNEL = "screen_translator"
         private const val NOTIFICATION_ID = 19
-        private const val FRAME_INTERVAL_MS = 2000L
+        private const val FRAME_INTERVAL_MS = 1000L
         private const val HIDE_OVERLAY_BEFORE_CAPTURE_MS = 72L
         private const val FORCE_CLEAN_SCAN_INTERVAL_MS = 12_000L
         private const val MAX_PARALLEL_TRANSLATIONS = 3
@@ -116,7 +116,7 @@ class ScreenTranslateService : Service() {
     private var lastDeepScanAt = 0L
     private var pendingVisualChange = false
     private var ignoreNextCompositeChange = false
-    private val translationBlockViews = mutableListOf<TextView>()
+    private val translationBlockViews = linkedMapOf<String, TextView>()
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -275,11 +275,8 @@ class ScreenTranslateService : Service() {
                     }
                 } else if (hash == null || hash != lastVisibleFrameHash) {
                     if (hash != null) lastVisibleFrameHash = hash
+                    // A real screen change starts OCR immediately; do not wait for another full scan interval.
                     pendingVisualChange = true
-                    if (!forceCleanScan) {
-                        capturePending = false
-                        return@withContext
-                    }
                 }
 
                 val shouldScan = forceCleanScan || pendingVisualChange || hash == null
@@ -323,10 +320,10 @@ class ScreenTranslateService : Service() {
         }
         // Reserve a top-left move label and bottom-right resize grip outside the OCR crop.
         val outputBounds = FrameLayout.LayoutParams(-1, -1).apply {
-            topMargin = dp(44)
-            bottomMargin = dp(42)
-            leftMargin = dp(3)
-            rightMargin = dp(3)
+            topMargin = dp(5)
+            bottomMargin = dp(5)
+            leftMargin = dp(5)
+            rightMargin = dp(5)
         }
         root.background = GradientDrawable(
             GradientDrawable.Orientation.TL_BR,
@@ -364,88 +361,67 @@ class ScreenTranslateService : Service() {
         }
         val moveHandle = FrameLayout(this).apply {
             background = glassDrawable(
-                intArrayOf(0xDCC9E9F5.toInt(), 0xC05B809A.toInt(), 0xD52B405B.toInt()),
-                0xF0FFFFFF.toInt(), dp(13).toFloat()
+                intArrayOf(0x668CB4CC, 0x445B829E, 0x665C9BA7),
+                0x88FFFFFF.toInt(), dp(12).toFloat()
             )
-            elevation = dp(16).toFloat()
+            elevation = dp(8).toFloat()
             clipChildren = true
             clipToPadding = true
-            addView(GlassReflectionView(this@ScreenTranslateService, 13f), FrameLayout.LayoutParams(-1, -1))
-        }
-        val eyeControl = EyeControlView(this, initiallyOpen = true).apply {
-            background = glassDrawable(intArrayOf(0xA9FFFFFF.toInt(), 0x664E718A), 0xBFFFFFFF.toInt(), dp(10).toFloat())
-            elevation = dp(2).toFloat()
-        }
-        val moveLabel = TextView(this).apply {
-            text = "↔  调整位置"
-            setTextColor(0xFFF7FBFF.toInt())
-            textSize = 11f
-            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD)
-            gravity = Gravity.CENTER
-            includeFontPadding = false
-            setPadding(dp(2), 0, dp(10), 0)
-            background = GradientDrawable().apply { setColor(Color.TRANSPARENT) }
-            contentDescription = "拖动以移动翻译框"
-        }
-        moveHandle.addView(
-            eyeControl,
-            FrameLayout.LayoutParams(dp(40), -1, Gravity.LEFT or Gravity.CENTER_VERTICAL)
-        )
-        moveHandle.addView(moveLabel, FrameLayout.LayoutParams(-1, -1).apply {
-            leftMargin = dp(40)
-        })
-        val headerParams = WindowManager.LayoutParams(
-            dp(150), dp(40),
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-            PixelFormat.TRANSLUCENT
-        ).apply {
-            gravity = Gravity.TOP or Gravity.LEFT
-            x = initialX
-            y = frameTop
-            this.alpha = 0.98f
-        }
-        val resize = FrameLayout(this).apply {
-            background = glassDrawable(intArrayOf(0xDDF4FFFF.toInt(), 0xBB74B4C8.toInt(), 0xDD1D3B55.toInt()), 0xF0FFFFFF.toInt(), dp(16).toFloat())
-            elevation = dp(16).toFloat()
-            clipChildren = true
-            clipToPadding = true
-            addView(GlassReflectionView(this@ScreenTranslateService, 16f), FrameLayout.LayoutParams(-1, -1))
             addView(TextView(this@ScreenTranslateService).apply {
-                text = "↘"
-                setTextColor(0xFFF3FCFF.toInt())
-                textSize = 22f
-                typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD)
+                text = "✥"
+                setTextColor(0xEFFFFFFF.toInt())
+                textSize = 18f
                 gravity = Gravity.CENTER
                 includeFontPadding = false
                 isClickable = false
                 isFocusable = false
-                elevation = dp(1).toFloat()
+                contentDescription = "拖动移动翻译框"
             }, FrameLayout.LayoutParams(-1, -1))
         }
-        val resizeParams = WindowManager.LayoutParams(
-            dp(42), dp(42),
+        val headerParams = WindowManager.LayoutParams(
+            dp(40), dp(40),
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.LEFT
-            x = initialX + initialWidth - dp(42)
-            y = frameTop + initialHeight - dp(42)
-            this.alpha = 0.98f
+            x = initialX + dp(4)
+            y = frameTop + dp(4)
+            this.alpha = 0.38f
         }
-        applyGlassBlur(headerParams, 30)
-        applyGlassBlur(resizeParams, 24)
-        eyeControl.setOnClickListener {
-            val willExpand = moveLabel.visibility != View.VISIBLE
-            moveLabel.visibility = if (willExpand) View.VISIBLE else View.GONE
-            headerParams.width = if (willExpand) dp(150) else dp(40)
-            eyeControl.setEyeOpen(willExpand)
-            try { wm.updateViewLayout(moveHandle, headerParams) } catch (_: Exception) { }
+        val resize = FrameLayout(this).apply {
+            background = glassDrawable(
+                intArrayOf(0x668CB4CC, 0x445B829E, 0x665C9BA7),
+                0x88FFFFFF.toInt(), dp(12).toFloat()
+            )
+            elevation = dp(8).toFloat()
+            clipChildren = true
+            clipToPadding = true
+            addView(TextView(this@ScreenTranslateService).apply {
+                text = "↘"
+                setTextColor(0xEFFFFFFF.toInt())
+                textSize = 18f
+                gravity = Gravity.CENTER
+                includeFontPadding = false
+                isClickable = false
+                isFocusable = false
+                contentDescription = "拖动调整翻译框大小"
+            }, FrameLayout.LayoutParams(-1, -1))
         }
-        moveLabel.bringToFront()
-        eyeControl.bringToFront()
-        installMoveDrag(moveLabel, root, bodyParams, moveHandle, headerParams, resize, resizeParams)
+        val resizeParams = WindowManager.LayoutParams(
+            dp(40), dp(40),
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.LEFT
+            x = initialX + initialWidth - dp(40) - dp(4)
+            y = frameTop + initialHeight - dp(40) - dp(4)
+            this.alpha = 0.38f
+        }
+        applyGlassBlur(headerParams, 16)
+        applyGlassBlur(resizeParams, 16)
+        installMoveDrag(moveHandle, root, bodyParams, moveHandle, headerParams, resize, resizeParams)
         installResizeDrag(resize, root, bodyParams, moveHandle, headerParams, resizeParams)
         overlay = root
         headerOverlay = moveHandle
@@ -528,8 +504,8 @@ class ScreenTranslateService : Service() {
                     val dy = (event.rawY - lastY).toInt()
                     bodyParams.x = (bodyParams.x + dx).coerceIn(0, max(0, screenWidth - bodyParams.width))
                     bodyParams.y = (bodyParams.y + dy).coerceIn(dp(44), max(dp(44), screenHeight - dp(90)))
-                    headerParams.x = bodyParams.x
-                    headerParams.y = bodyParams.y
+                    headerParams.x = bodyParams.x + dp(4)
+                    headerParams.y = bodyParams.y + dp(4)
                     lastVisibleFrameHash = Long.MIN_VALUE
                     lastPixelHash = Long.MIN_VALUE
                     pendingVisualChange = true
@@ -575,8 +551,8 @@ class ScreenTranslateService : Service() {
                     bodyParams.width = (startW + dx).coerceIn(dp(190), screenWidth)
                     val maxBodyHeight = (screenHeight - bodyParams.y).coerceAtLeast(dp(150))
                     bodyParams.height = (startH + dy).coerceIn(dp(150), maxBodyHeight)
-                    headerParams.x = bodyParams.x
-                    headerParams.y = bodyParams.y
+                    headerParams.x = bodyParams.x + dp(4)
+                    headerParams.y = bodyParams.y + dp(4)
                     lastVisibleFrameHash = Long.MIN_VALUE
                     lastPixelHash = Long.MIN_VALUE
                     pendingVisualChange = true
@@ -816,9 +792,13 @@ class ScreenTranslateService : Service() {
                                     }
                                 }
                             }
-                            if (value.isNotBlank() && !value.equals(item.text, ignoreCase = true)) {
+                            val translated = if (value.isNotBlank() && !value.equals(item.text, ignoreCase = true)) {
                                 item.copy(translated = value)
                             } else null
+                            if (translated != null && processingGeneration.get() == generation) {
+                                renderTranslations(crop, listOf(translated), finalize = false)
+                            }
+                            translated
                         } catch (error: Exception) {
                             if (error is kotlinx.coroutines.CancellationException) throw error
                             Log.w("ScreenTranslator", "A paragraph could not be translated: " + item.text, error)
@@ -829,7 +809,7 @@ class ScreenTranslateService : Service() {
 
                 if (processingGeneration.get() != generation) return@launch
                 if (translatedItems.isNotEmpty()) {
-                    renderTranslations(crop, translatedItems)
+                    renderTranslations(crop, translatedItems, finalize = true)
                     updateHeaderStatus("本轮完成：英文 / 日文段落均翻译为中文")
                 } else {
                     clearTranslationOverlay()
@@ -865,59 +845,64 @@ class ScreenTranslateService : Service() {
         return intersectionArea.toFloat() / smallerArea.toFloat()
     }
 
-    /** Render each translated paragraph over its own OCR box; never concatenate columns. */
-    private fun renderTranslations(crop: Bitmap, items: List<BlockItem>) {
+    /** Update only changed text views while a round is running; remove stale blocks at round end. */
+    private fun renderTranslations(
+        crop: Bitmap,
+        items: List<BlockItem>,
+        finalize: Boolean = true
+    ) {
         val output = frame?.output ?: return
         val visibleItems = items
             .filter { it.translated.isNotBlank() && !it.translated.equals(it.text, ignoreCase = true) }
             .sortedWith(compareBy<BlockItem> { it.bounds.top }.thenBy { it.bounds.left })
-        if (visibleItems.isEmpty()) return
-
-        while (translationBlockViews.size > visibleItems.size) {
-            output.removeView(translationBlockViews.removeAt(translationBlockViews.lastIndex))
-        }
-        while (translationBlockViews.size < visibleItems.size) {
-            val label = TextView(this).apply {
-                includeFontPadding = false
-                gravity = Gravity.TOP or Gravity.START
-                maxLines = 6
-                ellipsize = android.text.TextUtils.TruncateAt.END
-                setHorizontallyScrolling(false)
-                setLineSpacing(dp(1).toFloat(), 1.0f)
-                breakStrategy = Layout.BREAK_STRATEGY_SIMPLE
-                hyphenationFrequency = Layout.HYPHENATION_FREQUENCY_NONE
-                textDirection = View.TEXT_DIRECTION_FIRST_STRONG
-                setPadding(dp(4), dp(2), dp(4), dp(2))
-                elevation = dp(3).toFloat()
-                contentDescription = "中文译文"
-            }
-            translationBlockViews.add(label)
-            output.addView(label)
+        if (visibleItems.isEmpty()) {
+            if (finalize) clearTranslationOverlay()
+            return
         }
 
-        visibleItems.forEachIndexed { index, item ->
+        val activeKeys = visibleItems.map { blockViewKey(it) }.toSet()
+        visibleItems.forEach { item ->
             val box = Rect(item.bounds).apply {
                 left = left.coerceIn(0, crop.width - 1)
                 top = top.coerceIn(0, crop.height - 1)
                 right = right.coerceIn(left + 1, crop.width)
                 bottom = bottom.coerceIn(top + 1, crop.height)
             }
-            val backgroundColor = estimateBackground(crop, box)
-            val label = translationBlockViews[index]
-            label.text = item.translated.trim()
-            label.setTextColor(contrastText(backgroundColor))
-            val sourceLineHeight = (box.height() / item.lineCount.coerceAtLeast(1)).toFloat() / density
-            label.setTextSize(TypedValue.COMPLEX_UNIT_SP, (sourceLineHeight * 0.88f).coerceIn(9f, 18f))
-            label.background = GradientDrawable(
-                GradientDrawable.Orientation.TL_BR,
-                intArrayOf(withAlpha(backgroundColor, 0xF8), withAlpha(backgroundColor, 0xF4))
-            ).apply {
-                cornerRadius = dp(3).toFloat()
-                setStroke(dp(1), withAlpha(Color.WHITE, 0x22))
+            val key = blockViewKey(item)
+            val label = translationBlockViews.getOrPut(key) {
+                TextView(this).apply {
+                    includeFontPadding = false
+                    gravity = Gravity.TOP or Gravity.START
+                    maxLines = 6
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                    setHorizontallyScrolling(false)
+                    setLineSpacing(dp(1).toFloat(), 1.04f)
+                    breakStrategy = Layout.BREAK_STRATEGY_SIMPLE
+                    hyphenationFrequency = Layout.HYPHENATION_FREQUENCY_NONE
+                    textDirection = View.TEXT_DIRECTION_FIRST_STRONG
+                    setPadding(dp(5), dp(3), dp(5), dp(3))
+                    elevation = dp(2).toFloat()
+                    contentDescription = "中文译文"
+                }.also { output.addView(it) }
             }
 
+            val backgroundColor = estimateBackground(crop, box)
+            val translatedText = item.translated.trim()
+            if (label.text.toString() != translatedText) label.text = translatedText
+            label.setTextColor(contrastText(backgroundColor))
+            label.setShadowLayer(dp(1).toFloat(), 0f, dp(1).toFloat(), 0x44000000)
+            label.background = GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                intArrayOf(withAlpha(backgroundColor, 0xE8), withAlpha(backgroundColor, 0xDE))
+            ).apply {
+                cornerRadius = dp(7).toFloat()
+                setStroke(dp(1), withAlpha(Color.WHITE, 0x55))
+            }
+
+            val sourceLineHeight = (box.height() / item.lineCount.coerceAtLeast(1)).toFloat() / density
+            label.setTextSize(TypedValue.COMPLEX_UNIT_SP, (sourceLineHeight * 0.88f).coerceIn(9f, 18f))
             val availableWidth = (crop.width - box.left).coerceAtLeast(dp(48))
-            val desiredWidth = (box.width() + dp(10)).coerceAtLeast(dp(48))
+            val desiredWidth = (box.width() + dp(12)).coerceAtLeast(dp(48))
             val params = (label.layoutParams as? FrameLayout.LayoutParams)
                 ?: FrameLayout.LayoutParams(desiredWidth, FrameLayout.LayoutParams.WRAP_CONTENT)
             params.width = desiredWidth.coerceAtMost(availableWidth)
@@ -926,15 +911,26 @@ class ScreenTranslateService : Service() {
             params.topMargin = box.top
             label.layoutParams = params
         }
-        output.visibility = View.VISIBLE
+
+        if (finalize) {
+            val staleKeys = translationBlockViews.keys.filterNot { it in activeKeys }
+            staleKeys.forEach { key ->
+                translationBlockViews.remove(key)?.let { output.removeView(it) }
+            }
+        }
+        if (output.visibility != View.VISIBLE) output.visibility = View.VISIBLE
         output.invalidate()
         ignoreNextCompositeChange = true
-        Log.i("ScreenTranslator", "Rendered " + visibleItems.size + " independently positioned Chinese paragraphs")
+        Log.i("ScreenTranslator", "Updated " + visibleItems.size + " independently positioned Chinese paragraphs")
     }
+
+    private fun blockViewKey(item: BlockItem): String =
+        (if (item.japaneseSource) "ja:" else "en:") +
+            item.bounds.left + ":" + item.bounds.top + ":" + item.text
 
     private fun clearTranslationOverlay() {
         val output = frame?.output ?: return
-        translationBlockViews.forEach { output.removeView(it) }
+        translationBlockViews.values.toList().forEach { output.removeView(it) }
         translationBlockViews.clear()
         output.invalidate()
     }

@@ -19,8 +19,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -53,7 +54,7 @@ class TranslatorEngine(private val onlineMode: Boolean) {
         // downloading a large offline model after an online timeout: that was
         // the reason the service could remain in "translating" for a long time.
         if (onlineMode) {
-            val onlineResult = withTimeoutOrNull(4_800L) {
+            val onlineResult = withTimeoutOrNull(3_600L) {
                 try {
                     onlineTranslate(sourceText, japaneseSource)
                 } catch (cancelled: CancellationException) {
@@ -91,7 +92,7 @@ class TranslatorEngine(private val onlineMode: Boolean) {
             throw cancelled
         } catch (error: Exception) {
             Log.w("ScreenTranslator", "Offline translation failed", error)
-            onStatus?.invoke("离线翻译失败；请检查语言模型或网络")
+            onStatus?.invoke("离线翻译失败：${error.message ?: error.javaClass.simpleName}")
             ""
         }
     }
@@ -109,8 +110,8 @@ class TranslatorEngine(private val onlineMode: Boolean) {
         val encoded = URLEncoder.encode(text, "UTF-8")
         val url = URL("https://translate.googleapis.com/translate_a/single?client=gtx&sl=$source&tl=zh-CN&dt=t&q=$encoded")
         val connection = (url.openConnection() as HttpURLConnection).apply {
-            connectTimeout = 1_400
-            readTimeout = 1_800
+            connectTimeout = 1_000
+            readTimeout = 1_300
             requestMethod = "GET"
             setRequestProperty("Accept", "application/json")
             setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android) ScreenTranslator/1.2.2")
@@ -138,8 +139,8 @@ class TranslatorEngine(private val onlineMode: Boolean) {
         val pair = URLEncoder.encode("$source|zh-CN", "UTF-8")
         val url = URL("https://api.mymemory.translated.net/get?q=$encoded&langpair=$pair")
         val connection = (url.openConnection() as HttpURLConnection).apply {
-            connectTimeout = 1_200
-            readTimeout = 1_700
+            connectTimeout = 900
+            readTimeout = 1_200
             requestMethod = "GET"
             setRequestProperty("Accept", "application/json")
             setRequestProperty("User-Agent", "ScreenTranslator/1.2.2 Android")
@@ -168,13 +169,15 @@ class TranslatorEngine(private val onlineMode: Boolean) {
      */
     suspend fun requiredModelStates(): Pair<Boolean, Boolean> {
         val manager = RemoteModelManager.getInstance()
-        val chineseReady = runCatching {
-            isModelDownloaded(manager, remoteModel(TranslateLanguage.CHINESE), "简体中文目标")
-        }.getOrDefault(false)
-        val japaneseReady = runCatching {
-            isModelDownloaded(manager, remoteModel(TranslateLanguage.JAPANESE), "日语源")
-        }.getOrDefault(false)
-        return chineseReady to japaneseReady
+        return coroutineScope {
+            val chinese = async {
+                isModelDownloaded(manager, remoteModel(TranslateLanguage.CHINESE), "简体中文目标")
+            }
+            val japanese = async {
+                isModelDownloaded(manager, remoteModel(TranslateLanguage.JAPANESE), "日语源")
+            }
+            chinese.await() to japanese.await()
+        }
     }
 
     suspend fun areRequiredModelsDownloaded(): Boolean {
@@ -192,24 +195,32 @@ class TranslatorEngine(private val onlineMode: Boolean) {
         val japaneseModel = remoteModel(TranslateLanguage.JAPANESE)
         val manager = RemoteModelManager.getInstance()
 
-        onProgress?.invoke("正在检查简体中文目标模型…")
-        if (!isModelDownloaded(manager, chineseModel, "简体中文目标")) {
-            downloadForLanguage(false, "简体中文目标模型", onProgress)
+        val models = listOf(
+            chineseModel to "简体中文目标模型",
+            japaneseModel to "日语源模型"
+        )
+        for ((model, label) in models) {
+            onProgress?.invoke("正在检查$label…")
+            if (!isModelDownloaded(manager, model, label)) {
+                onProgress?.invoke("正在通过 Google 模型管理服务安装$label…")
+                val completed = withTimeoutOrNull(120_000L) {
+                    awaitVoid(manager.download(model, DownloadConditions.Builder().build()))
+                    true
+                } ?: false
+                if (!completed) {
+                    throw IllegalStateException(
+                        "$label安装超时（120 秒）。请检查 Google Play 服务、网络限制或私人 DNS 后重试。"
+                    )
+                }
+            }
+            onProgress?.invoke("$label安装完成，正在验证…")
+            if (!isModelDownloaded(manager, model, label)) {
+                throw IllegalStateException(
+                    "$label下载任务结束，但设备仍未检测到该模型。请检查 Google Play 服务后重试。"
+                )
+            }
         }
-
-        onProgress?.invoke("正在检查日语源模型…")
-        if (!isModelDownloaded(manager, japaneseModel, "日语源")) {
-            downloadForLanguage(true, "日语源模型", onProgress)
-        }
-
-        onProgress?.invoke("正在验证中文目标与日语源模型…")
-        if (!isModelDownloaded(manager, chineseModel, "简体中文目标")) {
-            throw IllegalStateException("设备仍未检测到简体中文目标模型。请检查网络和 Google Play 服务后重试。")
-        }
-        if (!isModelDownloaded(manager, japaneseModel, "日语源")) {
-            throw IllegalStateException("设备仍未检测到日语源模型。日语离线翻译尚未就绪，请重试下载。")
-        }
-        onProgress?.invoke("中文目标模型 + 日语源模型均已验证；英语源模型为内置模型")
+        onProgress?.invoke("中文目标模型 + 日语源模型均已安装并验证；英语源模型为内置模型")
     }
 
     private fun validateDownloadEnvironment(context: Context) {
@@ -222,10 +233,6 @@ class TranslatorEngine(private val onlineMode: Boolean) {
         if (!capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
             throw IllegalStateException("当前网络没有互联网访问能力。")
         }
-        if (!capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
-            throw IllegalStateException("Android 尚未验证当前网络可访问互联网。请关闭需要登录的 Wi-Fi 门户、检查 VPN/私人 DNS，或切换网络。")
-        }
-
         val playServices = try {
             @Suppress("DEPRECATION")
             context.packageManager.getApplicationInfo("com.google.android.gms", 0)
@@ -260,33 +267,6 @@ class TranslatorEngine(private val onlineMode: Boolean) {
         return Translation.getClient(options)
     }
 
-    private suspend fun downloadForLanguage(
-        japaneseSource: Boolean,
-        label: String,
-        onProgress: ((String) -> Unit)? = null
-    ) {
-        val client = createTranslator(japaneseSource)
-        try {
-            onProgress?.invoke("网络和 Google Play 服务检查通过，正在请求下载$label…")
-            val completed = withTimeoutOrNull(120_000L) {
-                // The official API returns a Task that finishes only after the required models are installed.
-                awaitVoid(client.downloadModelIfNeeded(DownloadConditions.Builder().build()))
-                true
-            } ?: false
-            if (!completed) {
-                throw IllegalStateException("$label 两分钟内没有完成下载。网络可能无法访问 Google 模型服务；请切换 Wi-Fi/移动数据，检查 VPN 或私人 DNS 后重试。")
-            }
-            onProgress?.invoke("${label}下载任务已完成，正在验证设备模型…")
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (error: Exception) {
-            val reason = error.message ?: error.cause?.message ?: error.javaClass.simpleName
-            throw IllegalStateException("${label}下载失败：$reason", error)
-        } finally {
-            client.close()
-        }
-    }
-
     private suspend fun awaitVoid(task: Task<Void>) {
         suspendCancellableCoroutine<Unit> { continuation ->
             task.addOnSuccessListener {
@@ -317,17 +297,8 @@ class TranslatorEngine(private val onlineMode: Boolean) {
             if (existing != null) return@withLock existing
 
             val languageName = if (japaneseSource) "日语" else "英语"
-            onStatus?.invoke("正在确认${languageName}离线模型…")
-            val manager = RemoteModelManager.getInstance()
-            if (!isModelDownloaded(manager, remoteModel(TranslateLanguage.CHINESE), "简体中文目标")) {
-                throw IllegalStateException("离线模式缺少简体中文目标模型。请先在主界面下载中文模型。")
-            }
-            if (japaneseSource &&
-                !isModelDownloaded(manager, remoteModel(TranslateLanguage.JAPANESE), "日语源")
-            ) {
-                throw IllegalStateException("离线模式缺少日语源模型。请先在主界面下载日语模型。")
-            }
-            // Never start a hidden download inside live offline translation.
+            // The home screen already verified the required models before capture starts.
+            // Avoid querying Google Play services again on the first live OCR round.
             val created = createTranslator(japaneseSource)
             if (japaneseSource) japanese = created else english = created
             onStatus?.invoke("${languageName}离线翻译已就绪")
