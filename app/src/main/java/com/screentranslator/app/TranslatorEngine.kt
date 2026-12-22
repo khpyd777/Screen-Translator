@@ -105,7 +105,7 @@ class TranslatorEngine(private val onlineMode: Boolean) {
                     append(segment.optString(0))
                 }
             }.trim()
-            translated.takeIf { it.isNotBlank() && !it.equals(text, ignoreCase = true) }
+            return translated.takeIf { it.isNotBlank() && !it.equals(text, ignoreCase = true) }
         } finally {
             connection.disconnect()
         }
@@ -137,7 +137,7 @@ class TranslatorEngine(private val onlineMode: Boolean) {
                 @Suppress("DEPRECATION")
                 Html.fromHtml(raw).toString()
             }
-            decoded.replace("\r", "").trim().ifBlank { throw IllegalStateException("Empty decoded translation") }
+            return decoded.replace("\r", "").trim().ifBlank { throw IllegalStateException("Empty decoded translation") }
         } finally {
             connection.disconnect()
         }
