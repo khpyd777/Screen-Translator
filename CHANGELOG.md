@@ -1,35 +1,14 @@
 # 更新记录
 
-## 1.1.2-liquid-glass
-- 修复静态屏幕首次 OCR 失败后，像素哈希导致一直跳过重试的问题；相同画面每 2.8 秒允许重试。
-- 在悬浮玻璃栏显示屏幕捕获、OCR 和翻译状态，避免无响应时无法判断故障阶段。
-- OCR 改为逐行提取文字框，中文逐行覆盖原文，降低整段译文错位和重叠。
-- 保留英文和日文双识别器并行处理，并把日文识别器来源传递给语言判断。
-- 翻译失败时不再把英文原文伪装成中文覆盖显示，而是在悬浮栏说明状态。
-- 默认使用在线优先，在线失败后回退 ML Kit 离线模型；仍可在主界面切换离线优先。
-- 重做悬浮栏为乳白/淡紫液态玻璃层次：圆角、透光渐变、边缘高光、柔和阴影和 Android 12+ 背景模糊。
-- 更新悬浮框透明度范围和界面说明。
+## 1.3.1 - Translation response and restrained glass UI
+- Online and offline translation are explicit modes. Online failure no longer starts a potentially slow offline model download.
+- Online requests are bounded to about 4.8 seconds and try Google then MyMemory.
+- First offline model download is bounded to 90 seconds; one-line offline translation is bounded to 8 seconds.
+- Reduced translation concurrency to mitigate public endpoint throttling.
+- Increased the width allowance for Chinese overlay labels.
+- Replaced saturated lavender glass with a restrained graphite frosted-glass appearance and a narrower reflective frame edge.
 
-## 1.1.0-glass
-- 重做主界面与悬浮栏的玻璃质感样式。
-- 限制截图频率，避免不必要的高频帧处理。
-- 对静止画面做轻量像素哈希，画面未变化时跳过 OCR。
-- 将屏幕截图转换与裁剪放到后台线程。
-- 英文和日文 OCR 改为并行执行。
-- 改为按 OCR 文字块翻译，并发翻译最多 4 个文字块。
-- 增加在线/离线翻译的模型初始化互斥，避免并发创建重复翻译器。
-- 优化文字块背景颜色采样，减少采到文字像素造成的深色遮罩。
-- 截图前短暂隐藏译文层，减少自身译文被重复识别。
-
-
-## v1.2.0 — 框内 2 秒循环与动态玻璃（2026-12-22）
-
-- 刷新调度改为目标 2000ms，不在处理期间堆积帧。
-- 修正 ImageReader 在 capturePending 时未及时 drain 的情况。
-- 每个文字块完成即更新译文，避免整批等待导致长时间空白。
-- 在线翻译请求增加短超时与快速端点，失败后使用离线模型。
-- 离线模型准备状态会反馈到悬浮标题。
-- 重做主界面为深色动态玻璃风格。
-- 为自由框添加渐变发光边缘与移动反射高光。
-- 顶部玻璃栏添加移动反射；Android 12+ 使用系统跨窗口模糊（可用时）。
-- 明确仅裁剪自由框内部图像进行 OCR。
+## 1.3.0 - Translation stability
+- Added time limits for public translation endpoints and ML Kit model preparation.
+- Improved progressive line-by-line overlay rendering.
+- Improved translated-label width to reduce clipping.
