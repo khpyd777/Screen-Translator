@@ -230,7 +230,7 @@ class TranslatorEngine(private val onlineMode: Boolean) {
         return withTimeoutOrNull(15_000L) {
             awaitBoolean(manager.isModelDownloaded(model))
         } ?: throw IllegalStateException(
-            "查询$label模型状态超过 15 秒，Google Play 服务没有响应。请更新/启用 Google Play 服务，切换网络后重试。"
+            "查询${label}模型状态超过 15 秒，Google Play 服务没有响应。请更新/启用 Google Play 服务，切换网络后重试。"
         )
     }
 
