@@ -460,7 +460,7 @@ class ScreenTranslateService : Service() {
         }
     }
 
-    private fun glassDrawable(colors: IntArray, strokeColor: Int, radius: Float) {
+    private fun glassDrawable(colors: IntArray, strokeColor: Int, radius: Float): GradientDrawable {
         return GradientDrawable(GradientDrawable.Orientation.TL_BR, colors).apply {
             cornerRadius = radius
             setStroke(dp(1), strokeColor)
