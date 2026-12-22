@@ -1,3 +1,12 @@
+## v1.4.0 - Rebuilt animated glass interface, integrated overlay controls and low-flicker rendering
+- Remove the main-screen title row and replace the former moving diagonal light sweep with clipped ambient radial corner reflections and a softly breathing glass rim.
+- Give mode tiles, model installation, start, pause, resume and stop actions a shared tactile press response: slight inset/scale, brightened glass border and a side specular highlight.
+- Combine the upper-left eye toggle and move label in one interactive floating-glass capsule. The label expands from left to right when opened and collapses in reverse; dragging the capsule moves the frame.
+- Rework the bottom-right resize grip with the same translucent reflective glass treatment and restore readable opacity and touch feedback.
+- Reduce the clean-capture hide interval to one display frame; retain the previous translation when OCR or a translation request briefly fails.
+- Reuse translation TextViews by language and approximate screen position, smooth small OCR-bound changes and prune only blocks no longer present in the current OCR candidate set.
+- Bump app version to 1.4.0 (versionCode 15).
+
 ## v1.3.9 - Faster incremental refresh, refined glass controls and model install diagnostics
 - Start OCR immediately after a real screen change instead of waiting for the next scan interval; sample lightweight frame changes every second.
 - Stream translated paragraphs to the overlay as each request completes and keep keyed TextViews stable to reduce text blinking while the remaining blocks translate.

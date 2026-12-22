@@ -14,10 +14,13 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -51,6 +54,8 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.rememberInfiniteTransition
@@ -204,48 +209,6 @@ private fun TranslatorHome(activity: MainActivity) {
                     .padding(horizontal = 19.dp, vertical = 22.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 5.dp, bottom = 3.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(52.dp)
-                            .background(
-                                Brush.linearGradient(
-                                    listOf(Color(0xFF8D9BFF), Color(0xFF57D7DE), Color(0xFF759CFF))
-                                ),
-                                RoundedCornerShape(18.dp)
-                            ),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            Icons.Default.Translate,
-                            contentDescription = null,
-                            tint = Color(0xFF091321),
-                            modifier = Modifier.size(27.dp)
-                        )
-                    }
-                    Spacer(Modifier.width(13.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            "屏幕实时翻译器",
-                            color = Ink,
-                            fontSize = 22.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            "SCREEN TRANSLATOR  ·  1.3.9",
-                            color = GlassCyan,
-                            fontSize = 9.sp,
-                            letterSpacing = 1.35.sp
-                        )
-                    }
-                    GlassTag("LIVE GLASS")
-                }
-
                 GlassPanel {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
@@ -352,7 +315,10 @@ private fun TranslatorHome(activity: MainActivity) {
                         ModelStatePill("日语源模型", japaneseModelReady)
                     }
                     Spacer(Modifier.height(13.dp))
-                    Button(
+                    GlassPressSurface(
+                        modifier = Modifier.fillMaxWidth().height(52.dp),
+                        shape = RoundedCornerShape(16.dp),
+                        tint = GlassViolet,
                         enabled = !downloadingModels && !checkingModels,
                         onClick = {
                             downloadingModels = true
@@ -389,38 +355,34 @@ private fun TranslatorHome(activity: MainActivity) {
                                     downloadingModels = false
                                 }
                             }
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(50.dp),
-                        shape = RoundedCornerShape(16.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = Color(0xFF647CE6),
-                            contentColor = Color.White,
-                            disabledContainerColor = Color(0xFF3E4D70),
-                            disabledContentColor = Muted
-                        ),
-                        elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp)
+                        }
                     ) {
-                        if (downloadingModels) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(17.dp),
-                                color = Color.White,
-                                strokeWidth = 2.dp
-                            )
-                            Spacer(Modifier.width(10.dp))
-                            Text("正在下载模型…", fontWeight = FontWeight.SemiBold)
-                        } else {
-                            Icon(Icons.Default.CloudDownload, null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                when {
-                                    checkingModels -> "正在检查模型…"
-                                    offlineModelsReady -> "重新检查 / 下载模型"
-                                    else -> "安装 / 修复离线模型"
-                                },
-                                fontWeight = FontWeight.SemiBold
-                            )
+                        Row(
+                            modifier = Modifier.fillMaxSize(),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (downloadingModels) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(17.dp),
+                                    color = Color.White,
+                                    strokeWidth = 2.dp
+                                )
+                                Spacer(Modifier.width(10.dp))
+                                Text("正在下载模型…", fontWeight = FontWeight.SemiBold, color = Ink)
+                            } else {
+                                Icon(Icons.Default.CloudDownload, null, tint = Ink, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    when {
+                                        checkingModels -> "正在检查模型…"
+                                        offlineModelsReady -> "重新检查 / 下载模型"
+                                        else -> "安装 / 修复离线模型"
+                                    },
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Ink
+                                )
+                            }
                         }
                     }
                     Spacer(Modifier.height(9.dp))
@@ -475,40 +437,29 @@ private fun TranslatorHome(activity: MainActivity) {
                     )
                 }
 
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(58.dp)
-                        .shadow(12.dp, RoundedCornerShape(19.dp))
-                        .clickable {
-                            if (!online && !offlineModelsReady) {
-                                status = "离线资源未就绪：请下载中文目标模型和日语源模型"
-                            } else if (!Settings.canDrawOverlays(activity)) {
-                                activity.startActivity(
-                                    Intent(
-                                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                                        Uri.parse("package:${activity.packageName}")
-                                    )
-                                )
-                                status = "请先允许显示在其他应用上层，再返回开始翻译"
-                            } else {
-                                val manager = activity.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-                                captureLauncher.launch(manager.createScreenCaptureIntent())
-                            }
-                        },
+                GlassPressSurface(
+                    modifier = Modifier.fillMaxWidth().height(58.dp),
                     shape = RoundedCornerShape(19.dp),
-                    color = Color.Transparent,
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.23f))
+                    tint = GlassCyan,
+                    onClick = {
+                        if (!online && !offlineModelsReady) {
+                            status = "离线资源未就绪：请下载中文目标模型和日语源模型"
+                        } else if (!Settings.canDrawOverlays(activity)) {
+                            activity.startActivity(
+                                Intent(
+                                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                    Uri.parse("package:${activity.packageName}")
+                                )
+                            )
+                            status = "请先允许显示在其他应用上层，再返回开始翻译"
+                        } else {
+                            val manager = activity.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                            captureLauncher.launch(manager.createScreenCaptureIntent())
+                        }
+                    }
                 ) {
                     Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(
-                                Brush.linearGradient(
-                                    listOf(Color(0xFF8498FF), Color(0xFF5F9FD8), Color(0xFF46C5C5))
-                                ),
-                                RoundedCornerShape(19.dp)
-                            ),
+                        modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -594,65 +545,61 @@ private fun TranslatorHome(activity: MainActivity) {
 
 @Composable
 private fun GlassPanel(content: @Composable ColumnScope.() -> Unit) {
-    val reflection = rememberInfiniteTransition(label = "glass-surface")
-    val shine by reflection.animateFloat(
-        initialValue = -0.85f,
-        targetValue = 1.35f,
+    val transition = rememberInfiniteTransition(label = "liquid-glass-ambient")
+    val glow by transition.animateFloat(
+        initialValue = 0.10f,
+        targetValue = 0.25f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 6200, easing = LinearEasing)
+            animation = tween(durationMillis = 2800, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse
         ),
-        label = "glass-sheen"
+        label = "glass-corner-glow"
     )
+    val shape = RoundedCornerShape(25.dp)
     Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .shadow(18.dp, RoundedCornerShape(25.dp))
-            .clip(RoundedCornerShape(25.dp)),
-        shape = RoundedCornerShape(25.dp),
-        color = Color(0x70445F7A),
+        modifier = Modifier.fillMaxWidth().shadow(20.dp, shape).clip(shape),
+        shape = shape,
+        color = Color(0x9A172B43),
         border = BorderStroke(
             1.dp,
             Brush.linearGradient(
                 listOf(
-                    Color.White.copy(alpha = 0.44f),
-                    Color(0x7CBCE0F2),
-                    Color(0x44FFFFFF),
-                    Color(0x4487B6D1)
+                    Color.White.copy(alpha = 0.72f),
+                    GlassCyan.copy(alpha = 0.34f),
+                    Color(0x7798B7D8),
+                    Color.White.copy(alpha = 0.26f)
                 )
             )
         )
     ) {
-        Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(25.dp))) {
+        Box(Modifier.fillMaxWidth().clip(shape)) {
+            Box(
+                Modifier.matchParentSize().background(
+                    Brush.verticalGradient(
+                        listOf(Color(0xA5A9D5F0), Color(0x60334E6D), Color(0x8D101F34))
+                    )
+                )
+            )
             Box(
                 Modifier
-                    .matchParentSize()
+                    .align(Alignment.TopEnd)
+                    .offset(x = 18.dp, y = (-28).dp)
+                    .size(118.dp)
+                    .graphicsLayer(alpha = glow)
                     .background(
-                        Brush.linearGradient(
-                            listOf(
-                                Color(0x38FFFFFF),
-                                Color(0x172D4562),
-                                Color(0x208AC3DC),
-                                Color(0x0BFFFFFF)
-                            )
-                        )
+                        Brush.radialGradient(
+                            listOf(Color(0xC4D9F5FF), Color(0x5A82D8F0), Color.Transparent)
+                        ),
+                        CircleShape
                     )
             )
             Box(
                 Modifier
-                    .align(Alignment.TopStart)
-                    .offset(x = (shine * 290f).dp, y = (-38).dp)
-                    .size(width = 78.dp, height = 190.dp)
-                    .graphicsLayer(rotationZ = 17f, alpha = 0.15f)
-                    .background(
-                        Brush.horizontalGradient(
-                            listOf(
-                                Color.Transparent,
-                                Color.White.copy(alpha = 0.86f),
-                                GlassCyan.copy(alpha = 0.24f),
-                                Color.Transparent
-                            )
-                        )
-                    )
+                    .align(Alignment.BottomStart)
+                    .offset(x = (-30).dp, y = 28.dp)
+                    .size(92.dp)
+                    .graphicsLayer(alpha = glow * 0.55f)
+                    .background(Brush.radialGradient(listOf(Color(0x887A9DFF), Color.Transparent)), CircleShape)
             )
             Box(
                 Modifier
@@ -660,12 +607,7 @@ private fun GlassPanel(content: @Composable ColumnScope.() -> Unit) {
                     .height(1.5.dp)
                     .background(
                         Brush.horizontalGradient(
-                            listOf(
-                                Color.Transparent,
-                                Color.White.copy(alpha = 0.92f),
-                                GlassCyan.copy(alpha = 0.48f),
-                                Color.Transparent
-                            )
+                            listOf(Color.Transparent, Color.White.copy(alpha = 0.78f), GlassCyan.copy(alpha = 0.46f), Color.Transparent)
                         )
                     )
                     .align(Alignment.TopCenter)
@@ -673,9 +615,7 @@ private fun GlassPanel(content: @Composable ColumnScope.() -> Unit) {
             Column(
                 modifier = Modifier
                     .background(
-                        Brush.verticalGradient(
-                            listOf(Color(0x18FFFFFF), Color(0x06233852), Color(0x12FFFFFF))
-                        )
+                        Brush.verticalGradient(listOf(Color(0x20FFFFFF), Color(0x07233852), Color(0x22FFFFFF)))
                     )
                     .padding(horizontal = 18.dp, vertical = 17.dp),
                 content = content
@@ -740,29 +680,23 @@ private fun ModeTile(
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
-    Surface(
-        modifier = modifier
-            .height(74.dp)
-            .clickable(onClick = onClick),
-        shape = RoundedCornerShape(16.dp),
-        color = if (selected) accent.copy(alpha = 0.16f) else Color(0x22263248),
-        border = BorderStroke(
-            1.dp,
-            if (selected) accent.copy(alpha = 0.58f) else Color.White.copy(alpha = 0.11f)
-        )
+    GlassPressSurface(
+        modifier = modifier.height(78.dp),
+        shape = RoundedCornerShape(17.dp),
+        tint = accent,
+        selected = selected,
+        onClick = onClick
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp),
+            modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 11.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
-                modifier = Modifier
-                    .size(29.dp)
-                    .background(accent.copy(alpha = if (selected) 0.20f else 0.09f), CircleShape),
+                modifier = Modifier.size(31.dp).background(accent.copy(alpha = if (selected) 0.24f else 0.10f), CircleShape),
                 contentAlignment = Alignment.Center
             ) {
                 if (selected) {
-                    Icon(Icons.Default.CheckCircle, null, tint = accent, modifier = Modifier.size(17.dp))
+                    Icon(Icons.Default.CheckCircle, null, tint = accent, modifier = Modifier.size(18.dp))
                 } else {
                     Box(Modifier.size(7.dp).background(accent.copy(alpha = 0.65f), CircleShape))
                 }
@@ -811,16 +745,11 @@ private fun UtilityAction(
     onClick: () -> Unit
 ) {
     val tint = if (danger) Color(0xFFFFA1AA) else GlassBlue
-    Surface(
-        modifier = modifier
-            .height(48.dp)
-            .clickable(onClick = onClick),
-        shape = RoundedCornerShape(14.dp),
-        color = Color(0x44233048),
-        border = BorderStroke(
-            1.dp,
-            if (danger) tint.copy(alpha = 0.30f) else Color.White.copy(alpha = 0.13f)
-        )
+    GlassPressSurface(
+        modifier = modifier.height(48.dp),
+        shape = RoundedCornerShape(15.dp),
+        tint = tint,
+        onClick = onClick
     ) {
         Row(
             modifier = Modifier.fillMaxSize(),
@@ -830,6 +759,91 @@ private fun UtilityAction(
             Icon(icon, null, tint = tint, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(5.dp))
             Text(label, color = if (danger) tint else Ink, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+        }
+    }
+}
+
+@Composable
+private fun GlassPressSurface(
+    modifier: Modifier = Modifier,
+    shape: RoundedCornerShape = RoundedCornerShape(18.dp),
+    tint: Color = GlassBlue,
+    selected: Boolean = false,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+    content: @Composable BoxScope.() -> Unit
+) {
+    val interactions = remember { MutableInteractionSource() }
+    val pressed by interactions.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.965f else 1f,
+        animationSpec = tween(durationMillis = if (pressed) 70 else 150),
+        label = "glass-press-scale"
+    )
+    val edgeColor = if (pressed) Color.White.copy(alpha = 0.96f) else tint.copy(alpha = if (selected) 0.74f else 0.38f)
+    Surface(
+        modifier = modifier
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+                translationY = if (pressed) 1.5f else 0f
+            }
+            .clickable(
+                interactionSource = interactions,
+                indication = null,
+                enabled = enabled,
+                onClick = onClick
+            ),
+        shape = shape,
+        color = when {
+            pressed -> tint.copy(alpha = 0.27f)
+            selected -> tint.copy(alpha = 0.15f)
+            else -> Color(0x8A233B56)
+        },
+        border = BorderStroke(
+            width = if (pressed) 1.7.dp else 1.dp,
+            brush = Brush.linearGradient(
+                if (pressed) {
+                    listOf(Color.White, tint.copy(alpha = 0.96f), Color.White.copy(alpha = 0.82f))
+                } else {
+                    listOf(edgeColor, Color.White.copy(alpha = 0.28f), tint.copy(alpha = 0.30f))
+                }
+            )
+        ),
+        shadowElevation = if (pressed) 2.dp else 9.dp
+    ) {
+        Box(Modifier.fillMaxSize()) {
+            Box(
+                Modifier.matchParentSize().background(
+                    Brush.verticalGradient(
+                        listOf(
+                            Color.White.copy(alpha = if (pressed) 0.20f else 0.12f),
+                            Color.Transparent,
+                            tint.copy(alpha = if (pressed) 0.10f else 0.035f)
+                        )
+                    )
+                )
+            )
+            content()
+            Box(
+                Modifier.align(Alignment.CenterEnd).width(2.dp).fillMaxHeight()
+                    .graphicsLayer(alpha = if (pressed) 1f else 0.22f)
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color.Transparent, Color.White, tint.copy(alpha = 0.82f), Color.Transparent)
+                        )
+                    )
+            )
+            if (pressed) {
+                Box(
+                    Modifier.align(Alignment.TopEnd).size(72.dp).background(
+                        Brush.radialGradient(
+                            listOf(Color.White.copy(alpha = 0.26f), tint.copy(alpha = 0.13f), Color.Transparent)
+                        ),
+                        CircleShape
+                    )
+                )
+            }
         }
     }
 }
