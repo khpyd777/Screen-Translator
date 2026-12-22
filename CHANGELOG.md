@@ -1,3 +1,12 @@
+## v1.5.0
+
+- 全面重做主界面为水流玻璃布局，所有交互按钮使用裁切玻璃自绘层，避免 Material 方形底板残留。
+- 选框画面改为每 100 毫秒轻量采样，约 10 Hz；移除固定 1 秒检查及 12 秒强制全量扫描，只在采样检测到变化后运行 OCR。
+- 增加 OCR 文本签名比对；识别文字与位置未变化时跳过重复翻译，背景动画不再持续刷新译文。
+- 未变化时直接从 ImageReader 像素缓冲区取样，避免反复生成整屏 Bitmap。
+- 离线模型通过 Translator 官方下载 API 安装，下载后执行英译中、日译中真实试译；双向测试通过后才标记可用。
+- 下载失败时显示网络连接类型、系统联网验证状态、Google Play 服务版本与异常原因。
+
 ## v1.4.0 - Rebuilt animated glass interface, integrated overlay controls and low-flicker rendering
 - Remove the main-screen title row and replace the former moving diagonal light sweep with clipped ambient radial corner reflections and a softly breathing glass rim.
 - Give mode tiles, model installation, start, pause, resume and stop actions a shared tactile press response: slight inset/scale, brightened glass border and a side specular highlight.

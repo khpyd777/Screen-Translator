@@ -189,41 +189,83 @@ class TranslatorEngine(private val onlineMode: Boolean) {
      * User-initiated download using the official Translator API.
      * It does not require Wi-Fi, but it does require a validated Internet connection.
      */
+    /**
+     * Download through the same supported Translator API that later performs translation.
+     * Then verify model presence and run real English/Japanese sample translations.
+     */
     suspend fun downloadRequiredModels(context: Context, onProgress: ((String) -> Unit)? = null) {
-        validateDownloadEnvironment(context)
-        val chineseModel = remoteModel(TranslateLanguage.CHINESE)
-        val japaneseModel = remoteModel(TranslateLanguage.JAPANESE)
-        val manager = RemoteModelManager.getInstance()
+        val networkSummary = validateDownloadEnvironment(context)
+        onProgress?.invoke(networkSummary)
 
-        val models = listOf(
-            chineseModel to "简体中文目标模型",
-            japaneseModel to "日语源模型"
+        val conditions = DownloadConditions.Builder().build()
+        val downloadSteps = listOf(
+            false to "英语→中文（中文目标模型）",
+            true to "日语→中文（日语源 + 中文目标模型）"
         )
-        for ((model, label) in models) {
-            onProgress?.invoke("正在检查$label…")
-            if (!isModelDownloaded(manager, model, label)) {
-                onProgress?.invoke("正在通过 Google 模型管理服务安装$label…")
-                val completed = withTimeoutOrNull(120_000L) {
-                    awaitVoid(manager.download(model, DownloadConditions.Builder().build()))
+        for ((japaneseSource, label) in downloadSteps) {
+            val client = createTranslator(japaneseSource)
+            try {
+                onProgress?.invoke("正在通过 ML Kit 安装" + label + "…")
+                val completed = withTimeoutOrNull(300_000L) {
+                    awaitVoid(client.downloadModelIfNeeded(conditions))
                     true
                 } ?: false
                 if (!completed) {
                     throw IllegalStateException(
-                        "${label}安装超时（120 秒）。请检查 Google Play 服务、网络限制或私人 DNS 后重试。"
+                        label + "下载超时（5 分钟）。请检查 Google Play 服务、私人 DNS、VPN 或网络限制。"
                     )
                 }
-            }
-            onProgress?.invoke("${label}安装完成，正在验证…")
-            if (!isModelDownloaded(manager, model, label)) {
-                throw IllegalStateException(
-                    "${label}下载任务结束，但设备仍未检测到该模型。请检查 Google Play 服务后重试。"
-                )
+            } finally {
+                client.close()
             }
         }
-        onProgress?.invoke("中文目标模型 + 日语源模型均已安装并验证；英语源模型为内置模型")
+
+        val (chineseReady, japaneseReady) = requiredModelStates()
+        if (!chineseReady || !japaneseReady) {
+            throw IllegalStateException(
+                "下载任务已返回，但模型状态仍不完整（中文目标=" + chineseReady +
+                    "，日语源=" + japaneseReady + "）。ML Kit 尚未确认安装成功。"
+            )
+        }
+
+        verifyOfflineTranslations(onProgress)
+        onProgress?.invoke("安装与实测通过：英文→中文、日文→中文均可离线翻译")
     }
 
-    private fun validateDownloadEnvironment(context: Context) {
+    /**
+     * Run actual local translations, not just a model-file existence check.
+     * Offline mode is only marked ready when both probes return Chinese text.
+     */
+    suspend fun verifyOfflineTranslations(onProgress: ((String) -> Unit)? = null) {
+        val (chineseReady, japaneseReady) = requiredModelStates()
+        if (!chineseReady || !japaneseReady) {
+            throw IllegalStateException(
+                "模型未完整安装（中文目标=" + chineseReady + "，日语源=" + japaneseReady + "）。"
+            )
+        }
+
+        val probes = listOf(
+            Triple(false, "Good morning.", "英译中"),
+            Triple(true, "こんにちは、今日はいい天気です。", "日译中")
+        )
+        for ((japaneseSource, sample, label) in probes) {
+            onProgress?.invoke("正在执行" + label + "离线实测…")
+            val client = createTranslator(japaneseSource)
+            try {
+                val translated = withTimeoutOrNull(45_000L) {
+                    awaitString(client.translate(sample))
+                }?.trim().orEmpty()
+                val hasChinese = translated.any { it.code in 0x4E00..0x9FFF }
+                if (translated.isBlank() || translated.equals(sample, ignoreCase = true) || !hasChinese) {
+                    throw IllegalStateException(label + "实测未返回有效中文：" + translated.take(80))
+                }
+            } finally {
+                client.close()
+            }
+        }
+    }
+
+    private fun validateDownloadEnvironment(context: Context): String {
         val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
             ?: throw IllegalStateException("无法读取 Android 网络状态")
         val network = manager.activeNetwork
@@ -233,15 +275,28 @@ class TranslatorEngine(private val onlineMode: Boolean) {
         if (!capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
             throw IllegalStateException("当前网络没有互联网访问能力。")
         }
+        val validated = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        val transport = when {
+            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi"
+            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "移动数据"
+            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "以太网"
+            else -> "其他网络"
+        }
         val playServices = try {
             @Suppress("DEPRECATION")
             context.packageManager.getApplicationInfo("com.google.android.gms", 0)
         } catch (_: Exception) {
-            throw IllegalStateException("设备未检测到 Google Play 服务。ML Kit 离线语言模型需要 Google Play 服务；请安装或启用 Google Play 服务后重试。")
+            throw IllegalStateException("设备未检测到 Google Play 服务。ML Kit 当前翻译下载接口需要可用的 Google 服务组件；请安装或启用 Google Play 服务后重试。")
         }
         if (!playServices.enabled) {
             throw IllegalStateException("Google Play 服务当前已停用。请在系统设置中启用并更新 Google Play 服务后重试。")
         }
+        val gmsVersion = runCatching {
+            @Suppress("DEPRECATION")
+            context.packageManager.getPackageInfo("com.google.android.gms", 0).versionName
+        }.getOrNull() ?: "未知"
+        return "网络检查：" + transport + "；系统联网验证=" +
+            (if (validated) "通过" else "未通过") + "；Google Play 服务=" + gmsVersion + "。"
     }
 
     private suspend fun isModelDownloaded(
@@ -271,6 +326,16 @@ class TranslatorEngine(private val onlineMode: Boolean) {
         suspendCancellableCoroutine<Unit> { continuation ->
             task.addOnSuccessListener {
                 if (continuation.isActive) continuation.resume(Unit)
+            }.addOnFailureListener { error ->
+                if (continuation.isActive) continuation.resumeWithException(error)
+            }
+        }
+    }
+
+    private suspend fun awaitString(task: Task<String>): String {
+        return suspendCancellableCoroutine { continuation ->
+            task.addOnSuccessListener { result ->
+                if (continuation.isActive) continuation.resume(result)
             }.addOnFailureListener { error ->
                 if (continuation.isActive) continuation.resumeWithException(error)
             }

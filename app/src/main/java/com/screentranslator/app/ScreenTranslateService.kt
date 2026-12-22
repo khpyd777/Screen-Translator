@@ -120,6 +120,7 @@ class ScreenTranslateService : Service() {
     private var ignoreNextCompositeChange = false
     private val translationBlockViews = linkedMapOf<String, TextView>()
     private var emptyCandidateStreak = 0
+    private var lastRecognizedSignature: String? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -568,6 +569,7 @@ class ScreenTranslateService : Service() {
                         resizeParams.y = bodyParams.y + bodyParams.height - resizeParams.height - dp(4)
                         lastVisibleFrameHash = Long.MIN_VALUE
                         lastPixelHash = Long.MIN_VALUE
+                        lastRecognizedSignature = null
                         pendingVisualChange = true
                         lastX = event.rawX
                         lastY = event.rawY
@@ -623,6 +625,7 @@ class ScreenTranslateService : Service() {
                     headerParams.y = bodyParams.y + dp(4)
                     lastVisibleFrameHash = Long.MIN_VALUE
                     lastPixelHash = Long.MIN_VALUE
+                    lastRecognizedSignature = null
                     pendingVisualChange = true
                     resizeParams.x = bodyParams.x + bodyParams.width - resizeParams.width - dp(4)
                     resizeParams.y = bodyParams.y + bodyParams.height - resizeParams.height - dp(4)
@@ -836,11 +839,27 @@ class ScreenTranslateService : Service() {
             updateHeaderStatus("本轮没有识别到有效文字，保留现有译文并继续检测")
             if (emptyCandidateStreak >= 2) {
                 clearTranslationOverlay()
+                lastRecognizedSignature = null
                 emptyCandidateStreak = 0
             }
             finishProcessing(crop, generation)
             return
         }
+
+        // Ignore pixel-only changes (such as animated backgrounds) when OCR text and
+        // paragraph positions are unchanged. Only a new/changed OCR signature is translated.
+        val signature = candidates.joinToString(separator = "|") { item ->
+            (if (item.japaneseSource) "ja:" else "en:") +
+                (item.bounds.left / dp(8)) + ":" +
+                (item.bounds.top / dp(8)) + ":" +
+                item.text
+        }
+        if (signature == lastRecognizedSignature) {
+            updateHeaderStatus("检测到画面变化，但识别文字未变化；跳过重复翻译")
+            finishProcessing(crop, generation)
+            return
+        }
+        lastRecognizedSignature = signature
         emptyCandidateStreak = 0
 
         updateHeaderStatus("已识别 " + candidates.size + " 个文字段落 · 正在翻译为中文")
