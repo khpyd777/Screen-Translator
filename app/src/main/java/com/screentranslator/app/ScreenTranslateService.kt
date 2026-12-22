@@ -75,7 +75,7 @@ class ScreenTranslateService : Service() {
         private const val NOTIFICATION_ID = 19
         private const val FRAME_INTERVAL_MS = 2000L
         private const val HIDE_OVERLAY_BEFORE_CAPTURE_MS = 72L
-        private const val MAX_PARALLEL_TRANSLATIONS = 8
+        private const val MAX_PARALLEL_TRANSLATIONS = 4
     }
 
     private lateinit var wm: WindowManager
@@ -309,8 +309,8 @@ class ScreenTranslateService : Service() {
         // and a subtle violet reflection. System blur is enabled when supported.
         val header = FrameLayout(this).apply {
             background = glassDrawable(
-                intArrayOf(0xB8F8FCFF.toInt(), 0x88CBE9FF.toInt(), 0x84BBAEFF.toInt()),
-                0xF8FFFFFF.toInt(), dp(30).toFloat()
+                intArrayOf(0xB92A3039.toInt(), 0xAC232A34.toInt(), 0xB91B222B.toInt()),
+                0x88FFFFFF.toInt(), dp(24).toFloat()
             )
             elevation = dp(18).toFloat()
             clipChildren = true
@@ -319,15 +319,15 @@ class ScreenTranslateService : Service() {
         val sheen = View(this).apply {
             background = GradientDrawable(
                 GradientDrawable.Orientation.LEFT_RIGHT,
-                intArrayOf(0xDFFFFFFF.toInt(), 0x48FFFFFF, 0x9EFFFFFF.toInt())
-            ).apply { cornerRadius = dp(2).toFloat() }
+                intArrayOf(0x00FFFFFF, 0x55FFFFFF, 0x00FFFFFF)
+            ).apply { cornerRadius = dp(1).toFloat() }
         }
         header.addView(sheen, FrameLayout.LayoutParams(-1, dp(2)).apply {
             leftMargin = dp(22)
             rightMargin = dp(22)
             topMargin = dp(3)
         })
-        header.addView(GlassReflectionView(this), FrameLayout.LayoutParams(-1, -1))
+        // One restrained static specular highlight; avoids the distracting moving glare.
         val iconBadge = TextView(this).apply {
             text = "✦"
             setTextColor(Color.WHITE)
@@ -335,10 +335,10 @@ class ScreenTranslateService : Service() {
             gravity = Gravity.CENTER
             background = GradientDrawable(
                 GradientDrawable.Orientation.TL_BR,
-                intArrayOf(0xFF9E9BEA.toInt(), 0xFF6E83C9.toInt())
+                intArrayOf(0xFF566574.toInt(), 0xFF303B48.toInt())
             ).apply {
                 shape = GradientDrawable.OVAL
-                setStroke(dp(1), 0xBFFFFFFF.toInt())
+                setStroke(dp(1), 0x88FFFFFF.toInt())
             }
             elevation = dp(5).toFloat()
         }
@@ -348,7 +348,7 @@ class ScreenTranslateService : Service() {
         })
         val title = TextView(this).apply {
             text = "自动识别英语 / 日语  →  简体中文"
-            setTextColor(0xFF29324E.toInt())
+            setTextColor(0xFFF3F6FA.toInt())
             textSize = 13f
             typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD)
             gravity = Gravity.CENTER_VERTICAL
@@ -378,7 +378,7 @@ class ScreenTranslateService : Service() {
             // Keep the glass chrome clear even when the translation patch opacity is reduced.
             this.alpha = 0.94f
             // Android 12+ cross-window blur. It is optional and may be disabled by the system.
-            if (Build.VERSION.SDK_INT >= 31) setBlurBehindRadius(dp(26))
+            if (Build.VERSION.SDK_INT >= 31) setBlurBehindRadius(dp(18))
         }
 
         val resizeParams = WindowManager.LayoutParams(
@@ -423,10 +423,10 @@ class ScreenTranslateService : Service() {
 
     private fun updateHeaderStatus(message: String) {
         if (Looper.myLooper() == Looper.getMainLooper()) {
-            headerStatusText?.text = "自动翻译  ·  $message"
+            headerStatusText?.text = "实时翻译  ·  $message"
         } else {
             mainHandler.post {
-                headerStatusText?.text = "自动翻译  ·  $message"
+                headerStatusText?.text = "实时翻译  ·  $message"
             }
         }
     }
@@ -700,7 +700,7 @@ class ScreenTranslateService : Service() {
         // Clear stale translations for a new page, then paint each line as soon as it returns.
         // Waiting for the slowest line before drawing used to leave the entire frame blank.
         frame?.output?.removeAllViews()
-        updateHeaderStatus("识别到 ${candidates.size} 行，正在并行翻译")
+        updateHeaderStatus("已识别 ${candidates.size} 行 · 正在请求中文译文")
         scope.launch {
             val completedItems = mutableListOf<BlockItem>()
             var completedCount = 0
@@ -714,7 +714,8 @@ class ScreenTranslateService : Service() {
                             val cached = translationCache[key]
                             val value = cached ?: translationSlots.withPermit {
                                 withContext(Dispatchers.IO) {
-                                    engine?.translate(item.text, japaneseSource)?.trim().orEmpty()
+                                    val activeEngine = engine ?: throw IllegalStateException("翻译引擎未初始化")
+                                    activeEngine.translate(item.text, japaneseSource).trim()
                                 }
                             }.also { resultText ->
                                 if (resultText.isNotBlank() && !resultText.equals(item.text, ignoreCase = true)) {
@@ -743,10 +744,11 @@ class ScreenTranslateService : Service() {
                 jobs.forEach { it.join() }
                 if (successCount > 0) {
                     lastFingerprint = fingerprint
-                    updateHeaderStatus("已完成 $successCount 行 · 2 秒刷新")
+                    updateHeaderStatus("已覆盖 $successCount 行中文 · 继续刷新")
                 } else {
                     lastFingerprint = ""
-                    updateHeaderStatus("未取得译文；检查网络或首次离线模型下载")
+                    updateHeaderStatus("没有收到中文译文；请检查在线网络或离线模型")
+                    Log.w("ScreenTranslator", "No translated line returned for ${candidates.size} OCR candidates")
                 }
             } catch (error: Exception) {
                 Log.e("ScreenTranslator", "Translation pipeline failed", error)
@@ -783,6 +785,7 @@ class ScreenTranslateService : Service() {
         }
         if (visibleItems.isEmpty()) return
 
+        output.visibility = View.VISIBLE
         output.removeAllViews()
         visibleItems.forEach { item ->
             val box = Rect(item.bounds)
@@ -792,13 +795,14 @@ class ScreenTranslateService : Service() {
             box.bottom = box.bottom.coerceIn(box.top + 1, crop.height)
 
             val backgroundColor = estimateBackground(crop, box)
-            val labelWidth = (box.width() + dp(12)).coerceAtMost(crop.width - box.left).coerceAtLeast(dp(36))
-            val labelHeight = (box.height() + dp(5)).coerceAtLeast(dp(20))
+            val availableWidth = (crop.width - box.left).coerceAtLeast(dp(36))
+            val labelWidth = (box.width() + dp(52)).coerceAtMost(availableWidth).coerceAtLeast(dp(48))
+            val labelHeight = (box.height() + dp(7)).coerceAtLeast(dp(22))
             val label = TextView(this).apply {
                 text = item.translated
                 setTextColor(contrastText(backgroundColor))
-                textSize = (box.height() / density * 0.84f).coerceIn(8f, 17f)
-                setAutoSizeTextTypeUniformWithConfiguration(7, 17, 1, TypedValue.COMPLEX_UNIT_SP)
+                textSize = (box.height() / density * 0.82f).coerceIn(9f, 18f)
+                setAutoSizeTextTypeUniformWithConfiguration(8, 18, 1, TypedValue.COMPLEX_UNIT_SP)
                 setPadding(dp(3), dp(1), dp(3), dp(1))
                 maxLines = 1
                 includeFontPadding = false
@@ -806,10 +810,10 @@ class ScreenTranslateService : Service() {
                 ellipsize = android.text.TextUtils.TruncateAt.END
                 background = GradientDrawable(
                     GradientDrawable.Orientation.TL_BR,
-                    intArrayOf(withAlpha(backgroundColor, 0xF7), withAlpha(backgroundColor, 0xF0))
+                    intArrayOf(withAlpha(backgroundColor, 0xF8), withAlpha(backgroundColor, 0xF3))
                 ).apply {
-                    cornerRadius = dp(4).toFloat()
-                    setStroke(dp(1), 0x8AFFFFFF.toInt())
+                    cornerRadius = dp(3).toFloat()
+                    setStroke(dp(1), 0x44FFFFFF.toInt())
                 }
                 elevation = dp(2).toFloat()
                 contentDescription = "译文：${item.translated}；原文：${item.text}"
@@ -819,6 +823,9 @@ class ScreenTranslateService : Service() {
             layoutParams.topMargin = max(0, box.top - dp(1))
             output.addView(label, layoutParams)
         }
+        output.visibility = View.VISIBLE
+        output.invalidate()
+        Log.i("ScreenTranslator", "Rendered ${visibleItems.size} translated overlay lines in ${output.width}x${output.height}")
     }
 
     /** Sample the border around a text block; using a median reduces contamination by glyph pixels. */
@@ -981,22 +988,22 @@ private class GlassFrameOutlineView(context: Context) : View(context) {
     private val bounds = RectF()
     private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 5f * density
-        color = 0x568DEBFF
-        setShadowLayer(8f * density, 0f, 0f, 0x668BDFFF.toInt())
+        strokeWidth = 2.2f * density
+        color = 0x388FC6D8
+        setShadowLayer(3f * density, 0f, 0f, 0x448FC6D8)
     }
     private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 1.7f * density
+        strokeWidth = 1.25f * density
     }
     private val innerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 0.8f * density
-        color = 0xBFFFFFFF.toInt()
+        strokeWidth = 0.65f * density
+        color = 0x88FFFFFF.toInt()
     }
     private val sheenPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 3f * density
+        strokeWidth = 1.8f * density
         strokeCap = Paint.Cap.ROUND
     }
     private var phase = 0f
@@ -1005,7 +1012,7 @@ private class GlassFrameOutlineView(context: Context) : View(context) {
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         animator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 3200L
+            duration = 6200L
             repeatCount = ValueAnimator.INFINITE
             interpolator = LinearInterpolator()
             addUpdateListener {
@@ -1024,13 +1031,13 @@ private class GlassFrameOutlineView(context: Context) : View(context) {
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        val inset = 7f * density
+        val inset = 2.5f * density
         bounds.set(inset, inset, width - inset, height - inset)
-        val radius = 17f * density
+        val radius = 13f * density
         canvas.drawRoundRect(bounds, radius, radius, glowPaint)
         rimPaint.shader = LinearGradient(
             0f, 0f, width.toFloat(), height.toFloat(),
-            intArrayOf(0xF4FFFFFF.toInt(), 0xA7B8F8FF.toInt(), 0xD48B9BFF.toInt(), 0xBFFFFFFF.toInt()),
+            intArrayOf(0xEFFFFFFF.toInt(), 0xAFCEDAE1.toInt(), 0x9FB5CBD4.toInt(), 0xBFFFFFFF.toInt()),
             null, Shader.TileMode.CLAMP
         )
         canvas.drawRoundRect(bounds, radius, radius, rimPaint)
@@ -1040,12 +1047,12 @@ private class GlassFrameOutlineView(context: Context) : View(context) {
 
         // A narrow traveling highlight gives the edge a dynamic, reflective glass glint.
         val centerX = (width * phase).coerceIn(8f * density, width - 8f * density)
-        val glowWidth = 44f * density
+        val glowWidth = 22f * density
         val startX = (centerX - glowWidth).coerceAtLeast(inset)
         val endX = (centerX + glowWidth).coerceAtMost(width - inset)
         sheenPaint.shader = LinearGradient(
             startX, 0f, endX.coerceAtLeast(startX + 1f), 0f,
-            intArrayOf(0x00FFFFFF, 0xF5FFFFFF.toInt(), 0x00C8F7FF),
+            intArrayOf(0x00FFFFFF, 0xDDF4FAFF.toInt(), 0x00FFFFFF),
             null, Shader.TileMode.CLAMP
         )
         canvas.drawLine(startX, inset, endX, inset, sheenPaint)

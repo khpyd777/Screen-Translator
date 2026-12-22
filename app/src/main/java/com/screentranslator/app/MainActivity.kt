@@ -11,12 +11,6 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -29,7 +23,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -41,6 +34,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Stop
@@ -55,6 +49,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -69,19 +64,20 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.launch
 
-private val Night = Color(0xFF080D1B)
-private val NightBlue = Color(0xFF101B35)
-private val Ink = Color(0xFFF3F6FF)
-private val Muted = Color(0xFFADB9D3)
-private val Violet = Color(0xFF9A8BFF)
-private val Cyan = Color(0xFF7ADAF2)
+private val Night = Color(0xFF11151B)
+private val NightBlue = Color(0xFF1B222B)
+private val Ink = Color(0xFFF2F5F7)
+private val Muted = Color(0xFFADB7C1)
+private val Violet = Color(0xFF9FBCCB)
+private val Cyan = Color(0xFFB7D7E2)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.statusBarColor = android.graphics.Color.rgb(8, 13, 27)
-        window.navigationBarColor = android.graphics.Color.rgb(8, 13, 27)
+        window.statusBarColor = android.graphics.Color.rgb(17, 21, 27)
+        window.navigationBarColor = android.graphics.Color.rgb(17, 21, 27)
         window.decorView.systemUiVisibility = 0
         setContent { TranslatorHome(this) }
     }
@@ -92,6 +88,10 @@ private fun TranslatorHome(activity: MainActivity) {
     var online by remember { mutableStateOf(true) }
     var opacity by remember { mutableFloatStateOf(0.88f) }
     var status by remember { mutableStateOf("准备就绪") }
+    val prefs = remember { activity.getSharedPreferences("translator_setup", Context.MODE_PRIVATE) }
+    var offlineModelsReady by remember { mutableStateOf(prefs.getBoolean("offline_models_ready", false)) }
+    var downloadingModels by remember { mutableStateOf(false) }
+    val uiScope = rememberCoroutineScope()
 
     val captureLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -111,16 +111,7 @@ private fun TranslatorHome(activity: MainActivity) {
         }
     }
 
-    val transition = rememberInfiniteTransition(label = "ambient-glass")
-    val glow by transition.animateFloat(
-        initialValue = 0.24f,
-        targetValue = 0.52f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(2600, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "glow"
-    )
+
 
     MaterialTheme(
         colorScheme = darkColorScheme(
@@ -136,36 +127,11 @@ private fun TranslatorHome(activity: MainActivity) {
                 .fillMaxSize()
                 .background(
                     Brush.linearGradient(
-                        listOf(Night, NightBlue, Color(0xFF211B43), Color(0xFF0A1429))
+                        listOf(Color(0xFF101419), Color(0xFF1B222A), Color(0xFF121820))
                     )
                 )
         ) {
-            // Ambient color fields behind translucent controls create depth without
-            // continuously blurring the entire screen (which is expensive on phones).
-            Box(
-                Modifier
-                    .align(Alignment.TopEnd)
-                    .offset(x = 90.dp, y = (-56).dp)
-                    .size(270.dp)
-                    .background(
-                        Brush.radialGradient(
-                            listOf(Color(0xFF6B7EF2).copy(alpha = glow), Color(0xFF6B7EF2).copy(alpha = 0.03f), Color.Transparent)
-                        ),
-                        CircleShape
-                    )
-            )
-            Box(
-                Modifier
-                    .align(Alignment.BottomStart)
-                    .offset(x = (-100).dp, y = 90.dp)
-                    .size(290.dp)
-                    .background(
-                        Brush.radialGradient(
-                            listOf(Color(0xFF9B64E7).copy(alpha = glow), Color(0xFF9B64E7).copy(alpha = 0.02f), Color.Transparent)
-                        ),
-                        CircleShape
-                    )
-            )
+
 
             Column(
                 modifier = Modifier
@@ -177,9 +143,9 @@ private fun TranslatorHome(activity: MainActivity) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Surface(
                         shape = RoundedCornerShape(21.dp),
-                        color = Color.White.copy(alpha = 0.10f),
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.45f)),
-                        shadowElevation = 18.dp
+                        color = Color.White.copy(alpha = 0.07f),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.24f)),
+                        shadowElevation = 7.dp
                     ) {
                         Box(Modifier.size(58.dp), contentAlignment = Alignment.Center) {
                             Icon(Icons.Default.Translate, null, tint = Cyan, modifier = Modifier.size(31.dp))
@@ -188,7 +154,7 @@ private fun TranslatorHome(activity: MainActivity) {
                     Spacer(Modifier.width(14.dp))
                     Column(Modifier.weight(1f)) {
                         Text("屏幕实时翻译器", color = Ink, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                        Text("SCREEN TRANSLATOR  /  LIQUID GLASS", color = Muted, fontSize = 9.sp, letterSpacing = 1.1.sp)
+                        Text("SCREEN TRANSLATOR  /  FROSTED GLASS", color = Muted, fontSize = 9.sp, letterSpacing = 1.1.sp)
                     }
                 }
 
@@ -234,16 +200,62 @@ private fun TranslatorHome(activity: MainActivity) {
                         FilterChip(
                             selected = online,
                             onClick = { online = true },
-                            label = { Text("在线优先") },
+                            label = { Text("在线翻译") },
                             leadingIcon = { Icon(Icons.Default.Bolt, null, modifier = Modifier.size(16.dp)) }
                         )
                     }
                     Text(
-                        if (online) "在线优先；网络超时或不可用时回退到本地模型。" else "本地 ML Kit 模型；首次使用需要下载英语 / 日语模型。",
+                        if (online) "在线翻译通过网络请求中文结果；需要可用网络。" else if (offlineModelsReady) "英语和日语离线模型已准备好，可以离线翻译。" else "请先下载英语和日语离线模型，下载完成后才能开始离线翻译。",
                         color = Muted,
                         fontSize = 11.sp,
                         lineHeight = 17.sp
                     )
+                }
+
+                GlassCard {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("离线语言包", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                if (offlineModelsReady) "英语 + 日语模型已下载" else "首次使用请先下载，约需等待网络完成",
+                                color = if (offlineModelsReady) Color(0xFF75D9B8) else Muted,
+                                fontSize = 11.sp
+                            )
+                        }
+                        Icon(Icons.Default.CheckCircle, null, tint = if (offlineModelsReady) Color(0xFF75D9B8) else Muted)
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Button(
+                        enabled = !downloadingModels,
+                        onClick = {
+                            downloadingModels = true
+                            status = "正在准备离线语言包…"
+                            uiScope.launch {
+                                val modelEngine = TranslatorEngine(false)
+                                try {
+                                    modelEngine.downloadRequiredModels { message -> status = message }
+                                    offlineModelsReady = true
+                                    prefs.edit().putBoolean("offline_models_ready", true).apply()
+                                    status = "英语和日语离线模型下载完成，可以开始翻译"
+                                } catch (error: Exception) {
+                                    offlineModelsReady = false
+                                    prefs.edit().putBoolean("offline_models_ready", false).apply()
+                                    status = "模型下载失败：请检查网络后重试"
+                                } finally {
+                                    modelEngine.close()
+                                    downloadingModels = false
+                                }
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth().height(50.dp),
+                        shape = RoundedCornerShape(15.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF344957))
+                    ) {
+                        Icon(Icons.Default.Download, null)
+                        Spacer(Modifier.width(8.dp))
+                        Text(if (downloadingModels) "正在下载语言包…" else if (offlineModelsReady) "重新下载 / 检查语言包" else "先下载英语 + 日语语言包")
+                    }
+                    Text("下载完成后，离线模式才允许启动。在线模式不需要下载语言包。", color = Muted, fontSize = 10.sp, lineHeight = 15.sp)
                 }
 
                 GlassCard {
@@ -258,7 +270,9 @@ private fun TranslatorHome(activity: MainActivity) {
 
                 Button(
                     onClick = {
-                        if (!Settings.canDrawOverlays(activity)) {
+                        if (!online && !offlineModelsReady) {
+                            status = "请先点击‘先下载英语 + 日语语言包’，下载完成后再开始翻译"
+                        } else if (!Settings.canDrawOverlays(activity)) {
                             activity.startActivity(
                                 Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${activity.packageName}"))
                             )
@@ -269,9 +283,9 @@ private fun TranslatorHome(activity: MainActivity) {
                         }
                     },
                     modifier = Modifier.fillMaxWidth().height(59.dp),
-                    shape = RoundedCornerShape(23.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF7668D7)),
-                    elevation = ButtonDefaults.buttonElevation(defaultElevation = 12.dp)
+                    shape = RoundedCornerShape(18.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF557080)),
+                    elevation = ButtonDefaults.buttonElevation(defaultElevation = 5.dp)
                 ) {
                     Icon(Icons.Default.PlayArrow, null)
                     Spacer(Modifier.width(8.dp))
@@ -308,7 +322,7 @@ private fun TranslatorHome(activity: MainActivity) {
                     }
                 }
                 Text(
-                    "刷新原则：每 2 秒尝试一次；如果上一轮尚未完成，不堆积旧任务，完成后优先读取最新画面。首次离线模型下载可能超过 2 秒。",
+                    "刷新原则：每 2 秒尝试一次；上一轮未完成时不堆积旧截图。在线接口受网络和限流影响；首次离线模型下载可能需要更久。",
                     color = Muted.copy(alpha = 0.82f),
                     fontSize = 10.sp,
                     lineHeight = 16.sp,
@@ -325,20 +339,19 @@ private fun GlassCard(content: @Composable ColumnScope.() -> Unit) {
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .shadow(18.dp, RoundedCornerShape(27.dp)),
-        shape = RoundedCornerShape(27.dp),
-        color = Color.White.copy(alpha = 0.075f),
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f))
+            .shadow(7.dp, RoundedCornerShape(22.dp)),
+        shape = RoundedCornerShape(22.dp),
+        color = Color(0xFF303942).copy(alpha = 0.58f),
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f))
     ) {
         Column(
             modifier = Modifier
                 .background(
                     Brush.linearGradient(
                         listOf(
-                            Color.White.copy(alpha = 0.13f),
-                            Color(0xFF7E91D8).copy(alpha = 0.055f),
-                            Color(0xFFB47CEB).copy(alpha = 0.08f),
-                            Color.White.copy(alpha = 0.035f)
+                            Color.White.copy(alpha = 0.085f),
+                            Color(0xFF899BA7).copy(alpha = 0.035f),
+                            Color.Transparent
                         )
                     )
                 )
@@ -352,8 +365,8 @@ private fun GlassCard(content: @Composable ColumnScope.() -> Unit) {
 private fun GlassPill(label: String, accent: Color) {
     Surface(
         shape = CircleShape,
-        color = accent.copy(alpha = 0.13f),
-        border = BorderStroke(1.dp, accent.copy(alpha = 0.50f))
+        color = accent.copy(alpha = 0.09f),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.32f))
     ) {
         Text(label, color = accent, modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp), fontSize = 10.sp, fontWeight = FontWeight.Bold)
     }
@@ -363,8 +376,8 @@ private fun GlassPill(label: String, accent: Color) {
 private fun StepChip(number: String, label: String, accent: Color) {
     Surface(
         shape = RoundedCornerShape(12.dp),
-        color = Color.White.copy(alpha = 0.07f),
-        border = BorderStroke(1.dp, accent.copy(alpha = 0.32f))
+        color = Color.White.copy(alpha = 0.045f),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.22f))
     ) {
         Row(modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(number, color = accent, fontSize = 9.sp, fontWeight = FontWeight.Bold)
@@ -382,12 +395,12 @@ private fun GlassAction(
     danger: Boolean = false,
     onClick: () -> Unit
 ) {
-    val tint = if (danger) Color(0xFFFF8E9F) else Color(0xFFB9B0FF)
+    val tint = if (danger) Color(0xFFE59A9A) else Color(0xFFBCD1DC)
     Surface(
         modifier = modifier.height(53.dp).clickable(onClick = onClick),
         shape = RoundedCornerShape(18.dp),
-        color = Color.White.copy(alpha = 0.075f),
-        border = BorderStroke(1.dp, if (danger) tint.copy(alpha = 0.35f) else Color.White.copy(alpha = 0.19f))
+        color = Color.White.copy(alpha = 0.055f),
+        border = BorderStroke(1.dp, if (danger) tint.copy(alpha = 0.32f) else Color.White.copy(alpha = 0.15f))
     ) {
         Row(
             modifier = Modifier.fillMaxSize().padding(horizontal = 13.dp),
