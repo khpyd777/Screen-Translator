@@ -302,7 +302,7 @@ private fun TranslatorHome(activity: MainActivity) {
                             PanelHeading("离线语言模型", "ON-DEVICE LANGUAGE PACKS")
                             Spacer(Modifier.height(5.dp))
                             Text(
-                                "英语为内置模型；需要下载中文与日语模型",
+                                "只需下载简体中文译文模型；英语和日语作为源语言使用",
                                 color = Muted,
                                 fontSize = 11.sp
                             )
@@ -323,8 +323,8 @@ private fun TranslatorHome(activity: MainActivity) {
                     }
                     Spacer(Modifier.height(14.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ModelStatePill("中文目标模型", offlineModelsReady)
-                        ModelStatePill("日语源模型", offlineModelsReady)
+                        ModelStatePill("简体中文译文模型", offlineModelsReady)
+                        ModelStatePill("英语 / 日语源语", true)
                     }
                     Spacer(Modifier.height(13.dp))
                     Button(
@@ -343,7 +343,7 @@ private fun TranslatorHome(activity: MainActivity) {
                                         throw IllegalStateException("下载任务结束，但设备没有验证到完整模型")
                                     }
                                     prefs.edit().putBoolean("offline_models_ready", true).apply()
-                                    status = "中文与日语离线模型已下载并验证"
+                                    status = "简体中文离线译文模型已下载并验证"
                                 } catch (error: Exception) {
                                     var root: Throwable = error
                                     while (root.cause != null) root = root.cause!!
@@ -375,7 +375,7 @@ private fun TranslatorHome(activity: MainActivity) {
                                 strokeWidth = 2.dp
                             )
                             Spacer(Modifier.width(10.dp))
-                            Text("正在请求下载…", fontWeight = FontWeight.SemiBold)
+                            Text("正在下载模型…", fontWeight = FontWeight.SemiBold)
                         } else {
                             Icon(Icons.Default.CloudDownload, null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
@@ -394,7 +394,7 @@ private fun TranslatorHome(activity: MainActivity) {
                         when {
                             checkingModels -> "正在读取设备上的模型安装状态…"
                             downloadingModels -> status
-                            offlineModelsReady -> "两个模型已验证安装。之后可关闭网络使用离线翻译。"
+                            offlineModelsReady -> "简体中文译文模型已验证安装。之后可关闭网络使用离线翻译。"
                             else -> status.ifBlank { "点击上方按钮开始下载。" }
                         },
                         color = if (downloadingModels) GlassCyan else Muted,
@@ -406,7 +406,7 @@ private fun TranslatorHome(activity: MainActivity) {
                     if (!downloadingModels && !checkingModels && !offlineModelsReady) {
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            "若 2 分钟内未完成，会停止等待并显示原因，不会一直假装下载中。",
+                            "模型状态查询最多等待 15 秒，单个模型下载最多等待 2 分钟；超时会显示具体原因。",
                             color = Muted.copy(alpha = 0.76f),
                             fontSize = 10.sp,
                             lineHeight = 15.sp
@@ -431,7 +431,7 @@ private fun TranslatorHome(activity: MainActivity) {
                         valueRange = 0.45f..0.95f
                     )
                     Text(
-                        "调整翻译覆盖层透明度。拖动翻译框右上角标签移动区域；拖动右下角调整大小。",
+                        "调整翻译覆盖层透明度。拖动翻译框左上角标签移动区域；拖动右下角调整大小。",
                         color = Muted,
                         fontSize = 11.sp,
                         lineHeight = 17.sp
@@ -445,7 +445,7 @@ private fun TranslatorHome(activity: MainActivity) {
                         .shadow(12.dp, RoundedCornerShape(19.dp))
                         .clickable {
                             if (!online && !offlineModelsReady) {
-                                status = "请先完成中文与日语模型下载"
+                                status = "请先完成简体中文离线译文模型下载"
                             } else if (!Settings.canDrawOverlays(activity)) {
                                 activity.startActivity(
                                     Intent(
@@ -542,7 +542,7 @@ private fun TranslatorHome(activity: MainActivity) {
                 }
 
                 Text(
-                    "SCREEN TRANSLATOR  ·  PRIVATE BUILD  ·  V1.3.5",
+                    "SCREEN TRANSLATOR  ·  PRIVATE BUILD  ·  V1.3.6",
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(top = 2.dp, bottom = 14.dp),
