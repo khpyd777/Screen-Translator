@@ -16,6 +16,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Color
@@ -354,28 +355,43 @@ class ScreenTranslateService : Service() {
             y = frameTop
             this.alpha = alpha.coerceIn(0.45f, 0.92f)
         }
-        val moveHandle = TextView(this).apply {
+        val moveHandle = FrameLayout(this).apply {
+            background = glassDrawable(
+                intArrayOf(0xEBC8E0F0.toInt(), 0xE95A7892.toInt(), 0xE92C405B.toInt()),
+                0xF0FFFFFF.toInt(), dp(10).toFloat()
+            )
+            elevation = dp(14).toFloat()
+            clipChildren = true
+            clipToPadding = true
+        }
+        val eyeControl = EyeControlView(this, initiallyOpen = true)
+        val moveLabel = TextView(this).apply {
             text = "↔  调整位置"
-            setTextColor(0xFFF5F7FF.toInt())
+            setTextColor(0xFFF7FBFF.toInt())
             textSize = 11f
             typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD)
             gravity = Gravity.CENTER
             includeFontPadding = false
-            background = glassDrawable(
-                intArrayOf(0xEE202A42.toInt(), 0xE91A2940.toInt()),
-                0xAAFFFFFF.toInt(), dp(8).toFloat()
-            )
-            elevation = dp(10).toFloat()
+            setPadding(dp(2), 0, dp(10), 0)
+            background = GradientDrawable().apply { setColor(Color.TRANSPARENT) }
+            contentDescription = "拖动以移动翻译框"
         }
+        moveHandle.addView(
+            eyeControl,
+            FrameLayout.LayoutParams(dp(36), -1, Gravity.LEFT or Gravity.CENTER_VERTICAL)
+        )
+        moveHandle.addView(moveLabel, FrameLayout.LayoutParams(-1, -1).apply {
+            leftMargin = dp(36)
+        })
         val headerParams = WindowManager.LayoutParams(
-            dp(116), dp(32),
+            dp(144), dp(36),
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.LEFT
-            x = initialX + dp(8)
-            y = frameTop + dp(7)
+            x = initialX
+            y = frameTop
             this.alpha = 0.98f
         }
         val resize = TextView(this).apply {
@@ -402,7 +418,16 @@ class ScreenTranslateService : Service() {
             y = frameTop + initialHeight - dp(42)
             this.alpha = 0.98f
         }
-        installMoveDrag(moveHandle, root, bodyParams, moveHandle, headerParams, resize, resizeParams)
+        applyGlassBlur(headerParams, 30)
+        applyGlassBlur(resizeParams, 24)
+        eyeControl.setOnClickListener {
+            val willExpand = moveLabel.visibility != View.VISIBLE
+            moveLabel.visibility = if (willExpand) View.VISIBLE else View.GONE
+            headerParams.width = if (willExpand) dp(144) else dp(36)
+            eyeControl.setEyeOpen(willExpand)
+            try { wm.updateViewLayout(moveHandle, headerParams) } catch (_: Exception) { }
+        }
+        installMoveDrag(moveLabel, root, bodyParams, moveHandle, headerParams, resize, resizeParams)
         installResizeDrag(resize, root, bodyParams, moveHandle, headerParams, resizeParams)
         overlay = root
         headerOverlay = moveHandle
@@ -422,7 +447,20 @@ class ScreenTranslateService : Service() {
         }
     }
 
-    private fun glassDrawable(colors: IntArray, strokeColor: Int, radius: Float): GradientDrawable {
+    private fun applyGlassBlur(params: WindowManager.LayoutParams, radiusDp: Int) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            try {
+                if (wm.isCrossWindowBlurEnabled) {
+                    params.flags = params.flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
+                    params.setBlurBehindRadius(dp(radiusDp))
+                }
+            } catch (error: Exception) {
+                Log.w("ScreenTranslator", "Cross-window blur unavailable; using reflective glass fallback", error)
+            }
+        }
+    }
+
+    private fun glassDrawable(colors: IntArray, strokeColor: Int, radius: Float) {
         return GradientDrawable(GradientDrawable.Orientation.TL_BR, colors).apply {
             cornerRadius = radius
             setStroke(dp(1), strokeColor)
@@ -472,8 +510,8 @@ class ScreenTranslateService : Service() {
                     val dy = (event.rawY - lastY).toInt()
                     bodyParams.x = (bodyParams.x + dx).coerceIn(0, max(0, screenWidth - bodyParams.width))
                     bodyParams.y = (bodyParams.y + dy).coerceIn(dp(44), max(dp(44), screenHeight - dp(90)))
-                    headerParams.x = bodyParams.x + dp(8)
-                    headerParams.y = bodyParams.y + dp(7)
+                    headerParams.x = bodyParams.x
+                    headerParams.y = bodyParams.y
                     lastVisibleFrameHash = Long.MIN_VALUE
                     lastPixelHash = Long.MIN_VALUE
                     pendingVisualChange = true
@@ -519,8 +557,8 @@ class ScreenTranslateService : Service() {
                     bodyParams.width = (startW + dx).coerceIn(dp(190), screenWidth)
                     val maxBodyHeight = (screenHeight - bodyParams.y).coerceAtLeast(dp(150))
                     bodyParams.height = (startH + dy).coerceIn(dp(150), maxBodyHeight)
-                    headerParams.x = bodyParams.x + dp(8)
-                    headerParams.y = bodyParams.y + dp(7)
+                    headerParams.x = bodyParams.x
+                    headerParams.y = bodyParams.y
                     lastVisibleFrameHash = Long.MIN_VALUE
                     lastPixelHash = Long.MIN_VALUE
                     pendingVisualChange = true
@@ -657,30 +695,33 @@ class ScreenTranslateService : Service() {
         }
     }
 
-    /** Translate individual OCR lines so every Chinese result stays near its source line. */
+    /** Translate complete OCR text blocks instead of disconnected lines. */
     private fun translateBlocks(crop: Bitmap, results: List<Pair<Text, Boolean>>) {
         val rawCandidates = results.flatMap { (result, fromJapaneseRecognizer) ->
-            result.textBlocks.flatMap { block ->
-                block.lines.mapNotNull { line ->
-                    val bounds = line.boundingBox ?: return@mapNotNull null
-                    val value = line.text.trim()
-                    val meaningfulChars = value.count {
-                        it.isLetterOrDigit() || it.code in 0x3040..0x30FF || it.code in 0x4E00..0x9FFF
-                    }
-                    if (value.length < 2 || meaningfulChars < 2 || bounds.width() < dp(16) || bounds.height() < dp(8)) {
-                        null
-                    } else {
-                        val hasKana = value.any { isJapaneseKana(it) }
-                        val hasHan = value.any { it.code in 0x4E00..0x9FFF }
-                        val hasLatin = value.any { it in 'A'..'Z' || it in 'a'..'z' }
-                        val isJapaneseLine = hasKana || (fromJapaneseRecognizer && hasHan && !hasLatin)
-                        BlockItem(
-                            bounds = Rect(bounds),
-                            text = value,
-                            lineCount = 1,
-                            japaneseSource = isJapaneseLine
-                        )
-                    }
+            result.textBlocks.mapNotNull { block ->
+                val bounds = block.boundingBox ?: return@mapNotNull null
+                val lineTexts = block.lines.map { it.text.trim() }.filter { it.isNotBlank() }
+                if (lineTexts.isEmpty()) return@mapNotNull null
+                val sourceText = lineTexts.joinToString(" ")
+                val hasKana = sourceText.any { isJapaneseKana(it) }
+                val hasHan = sourceText.any { it.code in 0x4E00..0x9FFF }
+                val hasLatin = sourceText.any { it in 'A'..'Z' || it in 'a'..'z' }
+                val japaneseBlock = hasKana || (fromJapaneseRecognizer && hasHan && !hasLatin)
+                val value = lineTexts.joinToString(if (japaneseBlock) "" else " ").trim()
+                val meaningfulChars = value.count {
+                    it.isLetterOrDigit() || isJapaneseKana(it) || it.code in 0x4E00..0x9FFF
+                }
+                if (value.length < 2 || meaningfulChars < 2 ||
+                    bounds.width() < dp(16) || bounds.height() < dp(8)
+                ) {
+                    null
+                } else {
+                    BlockItem(
+                        bounds = Rect(bounds),
+                        text = value,
+                        lineCount = lineTexts.size,
+                        japaneseSource = japaneseBlock
+                    )
                 }
             }
         }
@@ -708,7 +749,7 @@ class ScreenTranslateService : Service() {
             return
         }
 
-        updateHeaderStatus("已识别 ${candidates.size} 行 · 正在生成本轮译文")
+        updateHeaderStatus("已识别 ${candidates.size} 个文字段落 · 正在按段翻译")
         scope.launch {
             try {
                 // Translate the whole frame first, then replace the old patches in one update.
@@ -790,7 +831,8 @@ class ScreenTranslateService : Service() {
             .sortedWith(compareBy<BlockItem> { it.bounds.top }.thenBy { it.bounds.left })
         if (visibleItems.isEmpty()) return
 
-        val combinedText = visibleItems.joinToString(separator = "") { it.translated.trim() }
+        // Separate genuine OCR paragraphs while keeping one continuous translation surface.
+        val combinedText = visibleItems.joinToString(separator = "\n") { it.translated.trim() }
         if (combinedText.isBlank()) return
 
         val firstBox = Rect(visibleItems.first().bounds).apply {
@@ -1132,3 +1174,55 @@ data class TranslationFrame(
     val output: FrameLayout,
     val params: WindowManager.LayoutParams
 )
+
+
+/** Compact eye glyph stays visible when the move label is collapsed. */
+private class EyeControlView(
+    context: Context,
+    initiallyOpen: Boolean
+) : View(context) {
+    private val density = resources.displayMetrics.density
+    private val eyePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFFF7FCFF.toInt()
+        style = Paint.Style.STROKE
+        strokeWidth = 1.8f * density
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+    private val pupilPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFFF7FCFF.toInt()
+        style = Paint.Style.FILL
+    }
+    private val path = Path()
+    private var eyeOpen = initiallyOpen
+
+    init {
+        isClickable = true
+        isFocusable = true
+        contentDescription = if (initiallyOpen) "收起调整位置手柄" else "展开调整位置手柄"
+    }
+
+    fun setEyeOpen(open: Boolean) {
+        eyeOpen = open
+        contentDescription = if (open) "收起调整位置手柄" else "展开调整位置手柄"
+        invalidate()
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val cx = width / 2f
+        val cy = height / 2f
+        val halfWidth = 8.5f * density
+        val halfHeight = 5.2f * density
+        path.reset()
+        path.moveTo(cx - halfWidth, cy)
+        path.cubicTo(cx - halfWidth * 0.45f, cy - halfHeight * 1.35f, cx + halfWidth * 0.45f, cy - halfHeight * 1.35f, cx + halfWidth, cy)
+        path.cubicTo(cx + halfWidth * 0.45f, cy + halfHeight * 1.35f, cx - halfWidth * 0.45f, cy + halfHeight * 1.35f, cx - halfWidth, cy)
+        canvas.drawPath(path, eyePaint)
+        if (eyeOpen) {
+            canvas.drawCircle(cx, cy, 2.3f * density, pupilPaint)
+        } else {
+            canvas.drawLine(cx - 10f * density, cy + 9f * density, cx + 10f * density, cy - 9f * density, eyePaint)
+        }
+    }
+}

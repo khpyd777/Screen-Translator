@@ -163,16 +163,23 @@ class TranslatorEngine(private val onlineMode: Boolean) {
     }
 
     /**
-     * English and Japanese are source languages; simplified Chinese is the single target.
-     * ML Kit models are managed by target language, so only the Chinese model is required.
+     * Translation needs source and target models. English is built in; Japanese-to-Chinese
+     * needs both the Japanese source and simplified-Chinese target models.
      */
+    suspend fun requiredModelStates(): Pair<Boolean, Boolean> {
+        val manager = RemoteModelManager.getInstance()
+        val chineseReady = runCatching {
+            isModelDownloaded(manager, remoteModel(TranslateLanguage.CHINESE), "简体中文目标")
+        }.getOrDefault(false)
+        val japaneseReady = runCatching {
+            isModelDownloaded(manager, remoteModel(TranslateLanguage.JAPANESE), "日语源")
+        }.getOrDefault(false)
+        return chineseReady to japaneseReady
+    }
+
     suspend fun areRequiredModelsDownloaded(): Boolean {
-        return withTimeoutOrNull(12_000L) {
-            val manager = RemoteModelManager.getInstance()
-            withTimeoutOrNull(8_000L) {
-                awaitBoolean(manager.isModelDownloaded(remoteModel(TranslateLanguage.CHINESE)))
-            } ?: false
-        } ?: false
+        val (chineseReady, japaneseReady) = requiredModelStates()
+        return chineseReady && japaneseReady
     }
 
     /**
@@ -181,20 +188,28 @@ class TranslatorEngine(private val onlineMode: Boolean) {
      */
     suspend fun downloadRequiredModels(context: Context, onProgress: ((String) -> Unit)? = null) {
         validateDownloadEnvironment(context)
-        val manager = RemoteModelManager.getInstance()
         val chineseModel = remoteModel(TranslateLanguage.CHINESE)
+        val japaneseModel = remoteModel(TranslateLanguage.JAPANESE)
+        val manager = RemoteModelManager.getInstance()
 
-        onProgress?.invoke("正在检查简体中文目标模型状态…")
-        val chineseReady = isModelDownloaded(manager, chineseModel, "简体中文目标")
-        if (!chineseReady) {
+        onProgress?.invoke("正在检查简体中文目标模型…")
+        if (!isModelDownloaded(manager, chineseModel, "简体中文目标")) {
             downloadForLanguage(false, "简体中文目标模型", onProgress)
         }
 
-        onProgress?.invoke("正在验证简体中文目标模型…")
-        if (!isModelDownloaded(manager, chineseModel, "简体中文目标")) {
-            throw IllegalStateException("ML Kit 下载任务已结束，但设备仍未检测到简体中文目标模型。请检查 Google Play 服务或网络后重试。")
+        onProgress?.invoke("正在检查日语源模型…")
+        if (!isModelDownloaded(manager, japaneseModel, "日语源")) {
+            downloadForLanguage(true, "日语源模型", onProgress)
         }
-        onProgress?.invoke("简体中文离线译文模型已就绪：支持英语和日语源文本")
+
+        onProgress?.invoke("正在验证中文目标与日语源模型…")
+        if (!isModelDownloaded(manager, chineseModel, "简体中文目标")) {
+            throw IllegalStateException("设备仍未检测到简体中文目标模型。请检查网络和 Google Play 服务后重试。")
+        }
+        if (!isModelDownloaded(manager, japaneseModel, "日语源")) {
+            throw IllegalStateException("设备仍未检测到日语源模型。日语离线翻译尚未就绪，请重试下载。")
+        }
+        onProgress?.invoke("中文目标模型 + 日语源模型均已验证；英语源模型为内置模型")
     }
 
     private fun validateDownloadEnvironment(context: Context) {
@@ -301,23 +316,21 @@ class TranslatorEngine(private val onlineMode: Boolean) {
             val existing = if (japaneseSource) japanese else english
             if (existing != null) return@withLock existing
 
-            val languageName = if (japaneseSource) "日语" else "英语（内置模型）"
-            onStatus?.invoke("正在检查${languageName}翻译模型…")
-            val created = createTranslator(japaneseSource)
-            try {
-                val completed = withTimeoutOrNull(120_000L) {
-                    awaitVoid(created.downloadModelIfNeeded(DownloadConditions.Builder().build()))
-                    true
-                } ?: false
-                if (!completed) {
-                    throw IllegalStateException("准备${languageName}模型超时。请先在主界面检查网络并下载离线模型。")
-                }
-            } catch (error: Exception) {
-                created.close()
-                throw error
+            val languageName = if (japaneseSource) "日语" else "英语"
+            onStatus?.invoke("正在确认${languageName}离线模型…")
+            val manager = RemoteModelManager.getInstance()
+            if (!isModelDownloaded(manager, remoteModel(TranslateLanguage.CHINESE), "简体中文目标")) {
+                throw IllegalStateException("离线模式缺少简体中文目标模型。请先在主界面下载中文模型。")
             }
+            if (japaneseSource &&
+                !isModelDownloaded(manager, remoteModel(TranslateLanguage.JAPANESE), "日语源")
+            ) {
+                throw IllegalStateException("离线模式缺少日语源模型。请先在主界面下载日语模型。")
+            }
+            // Never start a hidden download inside live offline translation.
+            val created = createTranslator(japaneseSource)
             if (japaneseSource) japanese = created else english = created
-            onStatus?.invoke("${languageName}翻译模型已就绪")
+            onStatus?.invoke("${languageName}离线翻译已就绪")
             created
         }
     }
