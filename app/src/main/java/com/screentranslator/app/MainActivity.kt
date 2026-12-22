@@ -530,7 +530,7 @@ private fun TranslatorHome(activity: MainActivity) {
                 }
 
                 Text(
-                    "SCREEN TRANSLATOR  ·  PRIVATE BUILD  ·  V1.3.9",
+                    "SCREEN TRANSLATOR  ·  PRIVATE BUILD  ·  V1.4.0",
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(top = 2.dp, bottom = 14.dp),
