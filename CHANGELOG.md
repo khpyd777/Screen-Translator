@@ -1,5 +1,13 @@
 # 更新记录
 
+## v1.3.7 - Strict offline translation, paragraph OCR and reflective glass controls
+- Correct source/target model checks: English is built in; English-to-Chinese needs the Chinese target, while Japanese-to-Chinese additionally needs the Japanese source model.
+- Persist the chosen translation mode and default new installs to strict offline mode. Missing offline models now produce an explicit error instead of a hidden download or online fallback.
+- Translate complete OCR text blocks instead of disconnected lines to preserve sentence context and avoid concatenating unrelated word fragments.
+- Keep all translated paragraphs in one flowing surface, with paragraph breaks only between distinct OCR blocks.
+- Put the move handle flush against the frame's top-left vertex and add an eye control that collapses the drag label while remaining available to reopen it.
+- Add native Android cross-window blur behind floating controls where supported, plus a slow moving specular reflection and luminous glass rim in the app panels.
+
 ## v1.3.6 - Stable text flow, change-aware refresh and bounded model checks
 - Moved the floating-frame move grip to the upper-left corner and kept it aligned there while moving or resizing.
 - Inspect the visible frame before hiding translated text; unchanged frames skip OCR and translation refresh, with a periodic clean scan to detect changes behind translated areas.

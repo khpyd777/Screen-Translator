@@ -50,6 +50,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -59,6 +64,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
@@ -87,19 +93,24 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun TranslatorHome(activity: MainActivity) {
-    var online by remember { mutableStateOf(true) }
-    var opacity by remember { mutableFloatStateOf(0.88f) }
+    val prefs = remember { activity.getSharedPreferences("translator_setup", Context.MODE_PRIVATE) }
+    var online by remember { mutableStateOf(prefs.getBoolean("online_mode", false)) }
+    var opacity by remember { mutableFloatStateOf(prefs.getFloat("overlay_opacity", 0.88f)) }
     var status by remember { mutableStateOf("准备就绪") }
     var offlineModelsReady by remember { mutableStateOf(false) }
+    var chineseModelReady by remember { mutableStateOf(false) }
+    var japaneseModelReady by remember { mutableStateOf(false) }
     var checkingModels by remember { mutableStateOf(true) }
     var downloadingModels by remember { mutableStateOf(false) }
-    val prefs = remember { activity.getSharedPreferences("translator_setup", Context.MODE_PRIVATE) }
     val uiScope = rememberCoroutineScope()
 
     LaunchedEffect(Unit) {
         val modelEngine = TranslatorEngine(false)
         try {
-            offlineModelsReady = modelEngine.areRequiredModelsDownloaded()
+            val modelStates = modelEngine.requiredModelStates()
+            chineseModelReady = modelStates.first
+            japaneseModelReady = modelStates.second
+            offlineModelsReady = chineseModelReady && japaneseModelReady
             prefs.edit().putBoolean("offline_models_ready", offlineModelsReady).apply()
             status = if (offlineModelsReady) {
                 "离线资源已验证，可以离线使用"
@@ -108,8 +119,10 @@ private fun TranslatorHome(activity: MainActivity) {
             }
         } catch (error: Exception) {
             offlineModelsReady = false
+            chineseModelReady = false
+            japaneseModelReady = false
             prefs.edit().putBoolean("offline_models_ready", false).apply()
-            status = "模型检查失败：\${error.message ?: error.javaClass.simpleName}"
+            status = "模型检查失败：${error.message ?: error.javaClass.simpleName}"
         } finally {
             modelEngine.close()
             checkingModels = false
@@ -128,7 +141,7 @@ private fun TranslatorHome(activity: MainActivity) {
                 putExtra(ScreenTranslateService.EXTRA_OPACITY, opacity)
             }
             ContextCompat.startForegroundService(activity, service)
-            status = "翻译悬浮框已启动"
+            status = if (online) "悬浮框已启动 · 在线翻译" else "悬浮框已启动 · 严格离线翻译"
         } else {
             status = "未授予屏幕录制权限"
         }
@@ -223,13 +236,13 @@ private fun TranslatorHome(activity: MainActivity) {
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            "SCREEN TRANSLATOR  ·  1.3.5",
+                            "SCREEN TRANSLATOR  ·  1.3.7",
                             color = GlassCyan,
                             fontSize = 9.sp,
                             letterSpacing = 1.35.sp
                         )
                     }
-                    GlassTag("LIQUID GLASS")
+                    GlassTag("LIVE GLASS")
                 }
 
                 GlassPanel {
@@ -256,9 +269,8 @@ private fun TranslatorHome(activity: MainActivity) {
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        InfoCapsule("01", "框选屏幕", Modifier.weight(1f))
-                        InfoCapsule("02", "自动识别", Modifier.weight(1f))
-                        InfoCapsule("03", "覆盖译文", Modifier.weight(1f))
+                        InfoCapsule("EN", "英语 → 中文", Modifier.weight(1f))
+                        InfoCapsule("JA", "日语 → 中文", Modifier.weight(1f))
                     }
                 }
 
@@ -272,7 +284,11 @@ private fun TranslatorHome(activity: MainActivity) {
                             selected = online,
                             accent = GlassBlue,
                             modifier = Modifier.weight(1f),
-                            onClick = { online = true }
+                            onClick = {
+                                online = true
+                                prefs.edit().putBoolean("online_mode", true).apply()
+                                status = "已切换在线翻译"
+                            }
                         )
                         ModeTile(
                             title = "离线翻译",
@@ -280,15 +296,23 @@ private fun TranslatorHome(activity: MainActivity) {
                             selected = !online,
                             accent = GlassCyan,
                             modifier = Modifier.weight(1f),
-                            onClick = { online = false }
+                            onClick = {
+                                online = false
+                                prefs.edit().putBoolean("online_mode", false).apply()
+                                status = if (offlineModelsReady) {
+                                    "已切换严格离线模式，不会回退到在线接口"
+                                } else {
+                                    "已切换严格离线模式，请先下载中文目标与日语源模型"
+                                }
+                            }
                         )
                     }
                     Spacer(Modifier.height(10.dp))
                     Text(
                         if (online) {
-                            "优先使用在线翻译服务。网络受限时可能无法返回结果。"
+                            "当前为在线模式，翻译请求会通过网络服务发送。"
                         } else {
-                            "离线模式使用设备上的 ML Kit 模型，不依赖翻译请求网络。首次安装模型需要联网。"
+                            "当前为严格离线模式。缺少模型会明确报错，不会自动回退到在线翻译。"
                         },
                         color = Muted,
                         fontSize = 11.sp,
@@ -302,7 +326,7 @@ private fun TranslatorHome(activity: MainActivity) {
                             PanelHeading("离线语言模型", "ON-DEVICE LANGUAGE PACKS")
                             Spacer(Modifier.height(5.dp))
                             Text(
-                                "只需下载简体中文译文模型；英语和日语作为源语言使用",
+                                "中文目标模型 + 日语源模型；英语源模型为 ML Kit 内置模型",
                                 color = Muted,
                                 fontSize = 11.sp
                             )
@@ -323,8 +347,8 @@ private fun TranslatorHome(activity: MainActivity) {
                     }
                     Spacer(Modifier.height(14.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ModelStatePill("简体中文译文模型", offlineModelsReady)
-                        ModelStatePill("英语 / 日语源语", true)
+                        ModelStatePill("中文目标模型", chineseModelReady)
+                        ModelStatePill("日语源模型", japaneseModelReady)
                     }
                     Spacer(Modifier.height(13.dp))
                     Button(
@@ -338,17 +362,23 @@ private fun TranslatorHome(activity: MainActivity) {
                                     modelEngine.downloadRequiredModels(activity) { message ->
                                         activity.runOnUiThread { status = message }
                                     }
-                                    offlineModelsReady = modelEngine.areRequiredModelsDownloaded()
+                                    val modelStates = modelEngine.requiredModelStates()
+                                    chineseModelReady = modelStates.first
+                                    japaneseModelReady = modelStates.second
+                                    offlineModelsReady = chineseModelReady && japaneseModelReady
                                     if (!offlineModelsReady) {
-                                        throw IllegalStateException("下载任务结束，但设备没有验证到完整模型")
+                                        throw IllegalStateException("下载结束，但中文目标模型或日语源模型未完成安装")
                                     }
                                     prefs.edit().putBoolean("offline_models_ready", true).apply()
-                                    status = "简体中文离线译文模型已下载并验证"
+                                    status = "中文目标模型与日语源模型已下载并验证"
                                 } catch (error: Exception) {
                                     var root: Throwable = error
                                     while (root.cause != null) root = root.cause!!
-                                    offlineModelsReady = false
-                                    prefs.edit().putBoolean("offline_models_ready", false).apply()
+                                    val modelStates = runCatching { modelEngine.requiredModelStates() }.getOrNull()
+                                    chineseModelReady = modelStates?.first == true
+                                    japaneseModelReady = modelStates?.second == true
+                                    offlineModelsReady = chineseModelReady && japaneseModelReady
+                                    prefs.edit().putBoolean("offline_models_ready", offlineModelsReady).apply()
                                     status = root.message ?: root.javaClass.simpleName
                                 } finally {
                                     modelEngine.close()
@@ -394,7 +424,7 @@ private fun TranslatorHome(activity: MainActivity) {
                         when {
                             checkingModels -> "正在读取设备上的模型安装状态…"
                             downloadingModels -> status
-                            offlineModelsReady -> "简体中文译文模型已验证安装。之后可关闭网络使用离线翻译。"
+                            offlineModelsReady -> "中文目标与日语源模型均已安装，可断网使用离线翻译。"
                             else -> status.ifBlank { "点击上方按钮开始下载。" }
                         },
                         color = if (downloadingModels) GlassCyan else Muted,
@@ -427,11 +457,14 @@ private fun TranslatorHome(activity: MainActivity) {
                     }
                     Slider(
                         value = opacity,
-                        onValueChange = { opacity = it },
+                        onValueChange = {
+                            opacity = it
+                            prefs.edit().putFloat("overlay_opacity", it).apply()
+                        },
                         valueRange = 0.45f..0.95f
                     )
                     Text(
-                        "调整翻译覆盖层透明度。拖动翻译框左上角标签移动区域；拖动右下角调整大小。",
+                        "调整透明度。左上角眼睛按钮可以收起移动标签；眼睛会保留，方便再次展开。",
                         color = Muted,
                         fontSize = 11.sp,
                         lineHeight = 17.sp
@@ -445,7 +478,7 @@ private fun TranslatorHome(activity: MainActivity) {
                         .shadow(12.dp, RoundedCornerShape(19.dp))
                         .clickable {
                             if (!online && !offlineModelsReady) {
-                                status = "请先完成简体中文离线译文模型下载"
+                                status = "离线资源未就绪：请下载中文目标模型和日语源模型"
                             } else if (!Settings.canDrawOverlays(activity)) {
                                 activity.startActivity(
                                     Intent(
@@ -542,7 +575,7 @@ private fun TranslatorHome(activity: MainActivity) {
                 }
 
                 Text(
-                    "SCREEN TRANSLATOR  ·  PRIVATE BUILD  ·  V1.3.6",
+                    "SCREEN TRANSLATOR  ·  PRIVATE BUILD  ·  V1.3.7",
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(top = 2.dp, bottom = 14.dp),
@@ -557,25 +590,75 @@ private fun TranslatorHome(activity: MainActivity) {
 
 @Composable
 private fun GlassPanel(content: @Composable ColumnScope.() -> Unit) {
+    val reflection = rememberInfiniteTransition(label = "glass-surface")
+    val shine by reflection.animateFloat(
+        initialValue = -0.85f,
+        targetValue = 1.35f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 6200, easing = LinearEasing)
+        ),
+        label = "glass-sheen"
+    )
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .shadow(16.dp, RoundedCornerShape(25.dp)),
-        shape = RoundedCornerShape(25.dp),
-        color = Color(0xA91C2940),
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.17f))
+            .shadow(22.dp, RoundedCornerShape(27.dp)),
+        shape = RoundedCornerShape(27.dp),
+        color = Color(0x6E405B78),
+        border = BorderStroke(
+            1.dp,
+            Brush.linearGradient(
+                listOf(
+                    Color.White.copy(alpha = 0.76f),
+                    Color(0xA5BCE0F2),
+                    Color(0x55FFFFFF),
+                    Color(0x3387B6D1)
+                )
+            )
+        )
     ) {
-        Box {
+        Box(Modifier.fillMaxWidth()) {
             Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(1.dp)
+                Modifier
+                    .matchParentSize()
+                    .background(
+                        Brush.linearGradient(
+                            listOf(
+                                Color(0x38FFFFFF),
+                                Color(0x172D4562),
+                                Color(0x208AC3DC),
+                                Color(0x0BFFFFFF)
+                            )
+                        )
+                    )
+            )
+            Box(
+                Modifier
+                    .align(Alignment.TopStart)
+                    .offset(x = (shine * 290f).dp, y = (-38).dp)
+                    .size(width = 104.dp, height = 225.dp)
+                    .graphicsLayer(rotationZ = 17f, alpha = 0.28f)
                     .background(
                         Brush.horizontalGradient(
                             listOf(
                                 Color.Transparent,
-                                Color.White.copy(alpha = 0.55f),
-                                GlassCyan.copy(alpha = 0.28f),
+                                Color.White.copy(alpha = 0.86f),
+                                GlassCyan.copy(alpha = 0.24f),
+                                Color.Transparent
+                            )
+                        )
+                    )
+            )
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(1.5.dp)
+                    .background(
+                        Brush.horizontalGradient(
+                            listOf(
+                                Color.Transparent,
+                                Color.White.copy(alpha = 0.92f),
+                                GlassCyan.copy(alpha = 0.48f),
                                 Color.Transparent
                             )
                         )
@@ -585,15 +668,11 @@ private fun GlassPanel(content: @Composable ColumnScope.() -> Unit) {
             Column(
                 modifier = Modifier
                     .background(
-                        Brush.linearGradient(
-                            listOf(
-                                Color(0x35FFFFFF),
-                                Color(0x101A2D4A),
-                                Color(0x0CFFFFFF)
-                            )
+                        Brush.verticalGradient(
+                            listOf(Color(0x18FFFFFF), Color(0x06233852), Color(0x12FFFFFF))
                         )
                     )
-                    .padding(18.dp),
+                    .padding(horizontal = 18.dp, vertical = 17.dp),
                 content = content
             )
         }
