@@ -209,14 +209,14 @@ class TranslatorEngine(private val onlineMode: Boolean) {
                 } ?: false
                 if (!completed) {
                     throw IllegalStateException(
-                        "$label安装超时（120 秒）。请检查 Google Play 服务、网络限制或私人 DNS 后重试。"
+                        "${label}安装超时（120 秒）。请检查 Google Play 服务、网络限制或私人 DNS 后重试。"
                     )
                 }
             }
-            onProgress?.invoke("$label安装完成，正在验证…")
+            onProgress?.invoke("${label}安装完成，正在验证…")
             if (!isModelDownloaded(manager, model, label)) {
                 throw IllegalStateException(
-                    "$label下载任务结束，但设备仍未检测到该模型。请检查 Google Play 服务后重试。"
+                    "${label}下载任务结束，但设备仍未检测到该模型。请检查 Google Play 服务后重试。"
                 )
             }
         }

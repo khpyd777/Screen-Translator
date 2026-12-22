@@ -318,7 +318,7 @@ class ScreenTranslateService : Service() {
             clipChildren = false
             clipToPadding = false
         }
-        // Reserve a top-left move label and bottom-right resize grip outside the OCR crop.
+        // Place compact move and resize grips inside the frame's upper-left and lower-right corners.
         val outputBounds = FrameLayout.LayoutParams(-1, -1).apply {
             topMargin = dp(5)
             bottomMargin = dp(5)
@@ -509,8 +509,8 @@ class ScreenTranslateService : Service() {
                     lastVisibleFrameHash = Long.MIN_VALUE
                     lastPixelHash = Long.MIN_VALUE
                     pendingVisualChange = true
-                    resizeParams.x = bodyParams.x + bodyParams.width - resizeParams.width
-                    resizeParams.y = bodyParams.y + bodyParams.height - resizeParams.height
+                    resizeParams.x = bodyParams.x + bodyParams.width - resizeParams.width - dp(4)
+                    resizeParams.y = bodyParams.y + bodyParams.height - resizeParams.height - dp(4)
                     lastX = event.rawX
                     lastY = event.rawY
                     try { wm.updateViewLayout(body, bodyParams) } catch (_: Exception) { }
@@ -556,8 +556,8 @@ class ScreenTranslateService : Service() {
                     lastVisibleFrameHash = Long.MIN_VALUE
                     lastPixelHash = Long.MIN_VALUE
                     pendingVisualChange = true
-                    resizeParams.x = bodyParams.x + bodyParams.width - resizeParams.width
-                    resizeParams.y = bodyParams.y + bodyParams.height - resizeParams.height
+                    resizeParams.x = bodyParams.x + bodyParams.width - resizeParams.width - dp(4)
+                    resizeParams.y = bodyParams.y + bodyParams.height - resizeParams.height - dp(4)
                     try { wm.updateViewLayout(body, bodyParams) } catch (_: Exception) { }
                     try { wm.updateViewLayout(header, headerParams) } catch (_: Exception) { }
                     try { wm.updateViewLayout(handle, resizeParams) } catch (_: Exception) { }
