@@ -1,8 +1,8 @@
-# 屏幕实时翻译器（Screen Translator）
+# 屏幕翻译器（Screen Translator）
 
 Android 原生 Kotlin 屏幕翻译应用。仅保留在线翻译，支持英文→简体中文与日文→简体中文。
 
-当前版本：**v1.0.0**（versionCode 43）
+当前版本：**v1.0.0**（versionCode 44）
 
 ## 功能
 

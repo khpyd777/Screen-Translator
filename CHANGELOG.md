@@ -1,8 +1,8 @@
-## v1.0.0 (versionCode 43)
+## v1.0.0 (versionCode 44)
 
-- 将主界面底部版本标识同步更正为 V1.0.0，与 APK 的 versionName 保持一致。
-- Android versionCode 继续递增到 43，确保新 APK 可覆盖更新安装。
-- 将应用对外版本名称保持为 v1.0.0；长期 Android APK 签名配置保持不变。
+- 将 Android 桌面应用名称由“屏幕实时翻译器”统一更改为“屏幕翻译器”。
+- README 项目名称同步更新；应用显示版本保持为 v1.0.0。
+- Android versionCode 递增到 44，确保新 APK 可覆盖更新安装；长期签名配置保持不变。
 - 生成专用长期 Android APK 签名密钥，并配置 release 签名；密钥文件不提交到 GitHub 仓库。
 - GitHub Actions 改为优先使用固定密钥构建可覆盖安装的 release APK；尚未配置仓库 Secrets 时仅生成临时 debug APK，并明确提示不可用于无缝升级。
 
