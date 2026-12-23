@@ -132,6 +132,8 @@ class ScreenTranslateService : Service() {
     @Volatile private var lastPixelHash = Long.MIN_VALUE
     private var lastVisibleFrameHash = Long.MIN_VALUE
     private var translationTextView: TextView? = null
+    // Freeze OCR sampling while the user moves/resizes the capture window.
+    private var geometryAdjusting = false
     private var lastRecognizedSignature: String? = null
     private var activeTranslationSignature: String? = null
     private var emptyCandidateRounds = 0
@@ -246,6 +248,10 @@ class ScreenTranslateService : Service() {
         // Do not drain ImageReader while translation labels are temporarily hidden;
         // the clean OCR frame is acquired by the scheduled capture callback.
         if (cleanCapturePending) return
+        if (geometryAdjusting) {
+            try { source.acquireLatestImage()?.close() } catch (_: Exception) { }
+            return
+        }
         if (capturePending) {
             try { source.acquireLatestImage()?.close() } catch (_: Exception) { }
             return
@@ -621,21 +627,45 @@ class ScreenTranslateService : Service() {
         translationRetryAttempt = 0
     }
 
-    /** Geometry changes invalidate old OCR/results and clear translated labels immediately. */
-    private fun invalidateGeometryCapture() {
+    /**
+     * Pause frame/OCR work for the duration of a move or resize gesture.
+     * Keep the last valid translation visible until the gesture is finished.
+     */
+    private fun beginGeometryAdjustment() {
+        if (geometryAdjusting) return
+        geometryAdjusting = true
+
         clearTranslationRetry()
         translationGeneration.incrementAndGet()
         activeTranslationJob?.cancel()
         activeTranslationJob = null
         activeTranslationSignature = null
-        lastVisibleFrameHash = Long.MIN_VALUE
-        lastPixelHash = Long.MIN_VALUE
         lastRecognizedSignature = null
+
         pendingCaptureRunnable?.let { mainHandler.removeCallbacks(it) }
         pendingCaptureRunnable = null
         cancelPendingCleanCapture()
+        captureRetryRunnable?.let { mainHandler.removeCallbacks(it) }
+        captureRetryRunnable = null
+
+        frameCompareWatchdog?.let { mainHandler.removeCallbacks(it) }
+        frameCompareWatchdog = null
+        frameCompareGeneration += 1L
+        capturePending = false
+        lastVisibleFrameHash = Long.MIN_VALUE
+        lastPixelHash = Long.MIN_VALUE
         lastCaptureAt = 0L
-        clearTranslationOverlay()
+        // Intentionally keep the last completed translation visible during the gesture.
+    }
+
+    /** Resume detection once, after the final window geometry has been applied. */
+    private fun finishGeometryAdjustment() {
+        if (!geometryAdjusting) return
+        geometryAdjusting = false
+        lastVisibleFrameHash = Long.MIN_VALUE
+        lastPixelHash = Long.MIN_VALUE
+        lastCaptureAt = 0L
+        Log.i("ScreenTranslator", "Geometry adjustment finished; fresh frame comparison enabled")
     }
 
     private fun installMoveDrag(
@@ -682,7 +712,7 @@ class ScreenTranslateService : Service() {
                     val dy = (event.rawY - downY).toInt()
                     if (!dragging && (abs(dx) > dp(5) || abs(dy) > dp(5))) {
                         dragging = true
-                        invalidateGeometryCapture()
+                        beginGeometryAdjustment()
                         // Release the squashed button as soon as the gesture becomes a drag.
                         animateSlimePress(handle, false)
                     }
@@ -697,12 +727,13 @@ class ScreenTranslateService : Service() {
                     }
                     true
                 }
-                MotionEvent.ACTION_UP -> {
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     animateSlimePress(handle, false)
-                    true
-                }
-                MotionEvent.ACTION_CANCEL -> {
-                    animateSlimePress(handle, false)
+                    if (dragging) {
+                        dragging = false
+                        scheduleLayoutUpdate()
+                        body.postOnAnimation { finishGeometryAdjustment() }
+                    }
                     true
                 }
                 else -> true
@@ -752,7 +783,7 @@ class ScreenTranslateService : Service() {
                     val dy = (event.rawY - downY).toInt()
                     if (!dragging && (abs(dx) > dp(3) || abs(dy) > dp(3))) {
                         dragging = true
-                        invalidateGeometryCapture()
+                        beginGeometryAdjustment()
                         animateSlimePress(handle, false)
                     }
                     if (dragging) {
@@ -770,6 +801,11 @@ class ScreenTranslateService : Service() {
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     animateSlimePress(handle, false)
+                    if (dragging) {
+                        dragging = false
+                        scheduleLayoutUpdate()
+                        body.postOnAnimation { finishGeometryAdjustment() }
+                    }
                     true
                 }
                 else -> true
@@ -971,6 +1007,10 @@ class ScreenTranslateService : Service() {
      * own generation/job and cannot block the next recognition cycle.
      */
     private fun translateBlocks(crop: Bitmap, results: List<Pair<Text, Boolean>>, generation: Long) {
+        if (geometryAdjusting) {
+            finishProcessing(crop, generation)
+            return
+        }
         if (processingGeneration.get() != generation) {
             finishProcessing(crop, generation)
             return
@@ -1239,6 +1279,7 @@ class ScreenTranslateService : Service() {
 
     /** Render every translated OCR region as one continuous reading-order text block. */
     private fun renderTranslations(crop: Bitmap, items: List<BlockItem>) {
+        if (geometryAdjusting) return
         val output = frame?.output ?: run {
             Log.w("ScreenTranslator", "Translation render skipped: overlay output is missing")
             return
@@ -1400,6 +1441,7 @@ class ScreenTranslateService : Service() {
 
     override fun onDestroy() {
         paused.set(true)
+        geometryAdjusting = false
         frameCompareWatchdog?.let { mainHandler.removeCallbacks(it) }
         frameCompareWatchdog = null
         frameCompareGeneration += 1L
