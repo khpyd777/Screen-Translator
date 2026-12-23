@@ -82,6 +82,7 @@ class ScreenTranslateService : Service() {
         private const val FRAME_INTERVAL_MS = 80L
         private const val CAPTURE_DEBOUNCE_MS = 1_000L
         private const val CLEAN_CAPTURE_WATCHDOG_MS = 2_000L
+        private const val FRAME_COMPARE_WATCHDOG_MS = 4_000L
         private const val MAX_PARALLEL_TRANSLATIONS = 4
         private const val MAX_BLOCKS_PER_FRAME = 12
         private const val PROCESSING_WATCHDOG_MS = 12_000L
@@ -124,6 +125,8 @@ class ScreenTranslateService : Service() {
     private var latinRecognizer: TextRecognizer? = null
     private var japaneseRecognizer: TextRecognizer? = null
     private var capturePending = false // Accessed only on main thread.
+    private var frameCompareGeneration = 0L // Accessed only on main thread.
+    private var frameCompareWatchdog: Runnable? = null // Accessed only on main thread.
     private var lastCaptureAt = 0L
     @Volatile private var lastPixelHash = Long.MIN_VALUE
     private var lastVisibleFrameHash = Long.MIN_VALUE
@@ -258,6 +261,8 @@ class ScreenTranslateService : Service() {
         }
 
         capturePending = true
+        val compareGeneration = ++frameCompareGeneration
+        armFrameCompareWatchdog(compareGeneration)
         lastCaptureAt = now
         val location = IntArray(2)
         currentFrame.output.getLocationOnScreen(location)
@@ -275,7 +280,7 @@ class ScreenTranslateService : Service() {
             null
         }
         if (visibleImage == null) {
-            capturePending = false
+            releaseFrameComparePending(compareGeneration)
             Log.w("ScreenTranslator", "ImageReader returned no frame for change detection")
             scheduleCaptureRetry("屏幕截图暂不可用")
             return
@@ -292,7 +297,8 @@ class ScreenTranslateService : Service() {
             }
 
             withContext(Dispatchers.Main.immediate) {
-                capturePending = false
+                if (compareGeneration != frameCompareGeneration) return@withContext
+                releaseFrameComparePending(compareGeneration)
                 val hash = visibleHash ?: run {
                     lastVisibleFrameHash = Long.MIN_VALUE
                     lastPixelHash = Long.MIN_VALUE
@@ -515,6 +521,30 @@ class ScreenTranslateService : Service() {
                 .setInterpolator(OvershootInterpolator(2.8f))
                 .start()
         }
+    }
+
+    private fun armFrameCompareWatchdog(generation: Long) {
+        frameCompareWatchdog?.let { mainHandler.removeCallbacks(it) }
+        val watchdog = Runnable {
+            if (generation != frameCompareGeneration || !capturePending) return@Runnable
+            frameCompareGeneration += 1L
+            frameCompareWatchdog = null
+            capturePending = false
+            lastVisibleFrameHash = Long.MIN_VALUE
+            lastPixelHash = Long.MIN_VALUE
+            lastCaptureAt = 0L
+            scheduleCaptureRetry("切屏画面检测等待超时")
+            Log.w("ScreenTranslator", "Frame comparison watchdog reopened the capture loop")
+        }
+        frameCompareWatchdog = watchdog
+        mainHandler.postDelayed(watchdog, FRAME_COMPARE_WATCHDOG_MS)
+    }
+
+    private fun releaseFrameComparePending(generation: Long) {
+        if (generation != frameCompareGeneration) return
+        frameCompareWatchdog?.let { mainHandler.removeCallbacks(it) }
+        frameCompareWatchdog = null
+        capturePending = false
     }
 
     /** Retry failed online translations while the screen content remains unchanged. */
@@ -1376,6 +1406,10 @@ class ScreenTranslateService : Service() {
 
     override fun onDestroy() {
         paused.set(true)
+        frameCompareWatchdog?.let { mainHandler.removeCallbacks(it) }
+        frameCompareWatchdog = null
+        frameCompareGeneration += 1L
+        capturePending = false
         pendingCaptureRunnable?.let { mainHandler.removeCallbacks(it) }
         pendingCaptureRunnable = null
         cancelPendingCleanCapture()
