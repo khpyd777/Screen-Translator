@@ -1,6 +1,5 @@
 package com.screentranslator.app
 
-import android.animation.ValueAnimator
 import android.app.Activity
 import android.app.Notification
 import android.app.NotificationChannel
@@ -54,6 +53,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.withContext
@@ -71,14 +74,14 @@ class ScreenTranslateService : Service() {
         const val ACTION_STOP = "screen.stop"
         const val EXTRA_RESULT_CODE = "resultCode"
         const val EXTRA_DATA = "projectionData"
-        const val EXTRA_ONLINE = "online"
         const val EXTRA_SOURCE_JAPANESE = "sourceJapanese"
         const val EXTRA_OPACITY = "opacity"
         private const val CHANNEL = "screen_translator"
         private const val NOTIFICATION_ID = 19
-        // Sample screen pixels up to 20 times each second; OCR is event-driven, not periodic.
-        private const val FRAME_INTERVAL_MS = 50L
-        private const val HIDE_OVERLAY_BEFORE_CAPTURE_MS = 16L
+        // Sample lightly and wait for a short stable interval before OCR.
+        private const val FRAME_INTERVAL_MS = 80L
+        private const val CAPTURE_DEBOUNCE_MS = 140L
+        private const val MAX_PARALLEL_TRANSLATIONS = 4
         private const val MAX_BLOCKS_PER_FRAME = 12
         private const val PROCESSING_WATCHDOG_MS = 12_000L
     }
@@ -98,9 +101,11 @@ class ScreenTranslateService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val mainHandler = Handler(Looper.getMainLooper())
     private val translationCache = ConcurrentHashMap<String, String>()
+    private val translationSlots = Semaphore(MAX_PARALLEL_TRANSLATIONS)
     private val processingGeneration = java.util.concurrent.atomic.AtomicLong(0L)
     private val translationGeneration = java.util.concurrent.atomic.AtomicLong(0L)
     @Volatile private var processingWatchdog: Runnable? = null
+    private var pendingCaptureRunnable: Runnable? = null
     @Volatile private var activeTranslationJob: Job? = null
 
     private var screenWidth = 0
@@ -113,7 +118,6 @@ class ScreenTranslateService : Service() {
     private var lastCaptureAt = 0L
     @Volatile private var lastPixelHash = Long.MIN_VALUE
     private var lastVisibleFrameHash = Long.MIN_VALUE
-    private var pendingVisualChange = false
     private val translationBlockViews = linkedMapOf<String, TextView>()
     private var lastRecognizedSignature: String? = null
     private var activeTranslationSignature: String? = null
@@ -159,22 +163,9 @@ class ScreenTranslateService : Service() {
             return
         }
 
-        val onlineMode = intent.getBooleanExtra(EXTRA_ONLINE, false)
         selectedJapaneseSource = intent.getBooleanExtra(EXTRA_SOURCE_JAPANESE, false)
-        engine = TranslatorEngine(onlineMode, this).also { translator ->
+        engine = TranslatorEngine().also { translator ->
             translator.onStatus = { message -> updateHeaderStatus(message) }
-        }
-        if (!onlineMode) {
-            val offlineEngine = engine
-            scope.launch(Dispatchers.IO) {
-                try {
-                    offlineEngine?.warmUp(selectedJapaneseSource)
-                    updateHeaderStatus("离线翻译引擎已预热，等待识别到新文字")
-                } catch (error: Exception) {
-                    Log.w("ScreenTranslator", "Offline translator warm-up failed", error)
-                    updateHeaderStatus("离线引擎预热失败：" + (error.message ?: error.javaClass.simpleName))
-                }
-            }
         }
         updateHeaderStatus(
             if (selectedJapaneseSource) "只识别日文 · 翻译为中文" else "只识别英文 · 翻译为中文"
@@ -246,6 +237,7 @@ class ScreenTranslateService : Service() {
         }
 
         capturePending = true
+        lastCaptureAt = now
         val location = IntArray(2)
         currentFrame.output.getLocationOnScreen(location)
         val region = CaptureRegion(
@@ -254,6 +246,20 @@ class ScreenTranslateService : Service() {
             width = currentFrame.output.width,
             height = currentFrame.output.height
         )
+        // Exclude our own translated labels from change detection. Their drawing must not
+        // schedule another OCR pass or make the translation layer blink.
+        val ignoredRects = translationBlockViews.values.mapNotNull { view ->
+            if (view.width <= 0 || view.height <= 0) return@mapNotNull null
+            val labelLocation = IntArray(2)
+            view.getLocationOnScreen(labelLocation)
+            Rect(
+                labelLocation[0],
+                labelLocation[1],
+                labelLocation[0] + view.width,
+                labelLocation[1] + view.height
+            )
+        }
+
         val visibleImage = try { source.acquireLatestImage() } catch (error: Exception) {
             Log.e("ScreenTranslator", "Unable to inspect visible screen frame", error)
             null
@@ -262,55 +268,64 @@ class ScreenTranslateService : Service() {
             capturePending = false
             return
         }
-        lastCaptureAt = now
 
         scope.launch(Dispatchers.Default) {
-            var visibleHash: Long? = null
-            try {
-                visibleHash = quickFrameHash(visibleImage, region)
+            val visibleHash = try {
+                quickFrameHash(visibleImage, region, ignoredRects)
             } catch (error: Exception) {
                 Log.w("ScreenTranslator", "Fast pixel sampling failed; scheduling OCR", error)
+                null
             } finally {
                 try { visibleImage.close() } catch (_: Exception) { }
             }
 
             withContext(Dispatchers.Main.immediate) {
-                val hash = visibleHash
-
-                if (hash == null || hash != lastVisibleFrameHash) {
-                    if (hash != null) lastVisibleFrameHash = hash
-                    pendingVisualChange = true
-                }
-
-                if (!pendingVisualChange) {
-                    capturePending = false
+                capturePending = false
+                val hash = visibleHash ?: run {
+                    lastVisibleFrameHash = Long.MIN_VALUE
                     return@withContext
                 }
+                if (hash == lastVisibleFrameHash) return@withContext
+                lastVisibleFrameHash = hash
 
-                pendingVisualChange = false
-                currentFrame.output.visibility = View.INVISIBLE
-                updateHeaderStatus("画面变化 · OCR 文字识别中")
-
-                mainHandler.postDelayed({
+                pendingCaptureRunnable?.let { mainHandler.removeCallbacks(it) }
+                val captureAfterSettling = Runnable {
+                    pendingCaptureRunnable = null
+                    if (paused.get() || processing.get()) return@Runnable
+                    val activeFrame = frame ?: return@Runnable
+                    val activeLocation = IntArray(2)
+                    activeFrame.output.getLocationOnScreen(activeLocation)
+                    val settledRegion = CaptureRegion(
+                        left = activeLocation[0],
+                        top = activeLocation[1],
+                        width = activeFrame.output.width,
+                        height = activeFrame.output.height
+                    )
                     val cleanImage = try { source.acquireLatestImage() } catch (error: Exception) {
-                        Log.e("ScreenTranslator", "Unable to acquire clean screen frame", error)
+                        Log.e("ScreenTranslator", "Unable to acquire settled screen frame", error)
                         null
                     }
-                    currentFrame.output.visibility = View.VISIBLE
-                    capturePending = false
                     if (cleanImage == null) {
                         updateHeaderStatus("截图帧暂不可用，等待下一次变化")
-                        return@postDelayed
+                        return@Runnable
                     }
-                    processImage(cleanImage, region)
-                }, HIDE_OVERLAY_BEFORE_CAPTURE_MS)
+                    processImage(cleanImage, settledRegion)
+                }
+                pendingCaptureRunnable = captureAfterSettling
+                mainHandler.postDelayed(captureAfterSettling, CAPTURE_DEBOUNCE_MS)
             }
         }
     }
 
     private fun showFrame(alpha: Float) {
         val root = FrameLayout(this).apply {
-            setBackgroundColor(Color.TRANSPARENT)
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                intArrayOf(0x38394F5C, 0x30324450, 0x38384E5A)
+            ).apply {
+                cornerRadius = dp(15).toFloat()
+                setStroke(dp(1), 0xCDE0F0F4.toInt())
+            }
             clipChildren = false
             clipToPadding = false
         }
@@ -349,119 +364,39 @@ class ScreenTranslateService : Service() {
             gravity = Gravity.TOP or Gravity.LEFT
             x = initialX
             y = frameTop
-            this.alpha = alpha.coerceIn(0.45f, 0.92f)
+            this.alpha = alpha.coerceIn(0.78f, 1f)
         }
 
-        val eyeControl = EyeControlView(this, initiallyOpen = false)
-        val moveLabel = TextView(this).apply {
-            text = "调整位置"
-            setTextColor(0xFF315D70.toInt())
-            textSize = 9f
-            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD)
-            gravity = Gravity.CENTER_VERTICAL or Gravity.LEFT
-            includeFontPadding = false
-            setPadding(dp(3), 0, dp(8), 0)
-            this.alpha = 0f
-            visibility = View.GONE
-            isClickable = false
-            isFocusable = false
-        }
-        val moveHandle = FrameLayout(this).apply {
-            background = glassDrawable(
-                intArrayOf(0xEFFFFFFF.toInt(), 0xE6C7EEF0.toInt(), 0xE6A9DCE4.toInt()),
-                0xFFFFFFFF.toInt(),
-                dp(11).toFloat()
-            )
-            elevation = dp(5).toFloat()
-            this.alpha = 0.92f
-            clipChildren = true
-            clipToPadding = true
-            addView(GlassReflectionView(this@ScreenTranslateService, 11f), FrameLayout.LayoutParams(-1, -1))
-            contentDescription = "轻点眼睛展开调整位置；拖动可移动翻译框"
-            addView(eyeControl, FrameLayout.LayoutParams(dp(24), dp(24), Gravity.LEFT or Gravity.CENTER_VERTICAL))
-            addView(moveLabel, FrameLayout.LayoutParams(-1, -1).apply { leftMargin = dp(25) })
-        }
+        val gripSize = dp(42)
+        val moveHandle = CornerGripView(this, topLeft = true)
         val headerParams = WindowManager.LayoutParams(
-            dp(24), dp(24),
+            gripSize, gripSize,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.LEFT
-            this.x = initialX + dp(2)
-            this.y = frameTop + dp(2)
-            this.alpha = 1f
+            x = initialX
+            y = frameTop
+            alpha = 1f
         }
 
-        val resize = FrameLayout(this).apply {
-            background = glassDrawable(
-                intArrayOf(0x66FFFFFF, 0x4477C7D6, 0x556DC5D2),
-                0x88FFFFFF.toInt(),
-                dp(11).toFloat()
-            )
-            elevation = dp(5).toFloat()
-            this.alpha = 0.50f
-            clipChildren = true
-            clipToPadding = true
-            addView(GlassReflectionView(this@ScreenTranslateService, 11f), FrameLayout.LayoutParams(-1, -1))
-            addView(TextView(this@ScreenTranslateService).apply {
-                text = "↘"
-                setTextColor(0xFF315D70.toInt())
-                textSize = 9.5f
-                typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD)
-                gravity = Gravity.CENTER
-                includeFontPadding = false
-                isClickable = false
-                isFocusable = false
-                contentDescription = "拖动调整翻译框大小"
-            }, FrameLayout.LayoutParams(-1, -1))
-        }
+        val resize = CornerGripView(this, topLeft = false)
         val resizeParams = WindowManager.LayoutParams(
-            dp(24), dp(24),
+            gripSize, gripSize,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.LEFT
-            this.x = initialX + initialWidth - dp(27)
-            this.y = frameTop + initialHeight - dp(27)
-            this.alpha = 1f
-        }
-
-        var moveExpanded = false
-        var moveWidthAnimator: ValueAnimator? = null
-        fun setMoveExpanded(expanded: Boolean) {
-            if (moveExpanded == expanded) return
-            moveExpanded = expanded
-            eyeControl.setEyeOpen(expanded)
-            if (expanded) {
-                moveLabel.visibility = View.VISIBLE
-                moveLabel.animate().cancel()
-                moveLabel.animate().alpha(1f).setDuration(130L).start()
-            } else {
-                moveLabel.animate().cancel()
-                moveLabel.animate().alpha(0f).setDuration(110L).withEndAction {
-                    if (!moveExpanded) moveLabel.visibility = View.GONE
-                }.start()
-            }
-            moveWidthAnimator?.cancel()
-            val targetWidth = if (expanded) dp(96) else dp(24)
-            moveWidthAnimator = ValueAnimator.ofInt(headerParams.width, targetWidth).apply {
-                duration = 190L
-                interpolator = OvershootInterpolator(0.8f)
-                addUpdateListener { animator ->
-                    headerParams.width = animator.animatedValue as Int
-                    try { wm.updateViewLayout(moveHandle, headerParams) } catch (_: Exception) { }
-                }
-                start()
-            }
+            x = initialX + initialWidth - gripSize
+            y = frameTop + initialHeight - gripSize
+            alpha = 1f
         }
 
         applyGlassBlur(headerParams, 18)
         applyGlassBlur(resizeParams, 18)
-        installMoveDrag(moveHandle, root, bodyParams, moveHandle, headerParams, resize, resizeParams) {
-            setMoveExpanded(!moveExpanded)
-        }
+        installMoveDrag(moveHandle, root, bodyParams, moveHandle, headerParams, resize, resizeParams)
         installResizeDrag(resize, root, bodyParams, moveHandle, headerParams, resizeParams)
         overlay = root
         headerOverlay = moveHandle
@@ -562,12 +497,10 @@ class ScreenTranslateService : Service() {
         header: View,
         headerParams: WindowManager.LayoutParams,
         resizeHandle: View,
-        resizeParams: WindowManager.LayoutParams,
-        onEyeToggle: () -> Unit
+        resizeParams: WindowManager.LayoutParams
     ) {
         var downX = 0f
         var downY = 0f
-        var downLocalX = 0f
         var startBodyX = 0
         var startBodyY = 0
         var dragging = false
@@ -590,7 +523,6 @@ class ScreenTranslateService : Service() {
                 MotionEvent.ACTION_DOWN -> {
                     downX = event.rawX
                     downY = event.rawY
-                    downLocalX = event.x
                     startBodyX = bodyParams.x
                     startBodyY = bodyParams.y
                     dragging = false
@@ -619,7 +551,6 @@ class ScreenTranslateService : Service() {
                 }
                 MotionEvent.ACTION_UP -> {
                     animateSlimePress(handle, false)
-                    if (!dragging && downLocalX <= dp(24)) onEyeToggle()
                     true
                 }
                 MotionEvent.ACTION_CANCEL -> {
@@ -750,7 +681,7 @@ class ScreenTranslateService : Service() {
     }
 
     /** Fast, allocation-light sampling directly from the RGBA ImageReader frame. */
-    private fun quickFrameHash(image: Image, region: CaptureRegion): Long {
+    private fun quickFrameHash(image: Image, region: CaptureRegion, ignoredRects: List<Rect>): Long {
         val plane = image.planes.firstOrNull() ?: return Long.MIN_VALUE
         val buffer = plane.buffer.duplicate()
         val pixelStride = plane.pixelStride.coerceAtLeast(1)
@@ -769,6 +700,7 @@ class ScreenTranslateService : Service() {
             for (column in 0 until columns) {
                 val x = (left + ((column + 0.5f) * sampleWidth / columns))
                     .toInt().coerceIn(left, left + sampleWidth - 1)
+                if (ignoredRects.any { it.contains(x, y) }) continue
                 val offset = base + y * rowStride + x * pixelStride
                 if (offset < 0 || offset + 2 >= buffer.limit()) continue
                 val c1 = buffer.get(offset).toInt() and 0xFF
@@ -888,6 +820,15 @@ class ScreenTranslateService : Service() {
         val rawCandidates = results.flatMap { (result, fromJapaneseRecognizer) ->
             result.textBlocks.mapNotNull { block ->
                 val bounds = block.boundingBox ?: return@mapNotNull null
+                val isOurOverlay = translationBlockViews.values.any { view ->
+                    val params = view.layoutParams as? FrameLayout.LayoutParams
+                    val left = params?.leftMargin ?: view.left
+                    val top = params?.topMargin ?: view.top
+                    val right = left + (view.width.takeIf { it > 0 } ?: params?.width?.takeIf { it > 0 } ?: 1)
+                    val bottom = top + (view.height.takeIf { it > 0 } ?: dp(28))
+                    overlapRatio(bounds, Rect(left, top, right, bottom)) > 0.18f
+                }
+                if (isOurOverlay) return@mapNotNull null
                 val lineTexts = block.lines.map { it.text.trim() }.filter { it.isNotBlank() }
                 if (lineTexts.isEmpty()) return@mapNotNull null
                 // The user explicitly selected the source language before starting capture.
@@ -944,10 +885,9 @@ class ScreenTranslateService : Service() {
 
         // The signature tracks language, text and coarse block geometry, not raw pixel animation.
         val signature = candidates.joinToString(separator = "|") { item ->
-            val cell = dp(12).coerceAtLeast(1)
+            val cell = dp(30).coerceAtLeast(1)
             (if (item.japaneseSource) "ja:" else "en:") +
                 (item.bounds.left / cell) + ":" + (item.bounds.top / cell) + ":" +
-                (item.bounds.width() / cell) + ":" + (item.bounds.height() / cell) + ":" +
                 item.text
         }
         val textChanged = signature != lastRecognizedSignature
@@ -958,8 +898,7 @@ class ScreenTranslateService : Service() {
             activeTranslationJob = null
             activeTranslationSignature = null
             // Old Chinese is removed synchronously before a new translation request starts.
-            clearTranslationOverlay()
-            updateHeaderStatus("识别到文字变化 · 旧译文已清除 · 正在翻译新文字")
+            updateHeaderStatus("识别到文字变化 · 正在更新对应译文")
         }
 
         val requestId = translationGeneration.get()
@@ -994,67 +933,76 @@ class ScreenTranslateService : Service() {
         }
 
         activeTranslationSignature = signature
-        updateHeaderStatus("OCR 已完成 · 本地翻译开始逐段处理，完成一段就显示一段")
+        updateHeaderStatus("OCR 已完成 · 在线翻译并行处理中")
         activeTranslationJob = scope.launch {
+            val resultsChannel = Channel<Pair<BlockItem, Result<String>>>(Channel.UNLIMITED)
             val translatedItems = mutableListOf<BlockItem>()
-            try {
-                for ((index, item) in missingItems.withIndex()) {
-                    if (requestId != translationGeneration.get()) return@launch
+            val workers = missingItems.map { item ->
+                launch(Dispatchers.IO) {
                     try {
-                        val key = (if (item.japaneseSource) "ja:" else "en:") + item.text
-                        val activeEngine = engine
-                            ?: throw IllegalStateException("翻译引擎未初始化")
-                        val value = withContext(Dispatchers.IO) {
+                        val activeEngine = engine ?: throw IllegalStateException("在线翻译引擎未初始化")
+                        val value = translationSlots.withPermit {
                             activeEngine.translate(item.text, item.japaneseSource).trim()
                         }
-
-                        if (requestId != translationGeneration.get()) return@launch
-                        if (value.isNotBlank() && !value.equals(item.text, ignoreCase = true)) {
-                            translationCache[key] = value
-                            if (translationCache.size > 600) {
-                                translationCache.keys.firstOrNull()?.let { translationCache.remove(it) }
-                            }
-                            translatedItems += item.copy(translated = value)
-
-                            // Render each paragraph immediately; slow offline inference no longer
-                            // leaves the whole translation frame blank until every block finishes.
-                            val partialItems = (cachedItems + translatedItems)
-                                .sortedWith(compareBy<BlockItem> { it.bounds.top }.thenBy { it.bounds.left })
-                            renderTranslations(crop, partialItems)
-                            pruneTranslationViews(keepKeys)
-                            updateHeaderStatus(
-                                "本地翻译处理中 · 已显示 ${translatedItems.size}/${missingItems.size} 段中文"
-                            )
-                        } else {
-                            updateHeaderStatus("本地翻译处理中 · 第 ${index + 1} 段暂未返回有效中文")
-                        }
+                        resultsChannel.send(item to Result.success(value))
                     } catch (error: Exception) {
                         if (error is kotlinx.coroutines.CancellationException) throw error
-                        Log.w("ScreenTranslator", "Paragraph ${index + 1} translation failed: " + item.text, error)
-                        if (requestId == translationGeneration.get()) {
-                            updateHeaderStatus("第 ${index + 1} 段翻译失败，继续处理其他文字")
-                        }
+                        resultsChannel.send(item to Result.failure(error))
                     }
                 }
+            }
 
+            try {
+                repeat(missingItems.size) {
+                    val (item, result) = resultsChannel.receive()
+                    if (requestId != translationGeneration.get()) {
+                        workers.forEach { it.cancel() }
+                        return@launch
+                    }
+                    val value = result.getOrNull().orEmpty()
+                    if (value.isNotBlank() && !value.equals(item.text, ignoreCase = true)) {
+                        val key = (if (item.japaneseSource) "ja:" else "en:") + item.text
+                        translationCache[key] = value
+                        if (translationCache.size > 600) {
+                            translationCache.keys.firstOrNull()?.let { translationCache.remove(it) }
+                        }
+                        translatedItems += item.copy(translated = value)
+
+                        // Render immediately as each network response arrives, without clearing
+                        // the previous stable label or waiting for the slowest paragraph.
+                        val visible = (cachedItems + translatedItems)
+                            .sortedWith(compareBy<BlockItem> { it.bounds.top }.thenBy { it.bounds.left })
+                        renderTranslations(crop, visible)
+                        updateHeaderStatus("在线翻译处理中 · 已显示 " + translatedItems.size + "/" + missingItems.size + " 段")
+                    } else {
+                        val reason = result.exceptionOrNull()?.message
+                        Log.w("ScreenTranslator", "Online paragraph translation returned no text", result.exceptionOrNull())
+                        updateHeaderStatus(
+                            if (reason.isNullOrBlank()) "在线翻译处理中 · 有一段暂未返回" else "在线请求失败：" + reason.take(54)
+                        )
+                    }
+                }
+                workers.joinAll()
                 if (requestId != translationGeneration.get()) return@launch
+
                 val allTranslated = (cachedItems + translatedItems)
                     .sortedWith(compareBy<BlockItem> { it.bounds.top }.thenBy { it.bounds.left })
                 if (allTranslated.isNotEmpty()) {
                     renderTranslations(crop, allTranslated)
                     pruneTranslationViews(keepKeys)
-                    updateHeaderStatus("翻译完成 · " + allTranslated.size + " 段中文已更新")
+                    updateHeaderStatus("在线翻译完成 · " + allTranslated.size + " 段中文")
                 } else {
-                    updateHeaderStatus("新文字已识别，但本地翻译未返回有效中文；请检查模型状态")
-                    Log.w("ScreenTranslator", "Translation returned no usable text for new OCR signature")
+                    updateHeaderStatus("在线翻译没有返回内容，请检查网络连接")
+                    Log.w("ScreenTranslator", "Online translation returned no usable text for OCR signature")
                 }
             } catch (error: Exception) {
                 if (error is kotlinx.coroutines.CancellationException) throw error
-                Log.e("ScreenTranslator", "Translation pipeline failed", error)
+                Log.e("ScreenTranslator", "Online translation pipeline failed", error)
                 if (requestId == translationGeneration.get()) {
-                    updateHeaderStatus("新文字已识别；翻译失败：" + (error.message ?: error.javaClass.simpleName))
+                    updateHeaderStatus("在线翻译失败：" + (error.message ?: error.javaClass.simpleName))
                 }
             } finally {
+                resultsChannel.close()
                 if (!crop.isRecycled) crop.recycle()
                 if (requestId == translationGeneration.get()) {
                     activeTranslationJob = null
@@ -1126,17 +1074,22 @@ class ScreenTranslateService : Service() {
             val backgroundColor = estimateBackground(crop, box)
             val previousColor = label.tag as? Int
             if (previousColor == null || colorDistance(previousColor, backgroundColor) > 24) {
-                label.setTextColor(contrastText(backgroundColor))
+                val tintedSurface = Color.rgb(
+                    (Color.red(backgroundColor) * 0.70f + 38f).toInt().coerceIn(0, 255),
+                    (Color.green(backgroundColor) * 0.70f + 52f).toInt().coerceIn(0, 255),
+                    (Color.blue(backgroundColor) * 0.70f + 64f).toInt().coerceIn(0, 255)
+                )
+                label.setTextColor(Color.rgb(18, 31, 39))
                 label.background = GradientDrawable(
                     GradientDrawable.Orientation.TL_BR,
                     intArrayOf(
-                        withAlpha(Color.WHITE, 0xE8),
-                        withAlpha(backgroundColor, 0xD8),
-                        withAlpha(Color.WHITE, 0xD2)
+                        withAlpha(Color.rgb(220, 234, 240), 0xF2),
+                        withAlpha(tintedSurface, 0xF0),
+                        withAlpha(Color.rgb(181, 204, 214), 0xEF)
                     )
                 ).apply {
-                    cornerRadius = dp(7).toFloat()
-                    setStroke(dp(1), withAlpha(Color.WHITE, 0x72))
+                    cornerRadius = dp(8).toFloat()
+                    setStroke(dp(1), 0xD6E3F0F4.toInt())
                 }
                 label.tag = backgroundColor
             }
@@ -1167,7 +1120,7 @@ class ScreenTranslateService : Service() {
 
     private fun blockViewKey(item: BlockItem): String {
         val language = if (item.japaneseSource) "ja" else "en"
-        val cell = dp(12).coerceAtLeast(1)
+        val cell = dp(30).coerceAtLeast(1)
         return language + ":" + (item.bounds.left / cell) + ":" + (item.bounds.top / cell)
     }
 
@@ -1273,6 +1226,8 @@ class ScreenTranslateService : Service() {
 
     override fun onDestroy() {
         paused.set(true)
+        pendingCaptureRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingCaptureRunnable = null
         processingGeneration.incrementAndGet()
         translationGeneration.incrementAndGet()
         processing.set(false)
@@ -1325,65 +1280,95 @@ class ScreenTranslateService : Service() {
     )
 }
 
-/** Soft breathing corner reflection; there is no travelling horizontal light strip. */
-private class GlassReflectionView(context: Context, cornerRadiusDp: Float = 28f) : View(context) {
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val path = android.graphics.Path()
-    private var intensity = 0.18f
-    private var animator: ValueAnimator? = null
-    private val radius = cornerRadiusDp * resources.displayMetrics.density
-
-    override fun onAttachedToWindow() {
-        super.onAttachedToWindow()
-        animator = ValueAnimator.ofFloat(0.14f, 0.34f).apply {
-            duration = 2600L
-            repeatCount = ValueAnimator.INFINITE
-            repeatMode = ValueAnimator.REVERSE
-            interpolator = LinearInterpolator()
-            addUpdateListener {
-                intensity = it.animatedValue as Float
-                invalidate()
-            }
-            start()
-        }
+/** Rounded triangular grip that sits flush on a translation-frame corner. */
+private class CornerGripView(
+    context: Context,
+    private val topLeft: Boolean
+) : View(context) {
+    private val density = resources.displayMetrics.density
+    private val path = Path()
+    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val edgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 1.35f * density
+        strokeJoin = Paint.Join.ROUND
+        strokeCap = Paint.Cap.ROUND
+        color = 0xFFF6FCFF.toInt()
     }
+    private val highlightPaint = Paint(Paint.ANTI_ALIAS_FLAG)
 
-    override fun onDetachedFromWindow() {
-        animator?.cancel()
-        animator = null
-        super.onDetachedFromWindow()
+    init {
+        contentDescription = if (topLeft) "拖动移动翻译框" else "拖动调整翻译框大小"
+        isClickable = false
+        isFocusable = false
     }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         if (width <= 0 || height <= 0) return
         path.reset()
-        path.addRoundRect(0f, 0f, width.toFloat(), height.toFloat(), radius, radius, android.graphics.Path.Direction.CW)
+        val w = width.toFloat()
+        val h = height.toFloat()
+        val vertices = if (topLeft) {
+            listOf(android.graphics.PointF(0f, 0f), android.graphics.PointF(w, 0f), android.graphics.PointF(0f, h))
+        } else {
+            listOf(android.graphics.PointF(w, 0f), android.graphics.PointF(w, h), android.graphics.PointF(0f, h))
+        }
+        val radius = 6f * density
+        vertices.indices.forEach { i ->
+            val vertex = vertices[i]
+            val previous = vertices[(i + vertices.size - 1) % vertices.size]
+            val next = vertices[(i + 1) % vertices.size]
+            val prevLength = kotlin.math.hypot(
+                (previous.x - vertex.x).toDouble(),
+                (previous.y - vertex.y).toDouble()
+            ).toFloat().coerceAtLeast(1f)
+            val nextLength = kotlin.math.hypot(
+                (next.x - vertex.x).toDouble(),
+                (next.y - vertex.y).toDouble()
+            ).toFloat().coerceAtLeast(1f)
+            val cutPrev = (radius / prevLength).coerceAtMost(0.32f)
+            val cutNext = (radius / nextLength).coerceAtMost(0.32f)
+            val startX = vertex.x + (previous.x - vertex.x) * cutPrev
+            val startY = vertex.y + (previous.y - vertex.y) * cutPrev
+            val endX = vertex.x + (next.x - vertex.x) * cutNext
+            val endY = vertex.y + (next.y - vertex.y) * cutNext
+            if (i == 0) path.moveTo(startX, startY) else path.lineTo(startX, startY)
+            path.quadTo(vertex.x, vertex.y, endX, endY)
+        }
+        path.close()
+
         val save = canvas.save()
         canvas.clipPath(path)
-        paint.shader = RadialGradient(
-            width * 0.16f,
-            height * 0.08f,
-            max(width, height) * 0.95f,
-            intArrayOf(0x88FFFFFF.toInt(), 0x2D9EEAFF, 0x00FFFFFF),
-            floatArrayOf(0f, 0.38f, 1f),
+        fillPaint.shader = LinearGradient(
+            0f, 0f, w, h,
+            intArrayOf(0xF0D5E5EB.toInt(), 0xEAB0C7D1.toInt(), 0xE99AB7C3.toInt()),
+            null,
             Shader.TileMode.CLAMP
         )
-        paint.alpha = (intensity * 255f).toInt().coerceIn(0, 255)
-        canvas.drawRoundRect(0f, 0f, width.toFloat(), height.toFloat(), radius, radius, paint)
-        paint.alpha = 255
-        paint.shader = null
+        canvas.drawPath(path, fillPaint)
+        highlightPaint.shader = RadialGradient(
+            if (topLeft) w * 0.25f else w * 0.75f,
+            if (topLeft) h * 0.20f else h * 0.80f,
+            max(w, h) * 0.85f,
+            intArrayOf(0xAFFFFFFF.toInt(), 0x3388D5E8, 0x00FFFFFF),
+            null,
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawPath(path, highlightPaint)
+        canvas.drawPath(path, edgePaint)
+        fillPaint.shader = null
+        highlightPaint.shader = null
         canvas.restoreToCount(save)
     }
 }
 
-/** Single animated glass light-line; intentionally no inner or duplicate outline. */
 private class GlassFrameOutlineView(context: Context) : View(context) {
     private val density = resources.displayMetrics.density
     private val bounds = RectF()
     private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 1.25f * density
+        strokeWidth = 2.0f * density
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
     }
@@ -1439,54 +1424,3 @@ data class TranslationFrame(
 )
 
 
-/** Compact eye glyph stays visible when the move label is collapsed. */
-private class EyeControlView(
-    context: Context,
-    initiallyOpen: Boolean
-) : View(context) {
-    private val density = resources.displayMetrics.density
-    private val eyePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xFFF7FCFF.toInt()
-        style = Paint.Style.STROKE
-        strokeWidth = 1.05f * density
-        strokeCap = Paint.Cap.ROUND
-        strokeJoin = Paint.Join.ROUND
-    }
-    private val pupilPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xFFF7FCFF.toInt()
-        style = Paint.Style.FILL
-    }
-    private val path = Path()
-    private var eyeOpen = initiallyOpen
-
-    init {
-        // The parent glass capsule owns touch handling so a drag beginning on the eye can move the frame.
-        isClickable = false
-        isFocusable = false
-        contentDescription = if (initiallyOpen) "收起调整位置手柄" else "展开调整位置手柄"
-    }
-
-    fun setEyeOpen(open: Boolean) {
-        eyeOpen = open
-        contentDescription = if (open) "收起调整位置手柄" else "展开调整位置手柄"
-        invalidate()
-    }
-
-    override fun onDraw(canvas: Canvas) {
-        super.onDraw(canvas)
-        val cx = width / 2f
-        val cy = height / 2f
-        val halfWidth = 5.2f * density
-        val halfHeight = 3.2f * density
-        path.reset()
-        path.moveTo(cx - halfWidth, cy)
-        path.cubicTo(cx - halfWidth * 0.45f, cy - halfHeight * 1.35f, cx + halfWidth * 0.45f, cy - halfHeight * 1.35f, cx + halfWidth, cy)
-        path.cubicTo(cx + halfWidth * 0.45f, cy + halfHeight * 1.35f, cx - halfWidth * 0.45f, cy + halfHeight * 1.35f, cx - halfWidth, cy)
-        canvas.drawPath(path, eyePaint)
-        if (eyeOpen) {
-            canvas.drawCircle(cx, cy, 1.4f * density, pupilPaint)
-        } else {
-            canvas.drawLine(cx - 6f * density, cy + 5.5f * density, cx + 6f * density, cy - 5.5f * density, eyePaint)
-        }
-    }
-}
