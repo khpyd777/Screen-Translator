@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
 import android.media.projection.MediaProjectionManager
+import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -17,6 +18,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -53,7 +55,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
-import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -77,19 +79,20 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.launch
 
-private val Ink = Color(0xFFF3FAFF)
-private val Muted = Color(0xFF9EB4C8)
-private val WaterBlue = Color(0xFF76BDF4)
-private val WaterCyan = Color(0xFF72E2D7)
-private val WaterViolet = Color(0xFF9AABF5)
-private val DeepWater = Color(0xFF06111D)
+private val Ink = Color(0xFF183449)
+private val Muted = Color(0xFF718A9A)
+private val Aqua = Color(0xFF3FBFC0)
+private val Sky = Color(0xFF66AEE8)
+private val Lavender = Color(0xFF9B98E8)
+private val CanvasWhite = Color(0xFFF4F9FC)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.statusBarColor = android.graphics.Color.rgb(6, 17, 29)
-        window.navigationBarColor = android.graphics.Color.rgb(6, 17, 29)
-        window.decorView.systemUiVisibility = 0
+        window.statusBarColor = android.graphics.Color.rgb(244, 249, 252)
+        window.navigationBarColor = android.graphics.Color.rgb(244, 249, 252)
+        window.decorView.systemUiVisibility =
+            View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
         setContent { TranslatorHome(this) }
     }
 }
@@ -102,6 +105,7 @@ private fun TranslatorHome(activity: MainActivity) {
     var status by remember { mutableStateOf("准备就绪") }
     var offlineModelsReady by remember { mutableStateOf(false) }
     var chineseModelReady by remember { mutableStateOf(false) }
+    var englishModelReady by remember { mutableStateOf(false) }
     var japaneseModelReady by remember { mutableStateOf(false) }
     var checkingModels by remember { mutableStateOf(true) }
     var downloadingModels by remember { mutableStateOf(false) }
@@ -113,27 +117,29 @@ private fun TranslatorHome(activity: MainActivity) {
             val modelStates = modelEngine.requiredModelStates()
             chineseModelReady = modelStates.first
             japaneseModelReady = modelStates.second
-            if (chineseModelReady && japaneseModelReady) {
-                status = "发现已安装模型，正在验证英译中与日译中…"
+            englishModelReady = modelStates.third
+            if (chineseModelReady && japaneseModelReady && englishModelReady) {
+                status = "模型文件已找到，正在进行两种语言的真实离线试译…"
                 try {
                     modelEngine.verifyOfflineTranslations { message -> status = message }
                     offlineModelsReady = true
-                    status = "离线模型已安装，英译中与日译中试译均通过"
+                    status = "离线验证通过：英文→中文、日文→中文均成功"
                 } catch (error: Exception) {
                     offlineModelsReady = false
-                    status = "模型存在，但离线试译未通过：" + (error.message ?: error.javaClass.simpleName).take(240)
+                    status = "模型文件存在，但离线试译失败：" + describeError(error)
                 }
             } else {
                 offlineModelsReady = false
-                status = "尚未安装完整离线模型：请安装中文目标模型与日语源模型"
+                status = "模型不完整：需要中文目标、英文源、日文源三个模型"
             }
             prefs.edit().putBoolean("offline_models_ready", offlineModelsReady).apply()
         } catch (error: Exception) {
             offlineModelsReady = false
             chineseModelReady = false
+            englishModelReady = false
             japaneseModelReady = false
             prefs.edit().putBoolean("offline_models_ready", false).apply()
-            status = "模型检查失败：" + (error.message ?: error.javaClass.simpleName)
+            status = "模型检测失败：" + describeError(error)
         } finally {
             modelEngine.close()
             checkingModels = false
@@ -152,30 +158,39 @@ private fun TranslatorHome(activity: MainActivity) {
                 putExtra(ScreenTranslateService.EXTRA_OPACITY, opacity)
             }
             ContextCompat.startForegroundService(activity, service)
-            status = if (online) "悬浮翻译已启动 · 在线" else "悬浮翻译已启动 · 离线"
+            status = if (online) "悬浮翻译已启动 · 在线模式" else "悬浮翻译已启动 · 本地离线模式"
         } else {
             status = "未授予屏幕录制权限"
         }
     }
 
     MaterialTheme(
-        colorScheme = darkColorScheme(
-            primary = WaterCyan,
-            secondary = WaterBlue,
-            background = DeepWater,
-            surface = Color(0xFF102438),
+        colorScheme = lightColorScheme(
+            primary = Aqua,
+            secondary = Sky,
+            background = CanvasWhite,
+            surface = Color.White,
             onSurface = Ink
         )
     ) {
-        val backgroundMotion = rememberInfiniteTransition(label = "water-background")
-        val waterDrift by backgroundMotion.animateFloat(
-            initialValue = -28f,
-            targetValue = 30f,
+        val motion = rememberInfiniteTransition(label = "white-liquid-glass")
+        val drift by motion.animateFloat(
+            initialValue = -22f,
+            targetValue = 24f,
             animationSpec = infiniteRepeatable(
-                animation = tween(5200, easing = LinearEasing),
+                animation = tween(5600, easing = LinearEasing),
                 repeatMode = RepeatMode.Reverse
             ),
-            label = "water-drift"
+            label = "water-flow"
+        )
+        val highlight by motion.animateFloat(
+            initialValue = 0.18f,
+            targetValue = 0.42f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(2400, easing = LinearEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "glass-highlight"
         )
 
         Box(
@@ -183,27 +198,31 @@ private fun TranslatorHome(activity: MainActivity) {
                 .fillMaxSize()
                 .background(
                     Brush.verticalGradient(
-                        listOf(Color(0xFF071522), Color(0xFF0B2030), Color(0xFF10263A), Color(0xFF07131F))
+                        listOf(Color(0xFFFBFEFF), Color(0xFFF1F8FC), Color(0xFFEAF5F8), Color(0xFFF8FBFD))
                     )
                 )
         ) {
             Box(
                 Modifier
                     .align(Alignment.TopEnd)
-                    .offset(x = 78.dp, y = (waterDrift - 80f).dp)
-                    .size(260.dp)
+                    .offset(x = 76.dp, y = (drift - 76f).dp)
+                    .size(270.dp)
                     .background(
-                        Brush.radialGradient(listOf(Color(0x665ECBE0), Color(0x2257A8C8), Color.Transparent)),
+                        Brush.radialGradient(
+                            listOf(Color(0x6676D7DE), Color(0x337FC7E9), Color.Transparent)
+                        ),
                         CircleShape
                     )
             )
             Box(
                 Modifier
                     .align(Alignment.BottomStart)
-                    .offset(x = (-100).dp, y = (waterDrift + 70f).dp)
-                    .size(300.dp)
+                    .offset(x = (-100).dp, y = (drift + 78f).dp)
+                    .size(310.dp)
                     .background(
-                        Brush.radialGradient(listOf(Color(0x555A9FE0), Color(0x194F83B6), Color.Transparent)),
+                        Brush.radialGradient(
+                            listOf(Color(0x5576BAE8), Color(0x2287D4CB), Color.Transparent)
+                        ),
                         CircleShape
                     )
             )
@@ -212,8 +231,8 @@ private fun TranslatorHome(activity: MainActivity) {
                 modifier = Modifier
                     .fillMaxSize()
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 17.dp, vertical = 17.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                    .padding(horizontal = 17.dp, vertical = 15.dp),
+                verticalArrangement = Arrangement.spacedBy(13.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(top = 5.dp, bottom = 2.dp),
@@ -221,42 +240,50 @@ private fun TranslatorHome(activity: MainActivity) {
                 ) {
                     Column(Modifier.weight(1f)) {
                         Text(
-                            "FLOW GLASS  /  SCREEN TRANSLATOR",
-                            color = WaterCyan.copy(alpha = 0.9f),
-                            fontSize = 9.sp,
-                            letterSpacing = 1.7.sp,
+                            "SCREEN TRANSLATOR  /  LIQUID GLASS",
+                            color = Aqua,
+                            fontSize = 8.sp,
+                            letterSpacing = 1.35.sp,
                             fontWeight = FontWeight.Bold
                         )
                         Spacer(Modifier.height(7.dp))
                         Text("屏幕译流", color = Ink, fontSize = 29.sp, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.height(4.dp))
-                        Text("让屏幕上的英文与日文，自然流成中文。", color = Muted, fontSize = 11.sp)
+                        Text("识别到文字变化，再即时翻译成中文。", color = Muted, fontSize = 11.sp)
                     }
                     Box(
                         Modifier
-                            .size(70.dp)
+                            .size(64.dp)
                             .clip(CircleShape)
                             .background(
-                                Brush.radialGradient(listOf(Color(0xAA9BF6F0), Color(0x6657BFD0), Color(0x223A7899)))
+                                Brush.radialGradient(
+                                    listOf(Color(0xE6FFFFFF), Color(0xB9DDF6F5), Color(0x6695C9DE))
+                                )
                             )
-                            .border(1.dp, Color.White.copy(alpha = 0.45f), CircleShape),
+                            .border(1.dp, Color.White.copy(alpha = 0.95f), CircleShape)
+                            .shadow(12.dp, CircleShape),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(Icons.Default.Bolt, null, tint = Color(0xFFE4FFFF), modifier = Modifier.size(31.dp))
+                        Icon(Icons.Default.Bolt, null, tint = Aqua, modifier = Modifier.size(29.dp))
                     }
                 }
 
-                FlowGlassPanel {
+                LiquidGlassPanel(glow = highlight) {
                     Column {
-                        FlowSectionTitle("识别方向", "LANGUAGE FLOW")
-                        Spacer(Modifier.height(13.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                            FlowLanguagePill("EN", "英文  →  中文", Modifier.weight(1f))
-                            FlowLanguagePill("JA", "日文  →  中文", Modifier.weight(1f))
-                        }
+                        SectionTitle("识别系统", "TEXT DETECTION")
                         Spacer(Modifier.height(11.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            LanguageChip("EN", "英文 → 中文", Modifier.weight(1f))
+                            LanguageChip("JA", "日文 → 中文", Modifier.weight(1f))
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            LiveDot()
+                            Spacer(Modifier.width(7.dp))
+                            Text("画面轻量检测目标：每秒约 20 次", color = Muted, fontSize = 10.sp)
+                        }
                         Text(
-                            "画面变化检测约 10 次/秒；检测到内容变化后才启动文字识别与翻译。",
+                            "只有 OCR 确认识别文字发生变化，才会启动翻译；画面动画不重复翻译。",
                             color = Muted,
                             fontSize = 10.sp,
                             lineHeight = 15.sp
@@ -264,42 +291,41 @@ private fun TranslatorHome(activity: MainActivity) {
                     }
                 }
 
-                FlowGlassPanel {
+                LiquidGlassPanel(glow = highlight * 0.85f) {
                     Column {
-                        FlowSectionTitle("翻译模式", "CHOOSE YOUR CURRENT")
-                        Spacer(Modifier.height(12.dp))
+                        SectionTitle("翻译系统", "TRANSLATION ENGINE")
+                        Spacer(Modifier.height(11.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                            FlowModeTile(
+                            LiquidModeButton(
                                 title = "在线翻译",
-                                subtitle = "需要网络",
+                                detail = "网络翻译",
                                 selected = online,
-                                accent = WaterBlue,
+                                tint = Sky,
                                 modifier = Modifier.weight(1f)
                             ) {
                                 online = true
                                 prefs.edit().putBoolean("online_mode", true).apply()
                                 status = "已切换在线翻译"
                             }
-                            FlowModeTile(
+                            LiquidModeButton(
                                 title = "离线翻译",
-                                subtitle = "模型验证后使用",
+                                detail = "本机模型",
                                 selected = !online,
-                                accent = WaterCyan,
+                                tint = Aqua,
                                 modifier = Modifier.weight(1f)
                             ) {
                                 online = false
                                 prefs.edit().putBoolean("online_mode", false).apply()
                                 status = if (offlineModelsReady) {
-                                    "已切换离线翻译：两种语言试译已通过"
+                                    "离线双向试译已通过"
                                 } else {
-                                    "离线模型尚未通过验证，请先安装并测试"
+                                    "离线模型尚未通过双向试译"
                                 }
                             }
                         }
-                        Spacer(Modifier.height(10.dp))
+                        Spacer(Modifier.height(9.dp))
                         Text(
-                            if (online) "在线模式：翻译请求通过网络服务发送。"
-                            else "离线模式：只使用本机已安装并通过试译的模型，不会偷偷切换到在线服务。",
+                            if (online) "在线模式：每段新文字单独发起翻译。" else "离线模式：只使用已安装并通过试译的本地模型。",
                             color = Muted,
                             fontSize = 10.sp,
                             lineHeight = 15.sp
@@ -307,45 +333,41 @@ private fun TranslatorHome(activity: MainActivity) {
                     }
                 }
 
-                FlowGlassPanel {
+                LiquidGlassPanel(glow = highlight) {
                     Column {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
-                                FlowSectionTitle("离线语言模型", "DOWNLOAD  ·  INSTALL  ·  TEST")
-                                Spacer(Modifier.height(5.dp))
+                                SectionTitle("离线模型", "INSTALL  /  VERIFY")
+                                Spacer(Modifier.height(4.dp))
                                 Text(
-                                    "下载完成后会真实执行英译中、日译中试译；两项都通过才显示可用。",
+                                    "安装后会真实翻译英文与日文测试句，不再只看文件是否存在。",
                                     color = Muted,
                                     fontSize = 10.sp,
                                     lineHeight = 15.sp
                                 )
                             }
-                            Box(
-                                Modifier.size(42.dp).clip(CircleShape).background(Color(0x223CCFC0)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    Icons.Default.CloudDownload,
-                                    null,
-                                    tint = if (offlineModelsReady) WaterCyan else Muted,
-                                    modifier = Modifier.size(21.dp)
-                                )
-                            }
-                        }
-                        Spacer(Modifier.height(13.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FlowStatusPill("中文目标模型", chineseModelReady)
-                            FlowStatusPill("日文源模型", japaneseModelReady)
+                            Icon(
+                                Icons.Default.CloudDownload,
+                                null,
+                                tint = if (offlineModelsReady) Aqua else Sky,
+                                modifier = Modifier.size(25.dp)
+                            )
                         }
                         Spacer(Modifier.height(12.dp))
-                        FlowGlassButton(
-                            modifier = Modifier.fillMaxWidth().height(53.dp),
-                            tint = WaterViolet,
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            ModelPill("中文目标", chineseModelReady)
+                            ModelPill("英文源", englishModelReady)
+                            ModelPill("日文源", japaneseModelReady)
+                        }
+                        Spacer(Modifier.height(11.dp))
+                        LiquidActionButton(
+                            modifier = Modifier.fillMaxWidth().height(50.dp),
+                            tint = Lavender,
                             enabled = !downloadingModels && !checkingModels,
                             onClick = {
                                 downloadingModels = true
                                 offlineModelsReady = false
-                                status = "开始检查网络与 Google Play 服务…"
+                                status = "正在检查下载环境…"
                                 uiScope.launch {
                                     val modelEngine = TranslatorEngine(false)
                                     try {
@@ -355,24 +377,25 @@ private fun TranslatorHome(activity: MainActivity) {
                                         val modelStates = modelEngine.requiredModelStates()
                                         chineseModelReady = modelStates.first
                                         japaneseModelReady = modelStates.second
-                                        offlineModelsReady = chineseModelReady && japaneseModelReady
-                                        if (!offlineModelsReady) {
-                                            throw IllegalStateException("下载流程结束，但模型管理器未检测到完整模型")
+                                        englishModelReady = modelStates.third
+                                        if (!chineseModelReady || !japaneseModelReady || !englishModelReady) {
+                                            throw IllegalStateException(
+                                                "模型未完整安装（中文目标=" + chineseModelReady +
+                                                    "，英语源=" + englishModelReady +
+                                                    "，日语源=" + japaneseModelReady + "）"
+                                            )
                                         }
+                                        offlineModelsReady = true
                                         prefs.edit().putBoolean("offline_models_ready", true).apply()
-                                        status = "安装成功：英译中与日译中离线试译均通过"
+                                        status = "验证成功：英译中与日译中均可离线翻译"
                                     } catch (error: Exception) {
                                         val modelStates = runCatching { modelEngine.requiredModelStates() }.getOrNull()
                                         chineseModelReady = modelStates?.first == true
                                         japaneseModelReady = modelStates?.second == true
+                                        englishModelReady = modelStates?.third == true
                                         offlineModelsReady = false
                                         prefs.edit().putBoolean("offline_models_ready", false).apply()
-                                        val details = generateSequence(error as Throwable?) { it.cause }
-                                            .mapNotNull { cause ->
-                                                cause.message?.let { cause.javaClass.simpleName + ": " + it }
-                                            }
-                                            .joinToString(" → ")
-                                        status = details.ifBlank { error.javaClass.simpleName }.take(420)
+                                        status = describeError(error)
                                     } finally {
                                         modelEngine.close()
                                         downloadingModels = false
@@ -381,25 +404,25 @@ private fun TranslatorHome(activity: MainActivity) {
                             }
                         ) {
                             Row(
-                                modifier = Modifier.fillMaxSize(),
+                                Modifier.fillMaxSize(),
                                 horizontalArrangement = Arrangement.Center,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 if (downloadingModels) {
                                     CircularProgressIndicator(
-                                        modifier = Modifier.size(17.dp),
-                                        color = Color.White,
+                                        Modifier.size(17.dp),
+                                        color = Aqua,
                                         strokeWidth = 2.dp
                                     )
                                     Spacer(Modifier.width(9.dp))
-                                    Text("正在安装并测试…", color = Ink, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                    Text("安装并实测中…", color = Ink, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                                 } else {
                                     Icon(Icons.Default.CloudDownload, null, tint = Ink, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(8.dp))
                                     Text(
                                         when {
                                             checkingModels -> "正在检查模型…"
-                                            offlineModelsReady -> "重新检查并测试离线模型"
+                                            offlineModelsReady -> "重新验证离线模型"
                                             else -> "安装并测试离线模型"
                                         },
                                         color = Ink,
@@ -412,22 +435,22 @@ private fun TranslatorHome(activity: MainActivity) {
                         Spacer(Modifier.height(9.dp))
                         Text(
                             when {
-                                checkingModels -> "正在读取设备模型状态…"
+                                checkingModels -> "正在检查设备上的模型与翻译能力…"
                                 downloadingModels -> status
-                                offlineModelsReady -> "验证通过：中文目标模型与日文源模型可实际翻译。"
-                                else -> status.ifBlank { "点击安装按钮开始。" }
+                                offlineModelsReady -> "两个方向的离线实测都已通过。"
+                                else -> status
                             },
-                            color = if (downloadingModels || offlineModelsReady) WaterCyan else Muted,
+                            color = if (offlineModelsReady) Aqua else Muted,
                             fontSize = 10.sp,
                             lineHeight = 15.sp,
-                            maxLines = 6,
+                            maxLines = 7,
                             overflow = TextOverflow.Ellipsis
                         )
                         if (!downloadingModels && !checkingModels && !offlineModelsReady) {
-                            Spacer(Modifier.height(4.dp))
+                            Spacer(Modifier.height(3.dp))
                             Text(
-                                "说明：ML Kit 翻译模型不能从普通 ZIP 手动导入；必须通过其官方模型管理接口安装。",
-                                color = Muted.copy(alpha = 0.78f),
+                                "ML Kit 模型必须由官方模型接口安装，不能直接导入普通 ZIP。",
+                                color = Muted.copy(alpha = 0.82f),
                                 fontSize = 9.sp,
                                 lineHeight = 14.sp
                             )
@@ -435,15 +458,15 @@ private fun TranslatorHome(activity: MainActivity) {
                     }
                 }
 
-                FlowGlassPanel {
+                LiquidGlassPanel(glow = highlight * 0.7f) {
                     Column {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            FlowSectionTitle("译文外观", "FLOATING GLASS")
+                            SectionTitle("译文外观", "TRANSLATION APPEARANCE")
                             Spacer(Modifier.weight(1f))
                             Text(
                                 (opacity * 100).toInt().toString() + "%",
-                                color = WaterCyan,
-                                fontSize = 15.sp,
+                                color = Aqua,
+                                fontSize = 14.sp,
                                 fontWeight = FontWeight.Bold
                             )
                         }
@@ -455,21 +478,17 @@ private fun TranslatorHome(activity: MainActivity) {
                             },
                             valueRange = 0.45f..0.95f
                         )
-                        Text(
-                            "悬浮翻译框保持半透明玻璃效果；左上角手柄负责移动，右下角负责缩放。",
-                            color = Muted,
-                            fontSize = 10.sp,
-                            lineHeight = 15.sp
-                        )
+                        Text("调整浮层透明度；翻译框使用单道柔和光边。", color = Muted, fontSize = 10.sp)
                     }
                 }
 
-                FlowGlassButton(
-                    modifier = Modifier.fillMaxWidth().height(60.dp),
-                    tint = WaterCyan,
+                LiquidActionButton(
+                    modifier = Modifier.fillMaxWidth().height(58.dp),
+                    tint = Aqua,
+                    shape = RoundedCornerShape(22.dp),
                     onClick = {
                         if (!online && !offlineModelsReady) {
-                            status = "离线模型尚未通过真实试译，请先安装并测试"
+                            status = "离线模型尚未通过英译中、日译中实测"
                         } else if (!Settings.canDrawOverlays(activity)) {
                             activity.startActivity(
                                 Intent(
@@ -477,7 +496,7 @@ private fun TranslatorHome(activity: MainActivity) {
                                     Uri.parse("package:" + activity.packageName)
                                 )
                             )
-                            status = "请先允许显示在其他应用上层，再返回开始"
+                            status = "请先允许显示在其他应用上层"
                         } else {
                             val manager = activity.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
                             captureLauncher.launch(manager.createScreenCaptureIntent())
@@ -485,34 +504,34 @@ private fun TranslatorHome(activity: MainActivity) {
                     }
                 ) {
                     Row(
-                        modifier = Modifier.fillMaxSize(),
+                        Modifier.fillMaxSize(),
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Default.PlayArrow, null, tint = Color(0xFF05202A), modifier = Modifier.size(22.dp))
+                        Icon(Icons.Default.PlayArrow, null, tint = Color.White, modifier = Modifier.size(22.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text("开始实时翻译", color = Color(0xFF05202A), fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                        Spacer(Modifier.width(9.dp))
-                        Text("· 变化触发", color = Color(0xFF14464D), fontSize = 10.sp)
+                        Text("开始实时翻译", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                        Spacer(Modifier.width(8.dp))
+                        Text("· 文字变化触发", color = Color(0xFFF1FFFF), fontSize = 10.sp)
                     }
                 }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                    FlowUtilityAction("暂停", Icons.Default.Pause, Modifier.weight(1f)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    LiquidUtilityButton("暂停", Icons.Default.Pause, Modifier.weight(1f)) {
                         activity.startService(
                             Intent(activity, ScreenTranslateService::class.java)
                                 .setAction(ScreenTranslateService.ACTION_PAUSE)
                         )
                         status = "翻译已暂停"
                     }
-                    FlowUtilityAction("继续", Icons.Default.PlayArrow, Modifier.weight(1f)) {
+                    LiquidUtilityButton("继续", Icons.Default.PlayArrow, Modifier.weight(1f)) {
                         activity.startService(
                             Intent(activity, ScreenTranslateService::class.java)
                                 .setAction(ScreenTranslateService.ACTION_RESUME)
                         )
                         status = "翻译已继续"
                     }
-                    FlowUtilityAction("停止", Icons.Default.Stop, Modifier.weight(1f), danger = true) {
+                    LiquidUtilityButton("停止", Icons.Default.Stop, Modifier.weight(1f), danger = true) {
                         activity.startService(
                             Intent(activity, ScreenTranslateService::class.java)
                                 .setAction(ScreenTranslateService.ACTION_STOP)
@@ -521,24 +540,24 @@ private fun TranslatorHome(activity: MainActivity) {
                     }
                 }
 
-                FlowGlassPanel {
+                LiquidGlassPanel(glow = highlight) {
                     Row(verticalAlignment = Alignment.Top) {
                         Icon(
                             Icons.Default.CheckCircle,
                             null,
-                            tint = if (offlineModelsReady) WaterCyan else WaterBlue,
-                            modifier = Modifier.size(18.dp)
+                            tint = if (offlineModelsReady) Aqua else Sky,
+                            modifier = Modifier.size(19.dp)
                         )
                         Spacer(Modifier.width(9.dp))
                         Column(Modifier.weight(1f)) {
-                            Text("运行状态", color = Ink, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            Text("当前状态", color = Ink, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                             Spacer(Modifier.height(4.dp))
                             Text(
                                 status,
                                 color = Muted,
                                 fontSize = 10.sp,
                                 lineHeight = 15.sp,
-                                maxLines = 5,
+                                maxLines = 7,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
@@ -546,40 +565,59 @@ private fun TranslatorHome(activity: MainActivity) {
                 }
 
                 Text(
-                    "SCREEN TRANSLATOR  ·  FLOW GLASS  ·  V1.5.0",
-                    modifier = Modifier.fillMaxWidth().padding(top = 1.dp, bottom = 12.dp),
-                    color = Muted.copy(alpha = 0.55f),
-                    fontSize = 9.sp,
-                    letterSpacing = 1.1.sp
+                    "SCREEN TRANSLATOR  ·  WHITE LIQUID GLASS  ·  V1.6.0",
+                    modifier = Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 12.dp),
+                    color = Muted.copy(alpha = 0.65f),
+                    fontSize = 8.sp,
+                    letterSpacing = 1.05.sp
                 )
             }
         }
     }
 }
 
+private fun describeError(error: Throwable): String {
+    val chain = generateSequence(error) { it.cause }.take(5).map { cause ->
+        val code = runCatching {
+            cause.javaClass.methods.firstOrNull { it.name == "getErrorCode" && it.parameterTypes.isEmpty() }
+                ?.invoke(cause)?.toString()
+        }.getOrNull()
+        val label = cause.javaClass.simpleName + (code?.let { " (code " + it + ")" } ?: "")
+        label + ": " + (cause.message ?: "无详细描述")
+    }.joinToString(" → ")
+    return chain.take(520)
+}
+
 @Composable
-private fun FlowGlassPanel(content: @Composable ColumnScope.() -> Unit) {
-    val transition = rememberInfiniteTransition(label = "liquid-panel")
-    val drift by transition.animateFloat(
-        initialValue = -14f,
-        targetValue = 18f,
+private fun LiquidGlassPanel(
+    glow: Float,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val driftMotion = rememberInfiniteTransition(label = "glass-panel-flow")
+    val drift by driftMotion.animateFloat(
+        initialValue = -11f,
+        targetValue = 15f,
         animationSpec = infiniteRepeatable(
-            animation = tween(4200, easing = LinearEasing),
+            animation = tween(4300, easing = LinearEasing),
             repeatMode = RepeatMode.Reverse
         ),
-        label = "panel-water-drift"
+        label = "panel-drift"
     )
-    val shape = RoundedCornerShape(25.dp)
+    val shape = RoundedCornerShape(24.dp)
     Box(
         Modifier
             .fillMaxWidth()
-            .shadow(17.dp, shape)
+            .shadow(14.dp, shape)
             .clip(shape)
-            .background(Brush.verticalGradient(listOf(Color(0xB32B526B), Color(0xAA17364D), Color(0xC20C2234))))
+            .background(
+                Brush.verticalGradient(
+                    listOf(Color(0xF9FFFFFF), Color(0xEAF7FCFF), Color(0xDDEAF5F7))
+                )
+            )
             .border(
                 1.dp,
                 Brush.linearGradient(
-                    listOf(Color(0xD9F2FFFF), Color(0x8873D9E1), Color(0x5587AFC8), Color(0xA9FFFFFF))
+                    listOf(Color.White, Color(0xC5B8E7E9), Color(0x8FA6CAD8), Color.White)
                 ),
                 shape
             )
@@ -587,153 +625,192 @@ private fun FlowGlassPanel(content: @Composable ColumnScope.() -> Unit) {
         Box(
             Modifier
                 .align(Alignment.TopEnd)
-                .offset(x = 36.dp, y = drift.dp)
-                .size(142.dp)
+                .offset(x = 40.dp, y = drift.dp)
+                .size(132.dp)
                 .background(
-                    Brush.radialGradient(listOf(Color(0x557BE7F3), Color(0x2267C1D8), Color.Transparent)),
+                    Brush.radialGradient(
+                        listOf(Color(0x557ADFE0).copy(alpha = glow), Color(0x2286C6E6), Color.Transparent)
+                    ),
                     CircleShape
                 )
         )
         Box(
             Modifier
                 .align(Alignment.BottomStart)
-                .offset(x = (-38).dp, y = (-drift * 0.65f).dp)
-                .size(118.dp)
+                .offset(x = (-38).dp, y = (-drift * 0.7f).dp)
+                .size(115.dp)
                 .background(
-                    Brush.radialGradient(listOf(Color(0x446CA9E6), Color(0x1660C1CB), Color.Transparent)),
+                    Brush.radialGradient(listOf(Color(0x337FBDE7), Color(0x1981D7CE), Color.Transparent)),
                     CircleShape
                 )
         )
         Column(
             Modifier
                 .fillMaxWidth()
-                .background(Brush.verticalGradient(listOf(Color(0x18FFFFFF), Color.Transparent, Color(0x0DFFFFFF))))
-                .padding(horizontal = 17.dp, vertical = 16.dp),
+                .background(
+                    Brush.verticalGradient(
+                        listOf(Color(0x3DFFFFFF), Color.Transparent, Color(0x14FFFFFF))
+                    )
+                )
+                .padding(horizontal = 16.dp, vertical = 15.dp),
             content = content
         )
     }
 }
 
 @Composable
-private fun FlowSectionTitle(title: String, caption: String) {
+private fun SectionTitle(title: String, caption: String) {
     Column {
         Text(title, color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(3.dp))
         Text(
             caption,
-            color = WaterCyan.copy(alpha = 0.84f),
+            color = Aqua,
             fontSize = 8.sp,
-            letterSpacing = 1.35.sp,
+            letterSpacing = 1.2.sp,
             fontWeight = FontWeight.Bold
         )
     }
 }
 
 @Composable
-private fun FlowLanguagePill(code: String, label: String, modifier: Modifier = Modifier) {
-    val shape = RoundedCornerShape(15.dp)
+private fun LiveDot() {
+    val transition = rememberInfiniteTransition(label = "recognition-status")
+    val alpha by transition.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(850),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "dot-pulse"
+    )
+    Box(
+        Modifier
+            .size(7.dp)
+            .graphicsLayer(alpha = alpha)
+            .clip(CircleShape)
+            .background(Aqua)
+    )
+}
+
+@Composable
+private fun LanguageChip(code: String, label: String, modifier: Modifier = Modifier) {
+    val shape = RoundedCornerShape(14.dp)
     Row(
         modifier
             .clip(shape)
-            .background(Color(0x365B9CB4))
-            .border(1.dp, Color.White.copy(alpha = 0.15f), shape)
-            .padding(horizontal = 10.dp, vertical = 11.dp),
+            .background(Color(0x88FFFFFF))
+            .border(1.dp, Color.White, shape)
+            .padding(horizontal = 10.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center
     ) {
-        Text(code, color = WaterCyan, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+        Text(code, color = Aqua, fontSize = 10.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.width(7.dp))
         Text(label, color = Ink, fontSize = 10.sp, fontWeight = FontWeight.Medium)
     }
 }
 
 @Composable
-private fun FlowModeTile(
+private fun LiquidModeButton(
     title: String,
-    subtitle: String,
+    detail: String,
     selected: Boolean,
-    accent: Color,
+    tint: Color,
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
-    FlowGlassButton(
-        modifier = modifier.height(75.dp),
-        tint = accent,
+    LiquidActionButton(
+        modifier = modifier.height(70.dp),
+        tint = tint,
         selected = selected,
         onClick = onClick
     ) {
         Row(
-            Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 9.dp),
+            Modifier.fillMaxSize().padding(horizontal = 9.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
                 Modifier
-                    .size(29.dp)
+                    .size(28.dp)
                     .clip(CircleShape)
-                    .background(accent.copy(alpha = if (selected) 0.24f else 0.10f)),
+                    .background(tint.copy(alpha = if (selected) 0.18f else 0.08f)),
                 contentAlignment = Alignment.Center
             ) {
                 if (selected) {
-                    Icon(Icons.Default.CheckCircle, null, tint = accent, modifier = Modifier.size(17.dp))
+                    Icon(Icons.Default.CheckCircle, null, tint = tint, modifier = Modifier.size(17.dp))
                 } else {
-                    Box(Modifier.size(6.dp).clip(CircleShape).background(accent.copy(alpha = 0.75f)))
+                    Box(Modifier.size(6.dp).clip(CircleShape).background(tint))
                 }
             }
-            Spacer(Modifier.width(8.dp))
+            Spacer(Modifier.width(7.dp))
             Column {
                 Text(title, color = Ink, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(3.dp))
-                Text(subtitle, color = Muted, fontSize = 9.sp)
+                Text(detail, color = Muted, fontSize = 9.sp)
             }
         }
     }
 }
 
 @Composable
-private fun FlowStatusPill(title: String, ready: Boolean) {
-    val shape = RoundedCornerShape(50)
+private fun ModelPill(label: String, ready: Boolean) {
+    val shape = RoundedCornerShape(30.dp)
     Row(
         Modifier
             .clip(shape)
-            .background(if (ready) Color(0x253FC5B6) else Color(0x1FFFFFFF))
-            .border(1.dp, if (ready) WaterCyan.copy(alpha = 0.46f) else Color.White.copy(alpha = 0.13f), shape)
-            .padding(horizontal = 10.dp, vertical = 7.dp),
+            .background(if (ready) Color(0x2A58C9BD) else Color(0x70FFFFFF))
+            .border(
+                1.dp,
+                if (ready) Aqua.copy(alpha = 0.40f) else Color.White,
+                shape
+            )
+            .padding(horizontal = 9.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Box(Modifier.size(6.dp).clip(CircleShape).background(if (ready) WaterCyan else Muted))
+        Box(
+            Modifier
+                .size(6.dp)
+                .clip(CircleShape)
+                .background(if (ready) Aqua else Color(0xFFB4C4CF))
+        )
         Spacer(Modifier.width(6.dp))
-        Text(title, color = if (ready) WaterCyan else Muted, fontSize = 9.sp)
+        Text(label, color = if (ready) Aqua else Muted, fontSize = 9.sp)
     }
 }
 
 @Composable
-private fun FlowUtilityAction(
+private fun LiquidUtilityButton(
     label: String,
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     modifier: Modifier = Modifier,
     danger: Boolean = false,
     onClick: () -> Unit
 ) {
-    val tint = if (danger) Color(0xFFFF9EA8) else WaterBlue
-    FlowGlassButton(modifier = modifier.height(47.dp), tint = tint, onClick = onClick) {
+    LiquidActionButton(
+        modifier = modifier.height(45.dp),
+        tint = if (danger) Color(0xFFE48B98) else Sky,
+        onClick = onClick
+    ) {
         Row(
             Modifier.fillMaxSize(),
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(icon, null, tint = tint, modifier = Modifier.size(15.dp))
+            Icon(icon, null, tint = if (danger) Color(0xFFD86E7B) else Sky, modifier = Modifier.size(15.dp))
             Spacer(Modifier.width(4.dp))
-            Text(label, color = if (danger) tint else Ink, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+            Text(label, color = if (danger) Color(0xFFD86E7B) else Ink, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
         }
     }
 }
 
-/** Clipped custom glass control: no Material Surface or rectangular ripple remains underneath. */
+/** Quick tap feedback starts on ACTION_DOWN; the glass surface squashes and rebounds like a droplet. */
 @Composable
-private fun FlowGlassButton(
+private fun LiquidActionButton(
     modifier: Modifier = Modifier,
-    shape: Shape = RoundedCornerShape(18.dp),
-    tint: Color = WaterBlue,
+    shape: Shape = RoundedCornerShape(17.dp),
+    tint: Color = Sky,
     selected: Boolean = false,
     enabled: Boolean = true,
     onClick: () -> Unit,
@@ -741,42 +818,55 @@ private fun FlowGlassButton(
 ) {
     val interactions = remember { MutableInteractionSource() }
     val pressed by interactions.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.965f else 1f,
-        animationSpec = tween(if (pressed) 65 else 160),
-        label = "water-button-press"
+    val scaleX by animateFloatAsState(
+        targetValue = if (pressed) 0.93f else 1f,
+        animationSpec = spring(dampingRatio = 0.42f, stiffness = 650f),
+        label = "liquid-squash-x"
     )
-    val rim = when {
-        pressed -> Color.White.copy(alpha = 0.96f)
-        selected -> tint.copy(alpha = 0.85f)
-        else -> Color.White.copy(alpha = 0.28f)
-    }
+    val scaleY by animateFloatAsState(
+        targetValue = if (pressed) 1.045f else 1f,
+        animationSpec = spring(dampingRatio = 0.38f, stiffness = 620f),
+        label = "liquid-squash-y"
+    )
+    val pressedGlow by animateFloatAsState(
+        targetValue = if (pressed) 0.72f else 0f,
+        animationSpec = tween(durationMillis = 95),
+        label = "liquid-press-glow"
+    )
+    val rim = if (pressed || selected) tint.copy(alpha = 0.74f) else Color.White.copy(alpha = 0.96f)
     Box(
         modifier
             .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-                translationY = if (pressed) 1.5f else 0f
+                this.scaleX = scaleX
+                this.scaleY = scaleY
+                shadowElevation = if (pressed) 2.dp.toPx() else 8.dp.toPx()
+                shape = shape
+                clip = true
             }
-            .clip(shape)
             .background(
                 Brush.linearGradient(
                     when {
-                        pressed -> listOf(tint.copy(alpha = 0.55f), Color(0xCC183D51), tint.copy(alpha = 0.28f))
-                        selected -> listOf(tint.copy(alpha = 0.24f), Color(0xA52A5369), Color(0xA51A3B50))
-                        else -> listOf(Color(0x9B426A82), Color(0xA41B4057), Color(0xB20D293C))
+                        pressed -> listOf(tint.copy(alpha = 0.32f), Color.White, tint.copy(alpha = 0.22f))
+                        selected -> listOf(Color.White, tint.copy(alpha = 0.17f), Color(0xE8FFFFFF))
+                        else -> listOf(Color(0xF5FFFFFF), Color(0xDAF1F8FA), Color(0xEEFFFFFF))
                     }
-                )
-            )
-            .border(
-                if (pressed) 1.7.dp else 1.dp,
-                Brush.linearGradient(
-                    if (pressed) listOf(Color.White, tint, Color.White.copy(alpha = 0.82f))
-                    else listOf(rim, Color.White.copy(alpha = 0.24f), tint.copy(alpha = 0.34f))
                 ),
                 shape
             )
-            .clickable(interactionSource = interactions, indication = null, enabled = enabled, onClick = onClick)
+            .border(
+                if (pressed) 1.6.dp else 1.dp,
+                Brush.linearGradient(
+                    if (pressed) listOf(Color.White, tint, Color.White)
+                    else listOf(Color.White, rim, Color(0xB6D2E6EA))
+                ),
+                shape
+            )
+            .clickable(
+                interactionSource = interactions,
+                indication = null,
+                enabled = enabled,
+                onClick = onClick
+            )
     ) {
         Box(
             Modifier
@@ -784,10 +874,21 @@ private fun FlowGlassButton(
                 .background(
                     Brush.verticalGradient(
                         listOf(
-                            Color.White.copy(alpha = if (pressed) 0.21f else 0.13f),
+                            Color.White.copy(alpha = 0.82f),
                             Color.Transparent,
-                            tint.copy(alpha = if (pressed) 0.12f else 0.035f)
+                            tint.copy(alpha = 0.035f + pressedGlow * 0.12f)
                         )
+                    )
+                )
+        )
+        Box(
+            Modifier
+                .align(Alignment.TopStart)
+                .fillMaxWidth(0.54f)
+                .height(1.dp)
+                .background(
+                    Brush.horizontalGradient(
+                        listOf(Color.Transparent, Color.White.copy(alpha = 0.96f), Color.Transparent)
                     )
                 )
         )
@@ -795,13 +896,26 @@ private fun FlowGlassButton(
             Modifier
                 .align(Alignment.CenterEnd)
                 .width(2.dp)
-                .height(32.dp)
+                .height(27.dp)
                 .background(
                     Brush.verticalGradient(
-                        listOf(Color.Transparent, Color.White.copy(alpha = if (pressed) 0.92f else 0.46f), Color.Transparent)
+                        listOf(Color.Transparent, Color.White.copy(alpha = 0.65f + pressedGlow * 0.3f), Color.Transparent)
                     )
                 )
         )
+        if (pressed) {
+            Box(
+                Modifier
+                    .align(Alignment.Center)
+                    .size(88.dp)
+                    .background(
+                        Brush.radialGradient(
+                            listOf(tint.copy(alpha = 0.18f + pressedGlow * 0.20f), Color.Transparent)
+                        ),
+                        CircleShape
+                    )
+            )
+        }
         content()
     }
 }

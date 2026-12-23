@@ -72,7 +72,7 @@ class TranslatorEngine(private val onlineMode: Boolean) {
 
         return try {
             val client = translator(japaneseSource)
-            val offlineResult = withTimeoutOrNull(8_000L) {
+            val offlineResult = withTimeoutOrNull(2_000L) {
                 suspendCancellableCoroutine<String> { continuation ->
                     client.translate(sourceText)
                         .addOnSuccessListener { result ->
@@ -84,8 +84,11 @@ class TranslatorEngine(private val onlineMode: Boolean) {
                 }
             }
             val clean = offlineResult?.trim().orEmpty()
-            if (clean.isBlank() || clean.equals(sourceText, ignoreCase = true)) {
-                onStatus?.invoke("离线翻译未返回，请确认语言模型已下载")
+            if (offlineResult == null) {
+                onStatus?.invoke("本地翻译超过 2 秒，本轮已结束；会等待下一次文字变化")
+                ""
+            } else if (clean.isBlank() || clean.equals(sourceText, ignoreCase = true)) {
+                onStatus?.invoke("离线翻译未返回有效中文，请检查语言模型")
                 ""
             } else clean
         } catch (cancelled: CancellationException) {
@@ -164,10 +167,14 @@ class TranslatorEngine(private val onlineMode: Boolean) {
     }
 
     /**
-     * Translation needs source and target models. English is built in; Japanese-to-Chinese
-     * needs both the Japanese source and simplified-Chinese target models.
+     * Translation needs source and target language models. English, Japanese and Chinese
+     * are all checked explicitly so a partially installed pair is never reported as ready.
      */
-    suspend fun requiredModelStates(): Pair<Boolean, Boolean> {
+    /**
+     * Return model availability in this order: Chinese target, Japanese source, English source.
+     * Translator requires the source and target language models to be present.
+     */
+    suspend fun requiredModelStates(): Triple<Boolean, Boolean, Boolean> {
         val manager = RemoteModelManager.getInstance()
         return coroutineScope {
             val chinese = async {
@@ -176,13 +183,16 @@ class TranslatorEngine(private val onlineMode: Boolean) {
             val japanese = async {
                 isModelDownloaded(manager, remoteModel(TranslateLanguage.JAPANESE), "日语源")
             }
-            chinese.await() to japanese.await()
+            val english = async {
+                isModelDownloaded(manager, remoteModel(TranslateLanguage.ENGLISH), "英语源")
+            }
+            Triple(chinese.await(), japanese.await(), english.await())
         }
     }
 
     suspend fun areRequiredModelsDownloaded(): Boolean {
-        val (chineseReady, japaneseReady) = requiredModelStates()
-        return chineseReady && japaneseReady
+        val (chineseReady, japaneseReady, englishReady) = requiredModelStates()
+        return chineseReady && japaneseReady && englishReady
     }
 
     /**
@@ -220,11 +230,12 @@ class TranslatorEngine(private val onlineMode: Boolean) {
             }
         }
 
-        val (chineseReady, japaneseReady) = requiredModelStates()
-        if (!chineseReady || !japaneseReady) {
+        val (chineseReady, japaneseReady, englishReady) = requiredModelStates()
+        if (!chineseReady || !japaneseReady || !englishReady) {
             throw IllegalStateException(
                 "下载任务已返回，但模型状态仍不完整（中文目标=" + chineseReady +
-                    "，日语源=" + japaneseReady + "）。ML Kit 尚未确认安装成功。"
+                    "，日语源=" + japaneseReady + "，英语源=" + englishReady +
+                    "）。ML Kit 尚未确认安装成功。"
             )
         }
 
@@ -237,10 +248,11 @@ class TranslatorEngine(private val onlineMode: Boolean) {
      * Offline mode is only marked ready when both probes return Chinese text.
      */
     suspend fun verifyOfflineTranslations(onProgress: ((String) -> Unit)? = null) {
-        val (chineseReady, japaneseReady) = requiredModelStates()
-        if (!chineseReady || !japaneseReady) {
+        val (chineseReady, japaneseReady, englishReady) = requiredModelStates()
+        if (!chineseReady || !japaneseReady || !englishReady) {
             throw IllegalStateException(
-                "模型未完整安装（中文目标=" + chineseReady + "，日语源=" + japaneseReady + "）。"
+                "模型未完整安装（中文目标=" + chineseReady + "，日语源=" + japaneseReady +
+                    "，英语源=" + englishReady + "）。"
             )
         }
 
@@ -350,6 +362,12 @@ class TranslatorEngine(private val onlineMode: Boolean) {
                 if (continuation.isActive) continuation.resumeWithException(error)
             }
         }
+    }
+
+    /** Prepare both clients before the first live text change to reduce cold-start latency. */
+    suspend fun warmUp() {
+        translator(japaneseSource = false)
+        translator(japaneseSource = true)
     }
 
     private suspend fun translator(japaneseSource: Boolean): Translator {
