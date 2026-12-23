@@ -141,60 +141,7 @@ private fun TranslatorHome(activity: MainActivity) {
             onSurface = Ink
         )
     ) {
-        val motion = rememberInfiniteTransition(label = "white-liquid-glass")
-        val drift by motion.animateFloat(
-            initialValue = -22f,
-            targetValue = 24f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(5600, easing = LinearEasing),
-                repeatMode = RepeatMode.Reverse
-            ),
-            label = "water-flow"
-        )
-        val highlight by motion.animateFloat(
-            initialValue = 0.18f,
-            targetValue = 0.42f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(2400, easing = LinearEasing),
-                repeatMode = RepeatMode.Reverse
-            ),
-            label = "glass-highlight"
-        )
-
-        Box(
-            Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        listOf(Color(0xFFFBFEFF), Color(0xFFF1F8FC), Color(0xFFEAF5F8), Color(0xFFF8FBFD))
-                    )
-                )
-        ) {
-            Box(
-                Modifier
-                    .align(Alignment.TopEnd)
-                    .offset(x = 76.dp, y = (drift - 76f).dp)
-                    .size(270.dp)
-                    .background(
-                        Brush.radialGradient(
-                            listOf(Color(0x6676D7DE), Color(0x337FC7E9), Color.Transparent)
-                        ),
-                        CircleShape
-                    )
-            )
-            Box(
-                Modifier
-                    .align(Alignment.BottomStart)
-                    .offset(x = (-100).dp, y = (drift + 78f).dp)
-                    .size(310.dp)
-                    .background(
-                        Brush.radialGradient(
-                            listOf(Color(0x5576BAE8), Color(0x2287D4CB), Color.Transparent)
-                        ),
-                        CircleShape
-                    )
-            )
-
+        Box(Modifier.fillMaxSize()) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -217,11 +164,11 @@ private fun TranslatorHome(activity: MainActivity) {
                         Spacer(Modifier.height(7.dp))
                         Text("屏幕译流", color = Ink, fontSize = 29.sp, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.height(4.dp))
-                        Text("识别到文字变化，再即时翻译成中文。", color = Muted, fontSize = 11.sp)
+                        Text("透明界面 · 英文 / 日文在线翻译成中文。", color = Muted, fontSize = 11.sp)
                     }
                 }
 
-                LiquidGlassPanel(glow = highlight) {
+                LiquidGlassPanel {
                     Column {
                         SectionTitle("识别系统", "TEXT DETECTION")
                         Spacer(Modifier.height(11.dp))
@@ -244,7 +191,7 @@ private fun TranslatorHome(activity: MainActivity) {
                     }
                 }
 
-                LiquidGlassPanel(glow = highlight * 0.85f) {
+                LiquidGlassPanel {
                     Column {
                         SectionTitle("在线翻译", "ONLINE TRANSLATION")
                         Spacer(Modifier.height(10.dp))
@@ -257,7 +204,7 @@ private fun TranslatorHome(activity: MainActivity) {
                     }
                 }
 
-                LiquidGlassPanel(glow = highlight * 0.7f) {
+                LiquidGlassPanel {
                     Column {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             SectionTitle("译文外观", "TRANSLATION APPEARANCE")
@@ -281,7 +228,7 @@ private fun TranslatorHome(activity: MainActivity) {
                     }
                 }
 
-                LiquidGlassPanel(glow = highlight) {
+                LiquidGlassPanel {
                     Column {
                         SectionTitle("选择原文语言", "SOURCE LANGUAGE")
                         Spacer(Modifier.height(10.dp))
@@ -375,32 +322,29 @@ private fun TranslatorHome(activity: MainActivity) {
                     }
                 }
 
-                LiquidGlassPanel(glow = highlight) {
-                    Row(verticalAlignment = Alignment.Top) {
-                        Icon(
-                            Icons.Default.CheckCircle,
-                            null,
-                            tint = Aqua,
-                            modifier = Modifier.size(19.dp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Default.CheckCircle, null, tint = Aqua, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("当前状态", color = Ink, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            status,
+                            color = Muted,
+                            fontSize = 10.sp,
+                            lineHeight = 14.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
                         )
-                        Spacer(Modifier.width(9.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text("当前状态", color = Ink, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                status,
-                                color = Muted,
-                                fontSize = 10.sp,
-                                lineHeight = 15.sp,
-                                maxLines = 7,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
                     }
                 }
 
                 Text(
-                    "SCREEN TRANSLATOR  ·  WHITE LIQUID GLASS  ·  V1.9.0",
+                    "SCREEN TRANSLATOR  ·  ONLINE  ·  V1.9.1",
                     modifier = Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 12.dp),
                     color = Muted.copy(alpha = 0.65f),
                     fontSize = 8.sp,
@@ -413,72 +357,14 @@ private fun TranslatorHome(activity: MainActivity) {
 
 @Composable
 private fun LiquidGlassPanel(
-    glow: Float,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    val driftMotion = rememberInfiniteTransition(label = "glass-panel-flow")
-    val drift by driftMotion.animateFloat(
-        initialValue = -11f,
-        targetValue = 15f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(4300, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "panel-drift"
-    )
-    val shape = RoundedCornerShape(24.dp)
-    Box(
-        Modifier
+    Column(
+        modifier = Modifier
             .fillMaxWidth()
-            .shadow(14.dp, shape)
-            .clip(shape)
-            .background(
-                Brush.verticalGradient(
-                    listOf(Color(0xF9FFFFFF), Color(0xEAF7FCFF), Color(0xDDEAF5F7))
-                )
-            )
-            .border(
-                1.dp,
-                Brush.linearGradient(
-                    listOf(Color.White, Color(0xC5B8E7E9), Color(0x8FA6CAD8), Color.White)
-                ),
-                shape
-            )
-    ) {
-        Box(
-            Modifier
-                .align(Alignment.TopEnd)
-                .offset(x = 40.dp, y = drift.dp)
-                .size(132.dp)
-                .background(
-                    Brush.radialGradient(
-                        listOf(Color(0x557ADFE0).copy(alpha = glow), Color(0x2286C6E6), Color.Transparent)
-                    ),
-                    CircleShape
-                )
-        )
-        Box(
-            Modifier
-                .align(Alignment.BottomStart)
-                .offset(x = (-38).dp, y = (-drift * 0.7f).dp)
-                .size(115.dp)
-                .background(
-                    Brush.radialGradient(listOf(Color(0x337FBDE7), Color(0x1981D7CE), Color.Transparent)),
-                    CircleShape
-                )
-        )
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .background(
-                    Brush.verticalGradient(
-                        listOf(Color(0x3DFFFFFF), Color.Transparent, Color(0x14FFFFFF))
-                    )
-                )
-                .padding(horizontal = 16.dp, vertical = 15.dp),
-            content = content
-        )
-    }
+            .padding(vertical = 1.dp),
+        content = content
+    )
 }
 
 @Composable
@@ -523,8 +409,7 @@ private fun LanguageChip(code: String, label: String, modifier: Modifier = Modif
     Row(
         modifier
             .clip(shape)
-            .background(Color(0x88FFFFFF))
-            .border(1.dp, Color.White, shape)
+            .border(1.dp, Muted.copy(alpha = 0.30f), shape)
             .padding(horizontal = 10.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center
@@ -558,13 +443,13 @@ private fun LiquidModeButton(
                 Modifier
                     .size(28.dp)
                     .clip(CircleShape)
-                    .background(tint.copy(alpha = if (selected) 0.18f else 0.08f)),
+                    .border(1.dp, tint.copy(alpha = if (selected) 0.95f else 0.45f), CircleShape),
                 contentAlignment = Alignment.Center
             ) {
                 if (selected) {
                     Icon(Icons.Default.CheckCircle, null, tint = tint, modifier = Modifier.size(17.dp))
                 } else {
-                    Box(Modifier.size(6.dp).clip(CircleShape).background(tint))
+                    Box(Modifier.size(6.dp).border(1.dp, tint, CircleShape))
                 }
             }
             Spacer(Modifier.width(7.dp))
@@ -602,7 +487,7 @@ private fun LiquidUtilityButton(
     }
 }
 
-/** Tap and press states are drawn inside one clipped shape; no rectangular Material surface is layered underneath. */
+/** Transparent touch target: no fill, no shadow panel, only a fine outline and press movement. */
 @Composable
 private fun LiquidActionButton(
     modifier: Modifier = Modifier,
@@ -619,37 +504,31 @@ private fun LiquidActionButton(
 
     val scaleX by animateFloatAsState(
         targetValue = when {
-            pressed -> 0.84f
-            tapPulse -> 0.94f
+            pressed -> 0.91f
+            tapPulse -> 0.96f
             else -> 1f
         },
-        animationSpec = spring(dampingRatio = 0.30f, stiffness = 390f),
-        label = "liquid-press-x"
+        animationSpec = spring(dampingRatio = 0.34f, stiffness = 390f),
+        label = "transparent-press-x"
     )
     val scaleY by animateFloatAsState(
         targetValue = when {
-            pressed -> 1.14f
-            tapPulse -> 1.06f
+            pressed -> 1.06f
+            tapPulse -> 1.02f
             else -> 1f
         },
-        animationSpec = spring(dampingRatio = 0.32f, stiffness = 360f),
-        label = "liquid-press-y"
+        animationSpec = spring(dampingRatio = 0.34f, stiffness = 360f),
+        label = "transparent-press-y"
     )
-    val fill = when {
-        pressed || tapPulse -> Brush.linearGradient(
-            listOf(tint.copy(alpha = 0.34f), Color.White, tint.copy(alpha = 0.24f))
-        )
-        selected -> Brush.linearGradient(
-            listOf(Color.White, tint.copy(alpha = 0.18f), Color(0xFFEAF3F6))
-        )
-        else -> Brush.linearGradient(
-            listOf(Color(0xFFFDFEFF), Color(0xFFEAF3F6), Color(0xFFF9FCFD))
-        )
+    val outlineColor = when {
+        pressed || tapPulse -> tint.copy(alpha = 0.95f)
+        selected -> tint.copy(alpha = 0.85f)
+        else -> Muted.copy(alpha = 0.28f)
     }
 
     LaunchedEffect(tapPulse) {
         if (tapPulse) {
-            delay(230L)
+            delay(190L)
             tapPulse = false
         }
     }
@@ -660,17 +539,8 @@ private fun LiquidActionButton(
                 this.scaleX = scaleX
                 this.scaleY = scaleY
             }
-            .shadow(if (pressed) 2.dp else 7.dp, shape)
             .clip(shape)
-            .background(fill, shape)
-            .border(
-                width = if (pressed || tapPulse) 2.dp else 1.dp,
-                brush = Brush.linearGradient(
-                    if (pressed || tapPulse) listOf(Color(0xFF80C9D0), tint, Color.White)
-                    else listOf(Color.White, Color(0xFFBDD7DF), Color.White)
-                ),
-                shape = shape
-            )
+            .border(if (pressed || tapPulse || selected) 1.35.dp else 0.8.dp, outlineColor, shape)
             .clickable(
                 interactionSource = interactions,
                 indication = null,
@@ -681,23 +551,7 @@ private fun LiquidActionButton(
                 }
             )
     ) {
-        if (pressed || tapPulse) {
-            androidx.compose.foundation.Canvas(
-                Modifier.matchParentSize().clip(shape)
-            ) {
-                val center = androidx.compose.ui.geometry.Offset(size.width * 0.5f, size.height * 0.5f)
-                val radius = size.minDimension * if (pressed) 0.62f else 0.78f
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        listOf(Color.White.copy(alpha = 0.58f), tint.copy(alpha = 0.20f), Color.Transparent),
-                        center = center,
-                        radius = radius
-                    ),
-                    radius = radius,
-                    center = center
-                )
-            }
-        }
         content()
     }
 }
+
