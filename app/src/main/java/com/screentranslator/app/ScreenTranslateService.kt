@@ -53,13 +53,9 @@ import com.google.mlkit.vision.text.japanese.JapaneseTextRecognizerOptions
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -83,7 +79,6 @@ class ScreenTranslateService : Service() {
         // Sample screen pixels up to 20 times each second; OCR is event-driven, not periodic.
         private const val FRAME_INTERVAL_MS = 50L
         private const val HIDE_OVERLAY_BEFORE_CAPTURE_MS = 16L
-        private const val MAX_PARALLEL_TRANSLATIONS = 3
         private const val MAX_BLOCKS_PER_FRAME = 12
         private const val PROCESSING_WATCHDOG_MS = 12_000L
     }
@@ -102,7 +97,6 @@ class ScreenTranslateService : Service() {
     private val processing = AtomicBoolean(false)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val translationSlots = Semaphore(MAX_PARALLEL_TRANSLATIONS)
     private val translationCache = ConcurrentHashMap<String, String>()
     private val processingGeneration = java.util.concurrent.atomic.AtomicLong(0L)
     private val translationGeneration = java.util.concurrent.atomic.AtomicLong(0L)
@@ -374,12 +368,12 @@ class ScreenTranslateService : Service() {
         }
         val moveHandle = FrameLayout(this).apply {
             background = glassDrawable(
-                intArrayOf(0x66FFFFFF, 0x4477C7D6, 0x556DC5D2),
-                0x88FFFFFF.toInt(),
+                intArrayOf(0xEFFFFFFF.toInt(), 0xE6C7EEF0.toInt(), 0xE6A9DCE4.toInt()),
+                0xFFFFFFFF.toInt(),
                 dp(11).toFloat()
             )
             elevation = dp(5).toFloat()
-            this.alpha = 0.50f
+            this.alpha = 0.92f
             clipChildren = true
             clipToPadding = true
             addView(GlassReflectionView(this@ScreenTranslateService, 11f), FrameLayout.LayoutParams(-1, -1))
@@ -532,20 +526,33 @@ class ScreenTranslateService : Service() {
         if (pressed) {
             view.animate()
                 .scaleX(0.82f)
-                .scaleY(1.14f)
-                .alpha(0.78f)
-                .setDuration(85L)
-                .setInterpolator(OvershootInterpolator(1.3f))
+                .scaleY(1.16f)
+                .alpha(0.82f)
+                .setDuration(105L)
+                .setInterpolator(OvershootInterpolator(1.8f))
                 .start()
         } else {
             view.animate()
                 .scaleX(1f)
                 .scaleY(1f)
-                .alpha(0.50f)
-                .setDuration(250L)
-                .setInterpolator(OvershootInterpolator(2.6f))
+                .alpha(0.92f)
+                .setDuration(280L)
+                .setInterpolator(OvershootInterpolator(2.8f))
                 .start()
         }
+    }
+
+    /** Geometry changes invalidate old OCR/results and clear translated labels immediately. */
+    private fun invalidateGeometryCapture() {
+        translationGeneration.incrementAndGet()
+        activeTranslationJob?.cancel()
+        activeTranslationJob = null
+        activeTranslationSignature = null
+        lastVisibleFrameHash = Long.MIN_VALUE
+        lastPixelHash = Long.MIN_VALUE
+        lastRecognizedSignature = null
+        pendingVisualChange = true
+        clearTranslationOverlay()
     }
 
     private fun installMoveDrag(
@@ -560,44 +567,53 @@ class ScreenTranslateService : Service() {
     ) {
         var downX = 0f
         var downY = 0f
-        var lastX = 0f
-        var lastY = 0f
         var downLocalX = 0f
+        var startBodyX = 0
+        var startBodyY = 0
         var dragging = false
+        var layoutUpdatePosted = false
+
+        // Coalesce the three window updates to one display frame, using the latest coordinates.
+        fun scheduleLayoutUpdate() {
+            if (layoutUpdatePosted) return
+            layoutUpdatePosted = true
+            body.postOnAnimation {
+                layoutUpdatePosted = false
+                try { wm.updateViewLayout(body, bodyParams) } catch (_: Exception) { }
+                try { wm.updateViewLayout(header, headerParams) } catch (_: Exception) { }
+                try { wm.updateViewLayout(resizeHandle, resizeParams) } catch (_: Exception) { }
+            }
+        }
+
         handle.setOnTouchListener { _, event ->
             when (event.action) {
                 MotionEvent.ACTION_DOWN -> {
                     downX = event.rawX
                     downY = event.rawY
-                    lastX = event.rawX
-                    lastY = event.rawY
                     downLocalX = event.x
+                    startBodyX = bodyParams.x
+                    startBodyY = bodyParams.y
                     dragging = false
                     animateSlimePress(handle, true)
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    if (!dragging && (abs(event.rawX - downX) > dp(5) || abs(event.rawY - downY) > dp(5))) {
+                    val dx = (event.rawX - downX).toInt()
+                    val dy = (event.rawY - downY).toInt()
+                    if (!dragging && (abs(dx) > dp(5) || abs(dy) > dp(5))) {
                         dragging = true
+                        invalidateGeometryCapture()
+                        // Release the squashed button as soon as the gesture becomes a drag.
+                        animateSlimePress(handle, false)
                     }
                     if (dragging) {
-                        val dx = (event.rawX - lastX).toInt()
-                        val dy = (event.rawY - lastY).toInt()
-                        bodyParams.x = (bodyParams.x + dx).coerceIn(0, max(0, screenWidth - bodyParams.width))
-                        bodyParams.y = (bodyParams.y + dy).coerceIn(dp(44), max(dp(44), screenHeight - dp(90)))
+                        bodyParams.x = (startBodyX + dx).coerceIn(0, max(0, screenWidth - bodyParams.width))
+                        bodyParams.y = (startBodyY + dy).coerceIn(dp(44), max(dp(44), screenHeight - dp(90)))
                         headerParams.x = bodyParams.x + dp(2)
                         headerParams.y = bodyParams.y + dp(2)
                         resizeParams.x = bodyParams.x + bodyParams.width - resizeParams.width - dp(2)
                         resizeParams.y = bodyParams.y + bodyParams.height - resizeParams.height - dp(2)
-                        lastVisibleFrameHash = Long.MIN_VALUE
-                        lastPixelHash = Long.MIN_VALUE
-                        lastRecognizedSignature = null
-                        pendingVisualChange = true
-                        lastX = event.rawX
-                        lastY = event.rawY
-                        try { wm.updateViewLayout(body, bodyParams) } catch (_: Exception) { }
-                        try { wm.updateViewLayout(header, headerParams) } catch (_: Exception) { }
-                        try { wm.updateViewLayout(resizeHandle, resizeParams) } catch (_: Exception) { }
+                        scheduleLayoutUpdate()
                     }
                     true
                 }
@@ -627,6 +643,20 @@ class ScreenTranslateService : Service() {
         var downY = 0f
         var startW = 0
         var startH = 0
+        var dragging = false
+        var layoutUpdatePosted = false
+
+        fun scheduleLayoutUpdate() {
+            if (layoutUpdatePosted) return
+            layoutUpdatePosted = true
+            body.postOnAnimation {
+                layoutUpdatePosted = false
+                try { wm.updateViewLayout(body, bodyParams) } catch (_: Exception) { }
+                try { wm.updateViewLayout(header, headerParams) } catch (_: Exception) { }
+                try { wm.updateViewLayout(handle, resizeParams) } catch (_: Exception) { }
+            }
+        }
+
         handle.setOnTouchListener { _, event ->
             when (event.action) {
                 MotionEvent.ACTION_DOWN -> {
@@ -634,27 +664,29 @@ class ScreenTranslateService : Service() {
                     downY = event.rawY
                     startW = bodyParams.width
                     startH = bodyParams.height
+                    dragging = false
                     animateSlimePress(handle, true)
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val dx = (event.rawX - downX).toInt()
                     val dy = (event.rawY - downY).toInt()
-                    val maxWidth = (screenWidth - bodyParams.x).coerceAtLeast(dp(190))
-                    bodyParams.width = (startW + dx).coerceIn(dp(190), maxWidth)
-                    val maxBodyHeight = (screenHeight - bodyParams.y).coerceAtLeast(dp(150))
-                    bodyParams.height = (startH + dy).coerceIn(dp(150), maxBodyHeight)
-                    headerParams.x = bodyParams.x + dp(2)
-                    headerParams.y = bodyParams.y + dp(2)
-                    lastVisibleFrameHash = Long.MIN_VALUE
-                    lastPixelHash = Long.MIN_VALUE
-                    lastRecognizedSignature = null
-                    pendingVisualChange = true
-                    resizeParams.x = bodyParams.x + bodyParams.width - resizeParams.width - dp(2)
-                    resizeParams.y = bodyParams.y + bodyParams.height - resizeParams.height - dp(2)
-                    try { wm.updateViewLayout(body, bodyParams) } catch (_: Exception) { }
-                    try { wm.updateViewLayout(header, headerParams) } catch (_: Exception) { }
-                    try { wm.updateViewLayout(handle, resizeParams) } catch (_: Exception) { }
+                    if (!dragging && (abs(dx) > dp(3) || abs(dy) > dp(3))) {
+                        dragging = true
+                        invalidateGeometryCapture()
+                        animateSlimePress(handle, false)
+                    }
+                    if (dragging) {
+                        val maxWidth = (screenWidth - bodyParams.x).coerceAtLeast(dp(190))
+                        bodyParams.width = (startW + dx).coerceIn(dp(190), maxWidth)
+                        val maxBodyHeight = (screenHeight - bodyParams.y).coerceAtLeast(dp(150))
+                        bodyParams.height = (startH + dy).coerceIn(dp(150), maxBodyHeight)
+                        headerParams.x = bodyParams.x + dp(2)
+                        headerParams.y = bodyParams.y + dp(2)
+                        resizeParams.x = bodyParams.x + bodyParams.width - resizeParams.width - dp(2)
+                        resizeParams.y = bodyParams.y + bodyParams.height - resizeParams.height - dp(2)
+                        scheduleLayoutUpdate()
+                    }
                     true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
@@ -962,37 +994,50 @@ class ScreenTranslateService : Service() {
         }
 
         activeTranslationSignature = signature
-        updateHeaderStatus("OCR 已完成 · 翻译系统处理中（最多 3 段并行）")
+        updateHeaderStatus("OCR 已完成 · 本地翻译开始逐段处理，完成一段就显示一段")
         activeTranslationJob = scope.launch {
+            val translatedItems = mutableListOf<BlockItem>()
             try {
-                val translatedItems = missingItems.map { item ->
-                    async {
-                        try {
-                            val languageKey = if (item.japaneseSource) "ja:" else "en:"
-                            val key = languageKey + item.text
-                            val value = translationSlots.withPermit {
-                                withContext(Dispatchers.IO) {
-                                    val activeEngine = engine ?: throw IllegalStateException("翻译引擎未初始化")
-                                    activeEngine.translate(item.text, item.japaneseSource).trim()
-                                }
+                for ((index, item) in missingItems.withIndex()) {
+                    if (requestId != translationGeneration.get()) return@launch
+                    try {
+                        val key = (if (item.japaneseSource) "ja:" else "en:") + item.text
+                        val activeEngine = engine
+                            ?: throw IllegalStateException("翻译引擎未初始化")
+                        val value = withContext(Dispatchers.IO) {
+                            activeEngine.translate(item.text, item.japaneseSource).trim()
+                        }
+
+                        if (requestId != translationGeneration.get()) return@launch
+                        if (value.isNotBlank() && !value.equals(item.text, ignoreCase = true)) {
+                            translationCache[key] = value
+                            if (translationCache.size > 600) {
+                                translationCache.keys.firstOrNull()?.let { translationCache.remove(it) }
                             }
-                            if (value.isNotBlank() && !value.equals(item.text, ignoreCase = true)) {
-                                translationCache[key] = value
-                                if (translationCache.size > 600) {
-                                    translationCache.keys.firstOrNull()?.let { translationCache.remove(it) }
-                                }
-                                item.copy(translated = value)
-                            } else null
-                        } catch (error: Exception) {
-                            if (error is kotlinx.coroutines.CancellationException) throw error
-                            Log.w("ScreenTranslator", "A paragraph could not be translated: " + item.text, error)
-                            null
+                            translatedItems += item.copy(translated = value)
+
+                            // Render each paragraph immediately; slow offline inference no longer
+                            // leaves the whole translation frame blank until every block finishes.
+                            val partialItems = (cachedItems + translatedItems)
+                                .sortedWith(compareBy<BlockItem> { it.bounds.top }.thenBy { it.bounds.left })
+                            renderTranslations(crop, partialItems)
+                            pruneTranslationViews(keepKeys)
+                            updateHeaderStatus(
+                                "本地翻译处理中 · 已显示 ${translatedItems.size}/${missingItems.size} 段中文"
+                            )
+                        } else {
+                            updateHeaderStatus("本地翻译处理中 · 第 ${index + 1} 段暂未返回有效中文")
+                        }
+                    } catch (error: Exception) {
+                        if (error is kotlinx.coroutines.CancellationException) throw error
+                        Log.w("ScreenTranslator", "Paragraph ${index + 1} translation failed: " + item.text, error)
+                        if (requestId == translationGeneration.get()) {
+                            updateHeaderStatus("第 ${index + 1} 段翻译失败，继续处理其他文字")
                         }
                     }
-                }.awaitAll().filterNotNull()
+                }
 
                 if (requestId != translationGeneration.get()) return@launch
-
                 val allTranslated = (cachedItems + translatedItems)
                     .sortedWith(compareBy<BlockItem> { it.bounds.top }.thenBy { it.bounds.left })
                 if (allTranslated.isNotEmpty()) {
@@ -1000,7 +1045,7 @@ class ScreenTranslateService : Service() {
                     pruneTranslationViews(keepKeys)
                     updateHeaderStatus("翻译完成 · " + allTranslated.size + " 段中文已更新")
                 } else {
-                    updateHeaderStatus("新文字已识别，但翻译未返回；旧译文已清除")
+                    updateHeaderStatus("新文字已识别，但本地翻译未返回有效中文；请检查模型状态")
                     Log.w("ScreenTranslator", "Translation returned no usable text for new OCR signature")
                 }
             } catch (error: Exception) {
@@ -1228,13 +1273,28 @@ class ScreenTranslateService : Service() {
 
     override fun onDestroy() {
         paused.set(true)
+        processingGeneration.incrementAndGet()
+        translationGeneration.incrementAndGet()
+        processing.set(false)
         processingWatchdog?.let { mainHandler.removeCallbacks(it) }
         processingWatchdog = null
         activeTranslationJob?.cancel()
         activeTranslationJob = null
         scope.cancel()
-        engine?.close()
+        val engineToClose = engine
         engine = null
+        if (engineToClose != null) {
+            Thread({
+                try {
+                    engineToClose.close()
+                } catch (error: Exception) {
+                    Log.w("ScreenTranslator", "Offline engine close failed", error)
+                }
+            }, "ScreenTranslator-EngineClose").apply {
+                isDaemon = true
+                start()
+            }
+        }
         latinRecognizer?.close()
         japaneseRecognizer?.close()
         latinRecognizer = null
