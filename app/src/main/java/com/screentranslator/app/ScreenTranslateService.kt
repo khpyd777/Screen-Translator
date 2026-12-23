@@ -137,6 +137,8 @@ class ScreenTranslateService : Service() {
                 // Resume always requests a fresh OCR pass, including a translation that
                 // was waiting for a network retry while the service was paused.
                 lastVisibleFrameHash = Long.MIN_VALUE
+                lastPixelHash = Long.MIN_VALUE
+                lastCaptureAt = 0L
             }
             ACTION_STOP -> stopSelf()
         }
@@ -292,6 +294,7 @@ class ScreenTranslateService : Service() {
                 capturePending = false
                 val hash = visibleHash ?: run {
                     lastVisibleFrameHash = Long.MIN_VALUE
+                    lastPixelHash = Long.MIN_VALUE
                     return@withContext
                 }
                 if (hash == lastVisibleFrameHash) return@withContext
@@ -480,9 +483,11 @@ class ScreenTranslateService : Service() {
         val retry = Runnable {
             translationRetryRunnable = null
             if (!paused.get() && projection != null) {
-                // The capture loop compares this hash on every ImageReader frame. Resetting
-                // it is enough to re-run OCR for the same visible content without a user action.
+                // Re-open both change-detection gates so unchanged screen content reaches OCR
+                // and the online translation pipeline again without user interaction.
                 lastVisibleFrameHash = Long.MIN_VALUE
+                lastPixelHash = Long.MIN_VALUE
+                lastCaptureAt = 0L
             }
         }
         translationRetryRunnable = retry
@@ -660,6 +665,7 @@ class ScreenTranslateService : Service() {
         val watchdog = Runnable {
             if (processingGeneration.compareAndSet(generation, generation + 1L)) {
                 capturePending = false
+                lastVisibleFrameHash = Long.MIN_VALUE
                 lastPixelHash = Long.MIN_VALUE
                 processing.set(false)
                 updateHeaderStatus("本轮识别或翻译超时，已自动恢复扫描")
@@ -767,6 +773,7 @@ class ScreenTranslateService : Service() {
         val japanese = japaneseRecognizer
         if (latin == null && japanese == null) {
             updateHeaderStatus("OCR 引擎未初始化")
+            lastVisibleFrameHash = Long.MIN_VALUE
             lastPixelHash = Long.MIN_VALUE
             finishProcessing(crop, generation)
             return
@@ -775,6 +782,7 @@ class ScreenTranslateService : Service() {
         val input = try { InputImage.fromBitmap(crop, 0) } catch (error: Exception) {
             Log.e("ScreenTranslator", "Cannot create ML Kit input image", error)
             updateHeaderStatus("图像转换失败")
+            lastVisibleFrameHash = Long.MIN_VALUE
             lastPixelHash = Long.MIN_VALUE
             finishProcessing(crop, generation)
             return
@@ -794,6 +802,7 @@ class ScreenTranslateService : Service() {
         val tasks = listOfNotNull(latinTask, japaneseTask)
         if (tasks.isEmpty()) {
             updateHeaderStatus("OCR 模型无法启动")
+            lastVisibleFrameHash = Long.MIN_VALUE
             lastPixelHash = Long.MIN_VALUE
             finishProcessing(crop, generation)
             return
@@ -815,6 +824,7 @@ class ScreenTranslateService : Service() {
                 if (availableResults.isEmpty()) {
                     Log.w("ScreenTranslator", "Selected OCR recognizer failed")
                     updateHeaderStatus(if (selectedJapaneseSource) "日文识别失败，稍后重试" else "英文识别失败，稍后重试")
+                    lastVisibleFrameHash = Long.MIN_VALUE
                     lastPixelHash = Long.MIN_VALUE
                     finishProcessing(crop, generation)
                     return@addOnCompleteListener
@@ -823,6 +833,7 @@ class ScreenTranslateService : Service() {
             } catch (error: Exception) {
                 Log.e("ScreenTranslator", "OCR result handling failed", error)
                 updateHeaderStatus("OCR 处理失败，正在重试")
+                lastVisibleFrameHash = Long.MIN_VALUE
                 lastPixelHash = Long.MIN_VALUE
                 finishProcessing(crop, generation)
             }
