@@ -34,7 +34,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.matchParentSize
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -454,6 +453,7 @@ private fun TranslatorHome(activity: MainActivity) {
         }
     }
 }
+}
 
 @Composable
 private fun LiquidGlassPanel(
@@ -489,7 +489,7 @@ private fun LiquidGlassPanel(
                 shape
             )
     ) {
-        Canvas(Modifier.matchParentSize()) {
+        Canvas(Modifier.fillMaxSize()) {
             val band = Path().apply {
                 moveTo(size.width * 0.66f, 0f)
                 lineTo(size.width * 0.82f, 0f)
@@ -596,7 +596,7 @@ private fun LanguageChip(code: String, label: String, modifier: Modifier = Modif
                 shape
             )
     ) {
-        Canvas(Modifier.matchParentSize()) {
+        Canvas(Modifier.fillMaxSize()) {
             drawLine(
                 Brush.horizontalGradient(
                     listOf(Color.Transparent, Color.White.copy(alpha = 0.48f), Color.Transparent)
