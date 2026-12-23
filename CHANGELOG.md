@@ -1,3 +1,10 @@
+## v1.0.11
+
+- 接入用户上传的单张桌面图标原图（582×659 PNG），统一素材路径为 `app/src/main/res/drawable-nodpi/ic_launcher.png`。
+- 新增 Android 自适应桌面图标（普通与圆形图标入口），按原图比例加入安全边距，减少圆形/圆角遮罩裁切主体或图片变形。
+- Manifest 的 `android:icon` 与 `android:roundIcon` 已绑定自适应图标资源。
+- Android versionCode 递增至 40，版本名称更新为 v1.0.11。
+
 ## v1.0.10
 
 - 移除所有液态玻璃功能卡片顶部中央的横向高光线，避免部分设备上将该高光异常渲染为黑色横条。
