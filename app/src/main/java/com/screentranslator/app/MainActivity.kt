@@ -369,7 +369,7 @@ private fun TranslatorHome(activity: MainActivity) {
                         Icon(
                             Icons.Default.CheckCircle,
                             null,
-                            tint = if (offlineModelsReady) Aqua else Sky,
+                            tint = Aqua,
                             modifier = Modifier.size(19.dp)
                         )
                         Spacer(Modifier.width(9.dp))
