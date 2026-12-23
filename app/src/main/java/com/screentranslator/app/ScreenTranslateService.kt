@@ -341,9 +341,9 @@ class ScreenTranslateService : Service() {
                         if (cleanImage == null) {
                             Log.w("ScreenTranslator", "No clean OCR frame after hiding translation labels")
                             scheduleCaptureRetry("正式截图帧获取失败")
-                            return@Runnable
+                        } else {
+                            processImage(cleanImage, settledRegion)
                         }
-                        processImage(cleanImage, settledRegion)
                     }
                     pendingCleanCaptureRunnable = captureWithoutTranslation
                     mainHandler.postDelayed(captureWithoutTranslation, 64L)
