@@ -80,7 +80,8 @@ class ScreenTranslateService : Service() {
         private const val NOTIFICATION_ID = 19
         // Sample lightly and wait for a short stable interval before OCR.
         private const val FRAME_INTERVAL_MS = 80L
-        private const val CAPTURE_DEBOUNCE_MS = 140L
+        private const val CAPTURE_DEBOUNCE_MS = 1_000L
+        private const val CLEAN_CAPTURE_WATCHDOG_MS = 2_000L
         private const val MAX_PARALLEL_TRANSLATIONS = 4
         private const val MAX_BLOCKS_PER_FRAME = 12
         private const val PROCESSING_WATCHDOG_MS = 12_000L
@@ -110,6 +111,7 @@ class ScreenTranslateService : Service() {
     private var cleanCapturePending = false // Accessed only on main thread.
     private var cleanCaptureOutput: FrameLayout? = null
     private var cleanCapturePreviousVisibility = View.VISIBLE
+    private var cleanCaptureWatchdog: Runnable? = null // Accessed only on main thread.
     private var captureRetryRunnable: Runnable? = null
     @Volatile private var activeTranslationJob: Job? = null
     private var translationRetryAttempt = 0
@@ -327,8 +329,30 @@ class ScreenTranslateService : Service() {
                     output.visibility = View.INVISIBLE
                     output.invalidate()
 
+                    // If a screen transition or ImageReader stall prevents the clean-frame
+                    // callback from running, always restore the overlay and reopen capture.
+                    cleanCaptureWatchdog?.let { mainHandler.removeCallbacks(it) }
+                    val cleanWatchdog = Runnable {
+                        if (!cleanCapturePending || cleanCaptureOutput !== output) return@Runnable
+                        pendingCleanCaptureRunnable?.let { mainHandler.removeCallbacks(it) }
+                        pendingCleanCaptureRunnable = null
+                        output.visibility = previousVisibility
+                        output.invalidate()
+                        cleanCaptureOutput = null
+                        cleanCapturePending = false
+                        cleanCaptureWatchdog = null
+                        lastVisibleFrameHash = Long.MIN_VALUE
+                        lastPixelHash = Long.MIN_VALUE
+                        scheduleCaptureRetry("切屏期间截图等待超时")
+                        Log.w("ScreenTranslator", "Clean capture watchdog restored the OCR loop")
+                    }
+                    cleanCaptureWatchdog = cleanWatchdog
+                    mainHandler.postDelayed(cleanWatchdog, CLEAN_CAPTURE_WATCHDOG_MS)
+
                     val captureWithoutTranslation = Runnable {
                         pendingCleanCaptureRunnable = null
+                        cleanCaptureWatchdog?.let { mainHandler.removeCallbacks(it) }
+                        cleanCaptureWatchdog = null
                         val cleanImage = try { source.acquireLatestImage() } catch (error: Exception) {
                             Log.e("ScreenTranslator", "Unable to acquire clean OCR frame", error)
                             null
@@ -545,6 +569,8 @@ class ScreenTranslateService : Service() {
     private fun cancelPendingCleanCapture() {
         pendingCleanCaptureRunnable?.let { mainHandler.removeCallbacks(it) }
         pendingCleanCaptureRunnable = null
+        cleanCaptureWatchdog?.let { mainHandler.removeCallbacks(it) }
+        cleanCaptureWatchdog = null
         cleanCaptureOutput?.let { output ->
             output.visibility = cleanCapturePreviousVisibility
             output.invalidate()
