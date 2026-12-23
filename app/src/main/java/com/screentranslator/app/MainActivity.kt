@@ -73,7 +73,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import java.io.File
 
 private val Ink = Color(0xFF101418)
 private val Muted = Color(0xFF35424A)
@@ -101,6 +104,14 @@ private fun TranslatorHome(activity: MainActivity) {
     }
     var opacity by remember { mutableFloatStateOf(prefs.getFloat("overlay_opacity", 0.88f)) }
     var status by remember { mutableStateOf("准备就绪 · 在线翻译") }
+
+    // Remove the legacy private NLLB cache after moving to the online-only release.
+    LaunchedEffect(Unit) {
+        withContext(Dispatchers.IO) {
+            File(activity.filesDir, "models/nllb-200-distilled-600M-mobile").deleteRecursively()
+            File(activity.filesDir, "models/nllb-import-staging").deleteRecursively()
+        }
+    }
 
     val captureLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
