@@ -20,7 +20,6 @@ import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -35,6 +34,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.matchParentSize
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -51,10 +51,11 @@ import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.lightColorScheme
+import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -86,18 +87,18 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.StrokeCap
 
-private val Ink = Color(0xFF101418)
-private val Muted = Color(0xFF35424A)
-private val Aqua = Color(0xFF3FBFC0)
-private val Sky = Color(0xFF66AEE8)
+private val Ink = Color(0xFFF7FBFF)
+private val Muted = Color(0xFFD5E6F5)
+private val Aqua = Color(0xFF6FE8F1)
+private val Sky = Color(0xFF83C8FF)
+private val LocalGlassTransparency = staticCompositionLocalOf { 0.85f }
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.statusBarColor = android.graphics.Color.rgb(244, 249, 252)
-        window.navigationBarColor = android.graphics.Color.rgb(244, 249, 252)
-        window.decorView.systemUiVisibility =
-            View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+        window.statusBarColor = android.graphics.Color.rgb(24, 55, 92)
+        window.navigationBarColor = android.graphics.Color.rgb(20, 45, 78)
+        window.decorView.systemUiVisibility = 0
         setContent { TranslatorHome(this) }
     }
 }
@@ -110,6 +111,9 @@ private fun TranslatorHome(activity: MainActivity) {
     }
     var translationBackgroundOpacity by remember {
         mutableFloatStateOf(prefs.getFloat("translation_background_opacity", 0.70f))
+    }
+    var glassTransparency by remember {
+        mutableFloatStateOf(prefs.getFloat("liquid_glass_transparency", 0.85f))
     }
     var status by remember { mutableStateOf("准备就绪 · 在线翻译") }
 
@@ -144,39 +148,69 @@ private fun TranslatorHome(activity: MainActivity) {
     }
 
     MaterialTheme(
-        colorScheme = lightColorScheme(
+        colorScheme = darkColorScheme(
             primary = Aqua,
             secondary = Sky,
-            background = Color(0xFFFBFDFF),
-            surface = Color.White,
+            background = Color(0xFF183A63),
+            surface = Color(0xFF234B74),
             onSurface = Ink
         )
     ) {
+      CompositionLocalProvider(LocalGlassTransparency provides glassTransparency) {
         Box(
             Modifier
                 .fillMaxSize()
-                .background(Color(0xFFFBFDFF))
+                .background(
+                    Brush.linearGradient(
+                        listOf(Color(0xFF15345C), Color(0xFF367BB5), Color(0xFF1B416B))
+                    )
+                )
         ) {
             Canvas(Modifier.fillMaxSize()) {
-                val glow1 = Offset(size.width * 0.92f, size.height * 0.07f)
-                val glow2 = Offset(size.width * 0.06f, size.height * 0.78f)
+                val glow1 = Offset(size.width * 0.88f, size.height * 0.10f)
+                val glow2 = Offset(size.width * 0.08f, size.height * 0.72f)
+                val glow3 = Offset(size.width * 0.78f, size.height * 0.56f)
                 drawCircle(
                     brush = Brush.radialGradient(
-                        listOf(Color(0x267FE5E7), Color(0x1079CBEA), Color.Transparent),
+                        listOf(Color(0xAA77D8FF), Color(0x4471BFF2), Color.Transparent),
                         center = glow1,
-                        radius = size.minDimension * 0.62f
+                        radius = size.minDimension * 0.72f
                     ),
                     center = glow1,
-                    radius = size.minDimension * 0.62f
+                    radius = size.minDimension * 0.72f
                 )
                 drawCircle(
                     brush = Brush.radialGradient(
-                        listOf(Color(0x1C83C9EF), Color(0x0D86DED2), Color.Transparent),
+                        listOf(Color(0x668DEBFA), Color(0x2278D8EF), Color.Transparent),
                         center = glow2,
-                        radius = size.minDimension * 0.55f
+                        radius = size.minDimension * 0.66f
                     ),
                     center = glow2,
-                    radius = size.minDimension * 0.55f
+                    radius = size.minDimension * 0.66f
+                )
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        listOf(Color(0x5587AFFF), Color.Transparent),
+                        center = glow3,
+                        radius = size.minDimension * 0.48f
+                    ),
+                    center = glow3,
+                    radius = size.minDimension * 0.48f
+                )
+                val lightShaft = Path().apply {
+                    moveTo(size.width * 0.70f, 0f)
+                    lineTo(size.width * 0.84f, 0f)
+                    lineTo(size.width * 0.30f, size.height)
+                    lineTo(size.width * 0.18f, size.height)
+                    close()
+                }
+                drawPath(
+                    lightShaft,
+                    Brush.linearGradient(
+                        listOf(Color.Transparent, Color.White.copy(alpha = 0.12f), Color.Transparent),
+                        start = Offset(size.width * 0.72f, 0f),
+                        end = Offset(size.width * 0.25f, size.height)
+                    )
                 )
             }
             Column(
@@ -262,6 +296,35 @@ private fun TranslatorHome(activity: MainActivity) {
                             valueRange = 0f..1f
                         )
                         Text("调整译文下方白色底层的不透明度；默认 70%，不影响悬浮框边框。", color = Muted, fontSize = 10.sp)
+                    }
+                }
+
+                LiquidGlassPanel {
+                    Column {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            SectionTitle("液态玻璃透明度", "LIQUID GLASS TRANSPARENCY")
+                            Spacer(Modifier.weight(1f))
+                            Text(
+                                (glassTransparency * 100).toInt().toString() + "%",
+                                color = Ink,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Slider(
+                            value = glassTransparency,
+                            onValueChange = {
+                                glassTransparency = it
+                                prefs.edit().putFloat("liquid_glass_transparency", it).apply()
+                            },
+                            valueRange = 0f..1f
+                        )
+                        Text(
+                            "数值越高，玻璃底色越透明；边缘反射、折射和镜面高光始终保留。",
+                            color = Muted,
+                            fontSize = 10.sp,
+                            lineHeight = 15.sp
+                        )
                     }
                 }
 
@@ -381,7 +444,7 @@ private fun TranslatorHome(activity: MainActivity) {
                 }
 
                 Text(
-                    "SCREEN TRANSLATOR  ·  LIQUID GLASS  ·  V1.0.3",
+                    "SCREEN TRANSLATOR  ·  LIQUID GLASS  ·  V1.0.6",
                     modifier = Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 12.dp),
                     color = Muted.copy(alpha = 0.65f),
                     fontSize = 8.sp,
@@ -396,16 +459,74 @@ private fun TranslatorHome(activity: MainActivity) {
 private fun LiquidGlassPanel(
     content: @Composable ColumnScope.() -> Unit
 ) {
-    val shape = RoundedCornerShape(22.dp)
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = shape,
-        color = Color(0xFFF9FCFE),
-        contentColor = Ink,
-        tonalElevation = 0.dp,
-        shadowElevation = 0.dp,
-        border = BorderStroke(1.dp, Color(0xFFE1EAF0))
+    val transparency = LocalGlassTransparency.current.coerceIn(0f, 1f)
+    val tintAlpha = (0.31f - transparency * 0.22f).coerceIn(0.08f, 0.31f)
+    val shape = RoundedCornerShape(24.dp)
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(
+                Brush.verticalGradient(
+                    listOf(
+                        Color.White.copy(alpha = tintAlpha + 0.055f),
+                        Color(0xFF9DDFFF).copy(alpha = tintAlpha * 0.78f),
+                        Color(0xFFB5E6FF).copy(alpha = tintAlpha * 0.66f)
+                    )
+                ),
+                shape
+            )
+            .border(
+                1.dp,
+                Brush.linearGradient(
+                    listOf(
+                        Color.White.copy(alpha = 0.98f),
+                        Color(0xFFB8F0FF).copy(alpha = 0.68f),
+                        Color.White.copy(alpha = 0.26f),
+                        Color(0xFFDAF7FF).copy(alpha = 0.92f)
+                    )
+                ),
+                shape
+            )
     ) {
+        Canvas(Modifier.matchParentSize()) {
+            val band = Path().apply {
+                moveTo(size.width * 0.66f, 0f)
+                lineTo(size.width * 0.82f, 0f)
+                lineTo(size.width * 0.48f, size.height)
+                lineTo(size.width * 0.36f, size.height)
+                close()
+            }
+            drawPath(
+                band,
+                Brush.linearGradient(
+                    listOf(
+                        Color.Transparent,
+                        Color.White.copy(alpha = 0.20f),
+                        Color.White.copy(alpha = 0.055f),
+                        Color.Transparent
+                    ),
+                    start = Offset(size.width * 0.78f, 0f),
+                    end = Offset(size.width * 0.40f, size.height)
+                )
+            )
+            drawRoundRect(
+                color = Color.White.copy(alpha = 0.18f),
+                topLeft = Offset(1.2.dp.toPx(), 1.2.dp.toPx()),
+                size = Size(size.width - 2.4.dp.toPx(), size.height - 2.4.dp.toPx()),
+                cornerRadius = CornerRadius(23.dp.toPx()),
+                style = Stroke(width = 0.65.dp.toPx())
+            )
+            drawLine(
+                Brush.horizontalGradient(
+                    listOf(Color.Transparent, Color.White.copy(alpha = 0.52f), Color.Transparent)
+                ),
+                start = Offset(size.width * 0.12f, 1.5.dp.toPx()),
+                end = Offset(size.width * 0.88f, 1.5.dp.toPx()),
+                strokeWidth = 1.1.dp.toPx(),
+                cap = StrokeCap.Round
+            )
+        }
         Column(
             Modifier
                 .fillMaxWidth()
@@ -452,26 +573,49 @@ private fun LiveDot() {
 
 @Composable
 private fun LanguageChip(code: String, label: String, modifier: Modifier = Modifier) {
-    val shape = RoundedCornerShape(14.dp)
-    Row(
+    val transparency = LocalGlassTransparency.current
+    val tintAlpha = (0.29f - transparency * 0.20f).coerceIn(0.07f, 0.29f)
+    val shape = RoundedCornerShape(16.dp)
+    Box(
         modifier
             .clip(shape)
             .background(
-                Brush.verticalGradient(listOf(Color(0xBFFFFFFF), Color(0x68EAF7FC))),
+                Brush.verticalGradient(
+                    listOf(
+                        Color.White.copy(alpha = tintAlpha + 0.06f),
+                        Color(0xFF9FDFFF).copy(alpha = tintAlpha * 0.82f)
+                    )
+                ),
                 shape
             )
             .border(
                 1.dp,
-                Brush.linearGradient(listOf(Color.White, Color(0x99A8D5E4), Color.White)),
+                Brush.linearGradient(
+                    listOf(Color.White.copy(alpha = 0.96f), Color(0xFFB9EDFF).copy(alpha = 0.54f), Color.White.copy(alpha = 0.78f))
+                ),
                 shape
             )
-            .padding(horizontal = 10.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center
     ) {
-        Text(code, color = Ink, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.width(7.dp))
-        Text(label, color = Ink, fontSize = 10.sp, fontWeight = FontWeight.Medium)
+        Canvas(Modifier.matchParentSize()) {
+            drawLine(
+                Brush.horizontalGradient(
+                    listOf(Color.Transparent, Color.White.copy(alpha = 0.48f), Color.Transparent)
+                ),
+                Offset(size.width * 0.16f, 1.dp.toPx()),
+                Offset(size.width * 0.84f, 1.dp.toPx()),
+                strokeWidth = 1.dp.toPx(),
+                cap = StrokeCap.Round
+            )
+        }
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            Text(code, color = Ink, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.width(7.dp))
+            Text(label, color = Ink, fontSize = 10.sp, fontWeight = FontWeight.Medium)
+        }
     }
 }
 
@@ -491,12 +635,14 @@ private fun LiquidModeButton(
     val motion by animateFloatAsState(
         targetValue = when {
             pressed -> 1f
-            tapPulse -> 0.72f
+            tapPulse -> 0.82f
             else -> 0f
         },
-        animationSpec = spring(dampingRatio = 0.50f, stiffness = 520f),
+        animationSpec = spring(dampingRatio = 0.34f, stiffness = 420f),
         label = "mode-button-pill"
     )
+    val transparency = LocalGlassTransparency.current
+    val tintAlpha = (0.30f - transparency * 0.21f).coerceIn(0.08f, 0.30f)
 
     LaunchedEffect(tapPulse) {
         if (tapPulse) {
@@ -510,10 +656,27 @@ private fun LiquidModeButton(
         modifier = modifier
             .height(70.dp)
             .graphicsLayer {
-                scaleX = 1f + motion * 0.016f
-                scaleY = 1f - motion * 0.024f
+                scaleX = 1f + motion * 0.060f
+                scaleY = 1f - motion * 0.075f
             }
             .clip(shape)
+            .background(
+                Brush.verticalGradient(
+                    listOf(
+                        Color.White.copy(alpha = tintAlpha + 0.07f + motion * 0.08f),
+                        tint.copy(alpha = tintAlpha * 0.82f + motion * 0.08f),
+                        Color(0xFFB9E8FF).copy(alpha = tintAlpha * 0.72f)
+                    )
+                ),
+                shape
+            )
+            .border(
+                1.dp,
+                Brush.linearGradient(
+                    listOf(Color.White.copy(alpha = 0.98f), tint.copy(alpha = 0.72f), Color.White.copy(alpha = 0.78f))
+                ),
+                shape
+            )
             .clickable(
                 interactionSource = interactions,
                 indication = null,
@@ -524,6 +687,28 @@ private fun LiquidModeButton(
             )
     ) {
         Canvas(Modifier.fillMaxSize()) {
+            val shine = Path().apply {
+                moveTo(size.width * 0.64f, 0f)
+                lineTo(size.width * 0.78f, 0f)
+                lineTo(size.width * 0.48f, size.height)
+                lineTo(size.width * 0.36f, size.height)
+                close()
+            }
+            drawPath(
+                shine,
+                Brush.linearGradient(
+                    listOf(Color.Transparent, Color.White.copy(alpha = 0.22f), Color.Transparent),
+                    start = Offset(size.width * 0.76f, 0f),
+                    end = Offset(size.width * 0.38f, size.height)
+                )
+            )
+            drawLine(
+                Brush.horizontalGradient(listOf(Color.Transparent, Color.White.copy(alpha = 0.64f), Color.Transparent)),
+                Offset(size.width * 0.12f, 1.2.dp.toPx()),
+                Offset(size.width * 0.88f, 1.2.dp.toPx()),
+                strokeWidth = 1.dp.toPx(),
+                cap = StrokeCap.Round
+            )
             if (motion > 0.001f) {
                 val insetX = size.width * 0.025f
                 val insetY = size.height * 0.12f
@@ -616,43 +801,45 @@ private fun LiquidActionButton(
     val motion by animateFloatAsState(
         targetValue = when {
             pressed -> 1f
-            tapPulse -> 0.72f
+            tapPulse -> 0.84f
             else -> 0f
         },
-        animationSpec = spring(dampingRatio = 0.48f, stiffness = 500f),
+        animationSpec = spring(dampingRatio = 0.30f, stiffness = 390f),
         label = "liquid-pill-motion"
     )
+    val transparency = LocalGlassTransparency.current
+    val tintAlpha = (0.31f - transparency * 0.22f).coerceIn(0.08f, 0.31f)
 
     val glassBrush = Brush.verticalGradient(
         when {
             pressed || tapPulse -> listOf(
-                tint.copy(alpha = 0.20f + motion * 0.10f),
-                Color(0xF8FFFFFF),
-                tint.copy(alpha = 0.10f + motion * 0.08f)
+                Color.White.copy(alpha = tintAlpha + motion * 0.12f),
+                tint.copy(alpha = tintAlpha * 0.80f + motion * 0.10f),
+                Color.White.copy(alpha = tintAlpha + motion * 0.06f)
             )
             selected -> listOf(
-                Color(0xFFFFFFFF),
-                tint.copy(alpha = 0.16f),
-                Color(0xEEF7FBFD)
+                Color.White.copy(alpha = tintAlpha + 0.08f),
+                tint.copy(alpha = tintAlpha * 0.92f),
+                Color(0xFFBDEAFF).copy(alpha = tintAlpha * 0.84f)
             )
             else -> listOf(
-                Color(0xFFFFFFFF),
-                Color(0xF2F8FBFD),
-                Color(0xEAF1F7FA)
+                Color.White.copy(alpha = tintAlpha + 0.045f),
+                Color(0xFF9DDFFF).copy(alpha = tintAlpha * 0.82f),
+                Color(0xFFBDEAFF).copy(alpha = tintAlpha * 0.70f)
             )
         }
     )
     val rimBrush = Brush.linearGradient(
         when {
             pressed || tapPulse || selected -> listOf(
-                Color(0xFFFFFFFF),
-                tint.copy(alpha = 0.62f),
-                Color(0xFFE2EDF1)
+                Color.White.copy(alpha = 1f),
+                tint.copy(alpha = 0.82f),
+                Color(0xFFDDF7FF).copy(alpha = 0.95f)
             )
             else -> listOf(
-                Color(0xFFFFFFFF),
-                Color(0xC8D6E2E8),
-                Color(0xFFFDFEFF)
+                Color.White.copy(alpha = 0.96f),
+                Color(0xFFB8ECFF).copy(alpha = 0.58f),
+                Color(0xFFFDFEFF).copy(alpha = 0.90f)
             )
         }
     )
@@ -667,8 +854,8 @@ private fun LiquidActionButton(
     Box(
         modifier
             .graphicsLayer {
-                scaleX = 1f + motion * 0.014f
-                scaleY = 1f - motion * 0.022f
+                scaleX = 1f + motion * 0.065f
+                scaleY = 1f - motion * 0.080f
             }
             .clip(shape)
             .background(glassBrush, shape)
@@ -684,6 +871,22 @@ private fun LiquidActionButton(
             )
     ) {
         Canvas(Modifier.fillMaxSize()) {
+            // Broad diagonal mirror reflection, clipped to the rounded glass capsule.
+            val mirrorBand = Path().apply {
+                moveTo(size.width * 0.66f, 0f)
+                lineTo(size.width * 0.80f, 0f)
+                lineTo(size.width * 0.48f, size.height)
+                lineTo(size.width * 0.36f, size.height)
+                close()
+            }
+            drawPath(
+                mirrorBand,
+                Brush.linearGradient(
+                    listOf(Color.Transparent, Color.White.copy(alpha = 0.24f), Color.White.copy(alpha = 0.06f), Color.Transparent),
+                    start = Offset(size.width * 0.78f, 0f),
+                    end = Offset(size.width * 0.38f, size.height)
+                )
+            )
             // Keep the specular line fully inside the rounded button to avoid edge artifacts.
             val reflection = Path().apply {
                 moveTo(size.width * 0.08f, size.height * 0.10f)
@@ -697,8 +900,8 @@ private fun LiquidActionButton(
                 reflection,
                 Brush.linearGradient(
                     listOf(
-                        Color.White.copy(alpha = 0.50f),
-                        Color.White.copy(alpha = 0.18f),
+                        Color.White.copy(alpha = 0.78f),
+                        Color.White.copy(alpha = 0.30f),
                         Color.Transparent
                     )
                 ),
@@ -706,10 +909,10 @@ private fun LiquidActionButton(
             )
 
             if (motion > 0.001f) {
-                val insetX = size.width * 0.045f
-                val insetY = size.height * 0.13f
+                val insetX = size.width * 0.035f
+                val insetY = size.height * 0.17f
                 drawRoundRect(
-                    color = tint.copy(alpha = 0.085f * motion),
+                    color = tint.copy(alpha = 0.16f * motion),
                     topLeft = Offset(insetX, insetY),
                     size = Size(size.width - insetX * 2f, size.height - insetY * 2f),
                     cornerRadius = CornerRadius(size.height * 0.44f)
