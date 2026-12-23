@@ -379,7 +379,7 @@ class ScreenTranslateService : Service() {
             gravity = Gravity.TOP or Gravity.LEFT
             x = initialX
             y = frameTop
-            alpha = 1f
+            this.alpha = 1f
         }
 
         val resize = CornerGripView(this, topLeft = false)
