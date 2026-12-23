@@ -20,7 +20,6 @@ import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -63,8 +62,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
@@ -82,8 +79,6 @@ private val Ink = Color(0xFF101418)
 private val Muted = Color(0xFF35424A)
 private val Aqua = Color(0xFF3FBFC0)
 private val Sky = Color(0xFF66AEE8)
-private val Lavender = Color(0xFF9B98E8)
-private val CanvasWhite = Color(0xFFF4F9FC)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -136,8 +131,8 @@ private fun TranslatorHome(activity: MainActivity) {
         colorScheme = lightColorScheme(
             primary = Aqua,
             secondary = Sky,
-            background = CanvasWhite,
-            surface = Color.White,
+            background = Color.Transparent,
+            surface = Color.Transparent,
             onSurface = Ink
         )
     ) {
@@ -155,7 +150,7 @@ private fun TranslatorHome(activity: MainActivity) {
                 ) {
                     Column(Modifier.weight(1f)) {
                         Text(
-                            "SCREEN TRANSLATOR  /  LIQUID GLASS",
+                            "SCREEN TRANSLATOR  /  TRANSPARENT UI",
                             color = Ink,
                             fontSize = 8.sp,
                             letterSpacing = 1.35.sp,
@@ -168,7 +163,7 @@ private fun TranslatorHome(activity: MainActivity) {
                     }
                 }
 
-                LiquidGlassPanel {
+                TransparentSection {
                     Column {
                         SectionTitle("识别系统", "TEXT DETECTION")
                         Spacer(Modifier.height(11.dp))
@@ -191,7 +186,7 @@ private fun TranslatorHome(activity: MainActivity) {
                     }
                 }
 
-                LiquidGlassPanel {
+                TransparentSection {
                     Column {
                         SectionTitle("在线翻译", "ONLINE TRANSLATION")
                         Spacer(Modifier.height(10.dp))
@@ -204,7 +199,7 @@ private fun TranslatorHome(activity: MainActivity) {
                     }
                 }
 
-                LiquidGlassPanel {
+                TransparentSection {
                     Column {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             SectionTitle("译文外观", "TRANSLATION APPEARANCE")
@@ -224,11 +219,11 @@ private fun TranslatorHome(activity: MainActivity) {
                             },
                             valueRange = 0.45f..0.95f
                         )
-                        Text("调整浮层透明度；翻译框使用单道柔和光边。", color = Muted, fontSize = 10.sp)
+                        Text("调整译文和边框的可见度；翻译框内部始终透明。", color = Muted, fontSize = 10.sp)
                     }
                 }
 
-                LiquidGlassPanel {
+                TransparentSection {
                     Column {
                         SectionTitle("选择原文语言", "SOURCE LANGUAGE")
                         Spacer(Modifier.height(10.dp))
@@ -356,7 +351,7 @@ private fun TranslatorHome(activity: MainActivity) {
 }
 
 @Composable
-private fun LiquidGlassPanel(
+private fun TransparentSection(
     content: @Composable ColumnScope.() -> Unit
 ) {
     Column(
@@ -398,8 +393,7 @@ private fun LiveDot() {
         Modifier
             .size(7.dp)
             .graphicsLayer(alpha = alpha)
-            .clip(CircleShape)
-            .background(Aqua)
+            .border(1.dp, Aqua, CircleShape)
     )
 }
 
