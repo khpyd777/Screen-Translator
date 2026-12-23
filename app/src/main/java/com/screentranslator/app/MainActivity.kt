@@ -45,11 +45,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
@@ -61,14 +59,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
@@ -79,7 +74,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 
 private val Ink = Color(0xFF101418)
 private val Muted = Color(0xFF35424A)
@@ -102,95 +96,11 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun TranslatorHome(activity: MainActivity) {
     val prefs = remember { activity.getSharedPreferences("translator_setup", Context.MODE_PRIVATE) }
-    var online by remember { mutableStateOf(prefs.getBoolean("online_mode", false)) }
     var selectedJapaneseSource by remember {
         mutableStateOf(prefs.getBoolean("source_is_japanese", false))
     }
     var opacity by remember { mutableFloatStateOf(prefs.getFloat("overlay_opacity", 0.88f)) }
-    var status by remember { mutableStateOf("准备就绪") }
-    var offlineModelsReady by remember { mutableStateOf(false) }
-    var chineseModelReady by remember { mutableStateOf(false) }
-    var englishModelReady by remember { mutableStateOf(false) }
-    var japaneseModelReady by remember { mutableStateOf(false) }
-    var checkingModels by remember { mutableStateOf(true) }
-    var downloadingModels by remember { mutableStateOf(false) }
-    var importingModels by remember { mutableStateOf(false) }
-    val uiScope = rememberCoroutineScope()
-    val modelImportLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocumentTree()
-    ) { treeUri ->
-        if (treeUri != null) {
-            importingModels = true
-            offlineModelsReady = false
-            uiScope.launch {
-                try {
-                    NllbModelManager(activity).importModelDirectory(
-                        treeUri,
-                        activity.contentResolver
-                    ) { message -> activity.runOnUiThread { status = message } }
-                    val verifier = TranslatorEngine(false, activity)
-                    try {
-                        verifier.verifyOfflineTranslations { message ->
-                            activity.runOnUiThread { status = message }
-                        }
-                    } finally {
-                        verifier.close()
-                    }
-                    chineseModelReady = true
-                    englishModelReady = true
-                    japaneseModelReady = true
-                    offlineModelsReady = true
-                    prefs.edit().putBoolean("offline_models_ready", true).apply()
-                    status = "模型导入并验证成功：英文→中文、日文→中文均可离线翻译"
-                } catch (error: Exception) {
-                    val ready = NllbModelManager(activity).isModelReady()
-                    chineseModelReady = ready
-                    englishModelReady = ready
-                    japaneseModelReady = ready
-                    offlineModelsReady = false
-                    prefs.edit().putBoolean("offline_models_ready", false).apply()
-                    status = "导入失败：" + describeError(error)
-                } finally {
-                    importingModels = false
-                }
-            }
-        }
-    }
-
-    LaunchedEffect(Unit) {
-        val modelEngine = TranslatorEngine(false, activity)
-        try {
-            val modelStates = modelEngine.requiredModelStates()
-            chineseModelReady = modelStates.first
-            japaneseModelReady = modelStates.second
-            englishModelReady = modelStates.third
-            if (chineseModelReady && japaneseModelReady && englishModelReady) {
-                status = "NLLB 模型文件已找到，正在进行本地双语试译…"
-                try {
-                    modelEngine.verifyOfflineTranslations { message -> status = message }
-                    offlineModelsReady = true
-                    status = "离线验证通过：英文→中文、日文→中文均成功"
-                } catch (error: Exception) {
-                    offlineModelsReady = false
-                    status = "模型文件存在，但离线试译失败：" + describeError(error)
-                }
-            } else {
-                offlineModelsReady = false
-                status = "尚未安装完整的 NLLB 模型（约 658 MB）"
-            }
-            prefs.edit().putBoolean("offline_models_ready", offlineModelsReady).apply()
-        } catch (error: Exception) {
-            offlineModelsReady = false
-            chineseModelReady = false
-            englishModelReady = false
-            japaneseModelReady = false
-            prefs.edit().putBoolean("offline_models_ready", false).apply()
-            status = "模型检测失败：" + describeError(error)
-        } finally {
-            modelEngine.close()
-            checkingModels = false
-        }
-    }
+    var status by remember { mutableStateOf("准备就绪 · 在线翻译") }
 
     val captureLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -200,12 +110,12 @@ private fun TranslatorHome(activity: MainActivity) {
                 action = ScreenTranslateService.ACTION_START
                 putExtra(ScreenTranslateService.EXTRA_RESULT_CODE, result.resultCode)
                 putExtra(ScreenTranslateService.EXTRA_DATA, result.data)
-                putExtra(ScreenTranslateService.EXTRA_ONLINE, online)
                 putExtra(ScreenTranslateService.EXTRA_SOURCE_JAPANESE, selectedJapaneseSource)
                 putExtra(ScreenTranslateService.EXTRA_OPACITY, opacity)
             }
             ContextCompat.startForegroundService(activity, service)
-            status = "悬浮翻译已启动 · " + (if (selectedJapaneseSource) "日文→中文" else "英文→中文") + (if (online) " · 在线" else " · 离线")
+            status = "悬浮翻译已启动 · " +
+                (if (selectedJapaneseSource) "日文→中文" else "英文→中文") + " · 在线"
         } else {
             status = "未授予屏幕录制权限"
         }
@@ -325,191 +235,13 @@ private fun TranslatorHome(activity: MainActivity) {
 
                 LiquidGlassPanel(glow = highlight * 0.85f) {
                     Column {
-                        SectionTitle("翻译系统", "TRANSLATION ENGINE")
-                        Spacer(Modifier.height(11.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                            LiquidModeButton(
-                                title = "在线翻译",
-                                detail = "网络翻译",
-                                selected = online,
-                                tint = Sky,
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                online = true
-                                prefs.edit().putBoolean("online_mode", true).apply()
-                                status = "已切换在线翻译"
-                            }
-                            LiquidModeButton(
-                                title = "离线翻译",
-                                detail = "本机模型",
-                                selected = !online,
-                                tint = Aqua,
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                online = false
-                                prefs.edit().putBoolean("online_mode", false).apply()
-                                status = if (offlineModelsReady) {
-                                    "离线双向试译已通过"
-                                } else {
-                                    "离线模型尚未通过双向试译"
-                                }
-                            }
-                        }
-                        Spacer(Modifier.height(9.dp))
+                        SectionTitle("在线翻译", "ONLINE TRANSLATION")
+                        Spacer(Modifier.height(10.dp))
                         Text(
-                            if (online) "在线模式：每段新文字单独发起翻译。" else "离线模式：只使用已安装并通过试译的本地模型。",
+                            "仅使用网络翻译服务，支持英文→中文与日文→中文。识别到新文字后会并行请求，并逐段显示结果。",
                             color = Muted,
-                            fontSize = 10.sp,
-                            lineHeight = 15.sp
-                        )
-                    }
-                }
-
-                LiquidGlassPanel(glow = highlight) {
-                    Column {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                SectionTitle("离线模型", "INSTALL  /  VERIFY")
-                                Spacer(Modifier.height(4.dp))
-                                Text(
-                                    "同一套 NLLB 多语言模型同时支持英文→中文和日文→中文；安装后会分别进行真实试译。",
-                                    color = Muted,
-                                    fontSize = 10.sp,
-                                    lineHeight = 15.sp
-                                )
-                            }
-                            Icon(
-                                Icons.Default.CloudDownload,
-                                null,
-                                tint = if (offlineModelsReady) Aqua else Sky,
-                                modifier = Modifier.size(25.dp)
-                            )
-                        }
-                        Spacer(Modifier.height(12.dp))
-                        ModelPill(
-                            "NLLB 多语言模型（英译中 + 日译中）",
-                            chineseModelReady && englishModelReady && japaneseModelReady
-                        )
-                        Spacer(Modifier.height(11.dp))
-                        LiquidActionButton(
-                            modifier = Modifier.fillMaxWidth().height(50.dp),
-                            tint = Lavender,
-                            enabled = !downloadingModels && !importingModels && !checkingModels,
-                            onClick = {
-                                downloadingModels = true
-                                offlineModelsReady = false
-                                status = "正在检查下载环境…"
-                                uiScope.launch {
-                                    val modelEngine = TranslatorEngine(false, activity)
-                                    try {
-                                        modelEngine.downloadRequiredModels(activity) { message ->
-                                            activity.runOnUiThread { status = message }
-                                        }
-                                        val modelStates = modelEngine.requiredModelStates()
-                                        chineseModelReady = modelStates.first
-                                        japaneseModelReady = modelStates.second
-                                        englishModelReady = modelStates.third
-                                        if (!chineseModelReady || !japaneseModelReady || !englishModelReady) {
-                                            throw IllegalStateException(
-                                                "模型未完整安装（中文目标=" + chineseModelReady +
-                                                    "，英语源=" + englishModelReady +
-                                                    "，日语源=" + japaneseModelReady + "）"
-                                            )
-                                        }
-                                        offlineModelsReady = true
-                                        prefs.edit().putBoolean("offline_models_ready", true).apply()
-                                        status = "验证成功：英译中与日译中均可离线翻译"
-                                    } catch (error: Exception) {
-                                        val modelStates = runCatching { modelEngine.requiredModelStates() }.getOrNull()
-                                        chineseModelReady = modelStates?.first == true
-                                        japaneseModelReady = modelStates?.second == true
-                                        englishModelReady = modelStates?.third == true
-                                        offlineModelsReady = false
-                                        prefs.edit().putBoolean("offline_models_ready", false).apply()
-                                        status = describeError(error)
-                                    } finally {
-                                        modelEngine.close()
-                                        downloadingModels = false
-                                    }
-                                }
-                            }
-                        ) {
-                            Row(
-                                Modifier.fillMaxSize(),
-                                horizontalArrangement = Arrangement.Center,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                if (downloadingModels || importingModels) {
-                                    CircularProgressIndicator(
-                                        Modifier.size(17.dp),
-                                        color = Aqua,
-                                        strokeWidth = 2.dp
-                                    )
-                                    Spacer(Modifier.width(9.dp))
-                                    Text(if (importingModels) "导入并校验中…" else "下载并实测中…", color = Ink, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                                } else {
-                                    Icon(Icons.Default.CloudDownload, null, tint = Ink, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(
-                                        when {
-                                            checkingModels -> "正在检查模型…"
-                                            offlineModelsReady -> "重新验证离线模型"
-                                            else -> "安装并测试离线模型"
-                                        },
-                                        color = Ink,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                }
-                            }
-                        }
-                        Spacer(Modifier.height(8.dp))
-                        LiquidActionButton(
-                            modifier = Modifier.fillMaxWidth().height(46.dp),
-                            tint = Aqua,
-                            enabled = !downloadingModels && !importingModels && !checkingModels,
-                            onClick = { modelImportLauncher.launch(null) }
-                        ) {
-                            Row(
-                                Modifier.fillMaxSize(),
-                                horizontalArrangement = Arrangement.Center,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text("导入已下载的模型文件夹", color = Ink, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                            }
-                        }
-                        Spacer(Modifier.height(9.dp))
-                        Text(
-                            when {
-                                checkingModels -> "正在检查设备上的模型与翻译能力…"
-                                downloadingModels || importingModels -> status
-                                offlineModelsReady -> "两个方向的离线实测都已通过。"
-                                else -> status
-                            },
-                            color = Ink,
-                            fontSize = 10.sp,
-                            lineHeight = 15.sp,
-                            maxLines = 7,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        if (!downloadingModels && !importingModels && !checkingModels && !offlineModelsReady) {
-                            Spacer(Modifier.height(3.dp))
-                            Text(
-                                "也可以先下载全部 6 个 NLLB 文件放入同一文件夹，再点上方导入；导入时会逐个校验 SHA-256。",
-                                color = Muted.copy(alpha = 0.82f),
-                                fontSize = 9.sp,
-                                lineHeight = 14.sp
-                            )
-                        }
-                        Text(
-                            "打开 NLLB 官方模型文件页（658 MB）",
-                            color = Aqua,
-                            fontSize = 10.sp,
-                            modifier = Modifier.clickable {
-                                activity.startActivity(
-                                    Intent(Intent.ACTION_VIEW, Uri.parse("https://huggingface.co/ADPer/nllb-200-distilled-600M-mobile/tree/c998583de40ac4331dce8e8d7254d4456696133a"))
-                                )
-                            }.padding(top = 5.dp)
+                            fontSize = 11.sp,
+                            lineHeight = 17.sp
                         )
                     }
                 }
@@ -581,9 +313,7 @@ private fun TranslatorHome(activity: MainActivity) {
                     tint = Aqua,
                     shape = RoundedCornerShape(22.dp),
                     onClick = {
-                        if (!online && !offlineModelsReady) {
-                            status = "离线模型尚未通过英译中、日译中实测"
-                        } else if (!Settings.canDrawOverlays(activity)) {
+                        if (!Settings.canDrawOverlays(activity)) {
                             activity.startActivity(
                                 Intent(
                                     Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
@@ -659,7 +389,7 @@ private fun TranslatorHome(activity: MainActivity) {
                 }
 
                 Text(
-                    "SCREEN TRANSLATOR  ·  WHITE LIQUID GLASS  ·  V1.8.1",
+                    "SCREEN TRANSLATOR  ·  WHITE LIQUID GLASS  ·  V1.9.0",
                     modifier = Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 12.dp),
                     color = Muted.copy(alpha = 0.65f),
                     fontSize = 8.sp,
@@ -668,18 +398,6 @@ private fun TranslatorHome(activity: MainActivity) {
             }
         }
     }
-}
-
-private fun describeError(error: Throwable): String {
-    val chain = generateSequence(error) { it.cause }.take(5).map { cause ->
-        val code = runCatching {
-            cause.javaClass.methods.firstOrNull { it.name == "getErrorCode" && it.parameterTypes.isEmpty() }
-                ?.invoke(cause)?.toString()
-        }.getOrNull()
-        val label = cause.javaClass.simpleName + (code?.let { " (code " + it + ")" } ?: "")
-        label + ": " + (cause.message ?: "无详细描述")
-    }.joinToString(" → ")
-    return chain.take(520)
 }
 
 @Composable
@@ -849,32 +567,6 @@ private fun LiquidModeButton(
 }
 
 @Composable
-private fun ModelPill(label: String, ready: Boolean) {
-    val shape = RoundedCornerShape(30.dp)
-    Row(
-        Modifier
-            .clip(shape)
-            .background(if (ready) Color(0x2A58C9BD) else Color(0x70FFFFFF))
-            .border(
-                1.dp,
-                if (ready) Aqua.copy(alpha = 0.40f) else Color.White,
-                shape
-            )
-            .padding(horizontal = 9.dp, vertical = 7.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Box(
-            Modifier
-                .size(6.dp)
-                .clip(CircleShape)
-                .background(if (ready) Aqua else Color(0xFFB4C4CF))
-        )
-        Spacer(Modifier.width(6.dp))
-        Text(label, color = Ink, fontSize = 9.sp)
-    }
-}
-
-@Composable
 private fun LiquidUtilityButton(
     label: String,
     icon: androidx.compose.ui.graphics.vector.ImageVector,
@@ -920,8 +612,8 @@ private fun LiquidActionButton(
             tapPulse -> 0.94f
             else -> 1f
         },
-        animationSpec = spring(dampingRatio = 0.28f, stiffness = 430f),
-        label = "liquid-tap-squash-x"
+        animationSpec = spring(dampingRatio = 0.30f, stiffness = 390f),
+        label = "liquid-press-x"
     )
     val scaleY by animateFloatAsState(
         targetValue = when {
@@ -929,22 +621,24 @@ private fun LiquidActionButton(
             tapPulse -> 1.06f
             else -> 1f
         },
-        animationSpec = spring(dampingRatio = 0.30f, stiffness = 390f),
-        label = "liquid-tap-squash-y"
+        animationSpec = spring(dampingRatio = 0.32f, stiffness = 360f),
+        label = "liquid-press-y"
     )
-    val waterSpread by animateFloatAsState(
-        targetValue = when {
-            pressed -> 0.52f
-            tapPulse -> 1.28f
-            else -> 0f
-        },
-        animationSpec = spring(dampingRatio = 0.42f, stiffness = 250f),
-        label = "liquid-water-spread"
-    )
-    val glow = if (pressed || tapPulse) 1f else 0f
+    val fill = when {
+        pressed || tapPulse -> Brush.linearGradient(
+            listOf(tint.copy(alpha = 0.34f), Color.White, tint.copy(alpha = 0.24f))
+        )
+        selected -> Brush.linearGradient(
+            listOf(Color.White, tint.copy(alpha = 0.18f), Color(0xFFEAF3F6))
+        )
+        else -> Brush.linearGradient(
+            listOf(Color(0xFFFDFEFF), Color(0xFFEAF3F6), Color(0xFFF9FCFD))
+        )
+    }
+
     LaunchedEffect(tapPulse) {
         if (tapPulse) {
-            delay(250L)
+            delay(230L)
             tapPulse = false
         }
     }
@@ -954,66 +648,18 @@ private fun LiquidActionButton(
             .graphicsLayer {
                 this.scaleX = scaleX
                 this.scaleY = scaleY
-                this.shadowElevation = if (pressed) 2.dp.toPx() else 7.dp.toPx()
-                this.shape = shape
-                this.clip = true
             }
+            .shadow(if (pressed) 2.dp else 7.dp, shape)
             .clip(shape)
-            .drawBehind {
-                val corner = CornerRadius(18.dp.toPx(), 18.dp.toPx())
-                val fill = when {
-                    pressed || tapPulse -> Brush.linearGradient(
-                        listOf(tint.copy(alpha = 0.30f), Color.White, tint.copy(alpha = 0.22f))
-                    )
-                    selected -> Brush.linearGradient(
-                        listOf(Color.White, tint.copy(alpha = 0.16f), Color(0xFFF4FAFC))
-                    )
-                    else -> Brush.linearGradient(
-                        listOf(Color(0xFFFDFEFF), Color(0xFFEAF3F6), Color(0xFFF9FCFD))
-                    )
-                }
-                drawRoundRect(brush = fill, cornerRadius = corner)
-                drawRoundRect(
-                    brush = Brush.linearGradient(
-                        if (pressed || tapPulse) listOf(Color(0xFF8FCBD1), tint, Color.White)
-                        else listOf(Color.White, Color(0xFFBDD7DF), Color.White)
-                    ),
-                    cornerRadius = corner,
-                    style = androidx.compose.ui.graphics.drawscope.Stroke(
-                        width = if (pressed || tapPulse) 2.1.dp.toPx() else 1.dp.toPx()
-                    )
-                )
-                if (waterSpread > 0f) {
-                    val center = androidx.compose.ui.geometry.Offset(size.width * 0.5f, size.height * 0.5f)
-                    val radius = size.minDimension * (0.20f + waterSpread * 0.52f)
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            listOf(Color.White.copy(alpha = 0.60f), tint.copy(alpha = 0.22f), Color.Transparent),
-                            center = center,
-                            radius = radius
-                        ),
-                        radius = radius,
-                        center = center
-                    )
-                }
-                if (glow > 0f) {
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            listOf(tint.copy(alpha = 0.30f), tint.copy(alpha = 0.05f), Color.Transparent)
-                        ),
-                        radius = size.minDimension * 0.62f,
-                        center = androidx.compose.ui.geometry.Offset(size.width * 0.5f, size.height * 0.5f)
-                    )
-                }
-                drawLine(
-                    brush = Brush.horizontalGradient(
-                        listOf(Color.Transparent, Color.White.copy(alpha = 0.98f), Color.Transparent)
-                    ),
-                    start = androidx.compose.ui.geometry.Offset(size.width * 0.12f, 1.dp.toPx()),
-                    end = androidx.compose.ui.geometry.Offset(size.width * 0.66f, 1.dp.toPx()),
-                    strokeWidth = 1.dp.toPx()
-                )
-            }
+            .background(fill, shape)
+            .border(
+                width = if (pressed || tapPulse) 2.dp else 1.dp,
+                brush = Brush.linearGradient(
+                    if (pressed || tapPulse) listOf(Color(0xFF80C9D0), tint, Color.White)
+                    else listOf(Color.White, Color(0xFFBDD7DF), Color.White)
+                ),
+                shape = shape
+            )
             .clickable(
                 interactionSource = interactions,
                 indication = null,
@@ -1024,6 +670,23 @@ private fun LiquidActionButton(
                 }
             )
     ) {
+        if (pressed || tapPulse) {
+            androidx.compose.foundation.Canvas(
+                Modifier.matchParentSize().clip(shape)
+            ) {
+                val center = androidx.compose.ui.geometry.Offset(size.width * 0.5f, size.height * 0.5f)
+                val radius = size.minDimension * if (pressed) 0.62f else 0.78f
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        listOf(Color.White.copy(alpha = 0.58f), tint.copy(alpha = 0.20f), Color.Transparent),
+                        center = center,
+                        radius = radius
+                    ),
+                    radius = radius,
+                    center = center
+                )
+            }
+        }
         content()
     }
 }
