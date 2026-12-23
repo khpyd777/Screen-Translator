@@ -108,7 +108,9 @@ private fun TranslatorHome(activity: MainActivity) {
     var selectedJapaneseSource by remember {
         mutableStateOf(prefs.getBoolean("source_is_japanese", false))
     }
-    var opacity by remember { mutableFloatStateOf(prefs.getFloat("overlay_opacity", 0.88f)) }
+    var translationBackgroundOpacity by remember {
+        mutableFloatStateOf(prefs.getFloat("translation_background_opacity", 0.70f))
+    }
     var status by remember { mutableStateOf("准备就绪 · 在线翻译") }
 
     // Remove the legacy private NLLB cache after moving to the online-only release.
@@ -128,7 +130,10 @@ private fun TranslatorHome(activity: MainActivity) {
                 putExtra(ScreenTranslateService.EXTRA_RESULT_CODE, result.resultCode)
                 putExtra(ScreenTranslateService.EXTRA_DATA, result.data)
                 putExtra(ScreenTranslateService.EXTRA_SOURCE_JAPANESE, selectedJapaneseSource)
-                putExtra(ScreenTranslateService.EXTRA_OPACITY, opacity)
+                putExtra(
+                    ScreenTranslateService.EXTRA_TRANSLATION_BACKGROUND_OPACITY,
+                    translationBackgroundOpacity
+                )
             }
             ContextCompat.startForegroundService(activity, service)
             status = "悬浮翻译已启动 · " +
@@ -212,7 +217,7 @@ private fun TranslatorHome(activity: MainActivity) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             LiveDot()
                             Spacer(Modifier.width(7.dp))
-                            Text("画面轻量检测目标：每秒约 20 次", color = Muted, fontSize = 10.sp)
+                            Text("画面轻量检测目标：每秒约 25 次", color = Muted, fontSize = 10.sp)
                         }
                         Text(
                             "只有 OCR 确认识别文字发生变化，才会启动翻译；画面动画不重复翻译。",
@@ -228,7 +233,7 @@ private fun TranslatorHome(activity: MainActivity) {
                         SectionTitle("在线翻译", "ONLINE TRANSLATION")
                         Spacer(Modifier.height(10.dp))
                         Text(
-                            "仅使用网络翻译服务，支持英文→中文与日文→中文。识别到新文字后会并行请求，并逐段显示结果。",
+                            "仅使用网络翻译服务，支持英文→中文与日文→中文。识别到新文字后并行请求，并按阅读顺序合并为连续译文块。",
                             color = Muted,
                             fontSize = 11.sp,
                             lineHeight = 17.sp
@@ -239,24 +244,24 @@ private fun TranslatorHome(activity: MainActivity) {
                 LiquidGlassPanel {
                     Column {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            SectionTitle("译文外观", "TRANSLATION APPEARANCE")
+                            SectionTitle("译文白底覆盖透明度", "TRANSLATION BACKGROUND OPACITY")
                             Spacer(Modifier.weight(1f))
                             Text(
-                                (opacity * 100).toInt().toString() + "%",
+                                (translationBackgroundOpacity * 100).toInt().toString() + "%",
                                 color = Ink,
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Bold
                             )
                         }
                         Slider(
-                            value = opacity,
+                            value = translationBackgroundOpacity,
                             onValueChange = {
-                                opacity = it
-                                prefs.edit().putFloat("overlay_opacity", it).apply()
+                                translationBackgroundOpacity = it
+                                prefs.edit().putFloat("translation_background_opacity", it).apply()
                             },
-                            valueRange = 0.45f..0.95f
+                            valueRange = 0f..1f
                         )
-                        Text("调整译文与发光边框的透明度；翻译框内部保持透明。", color = Muted, fontSize = 10.sp)
+                        Text("调整译文下方白色底层的不透明度；默认 70%，不影响悬浮框边框。", color = Muted, fontSize = 10.sp)
                     }
                 }
 
