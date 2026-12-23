@@ -517,15 +517,6 @@ private fun LiquidGlassPanel(
                 cornerRadius = CornerRadius(23.dp.toPx()),
                 style = Stroke(width = 0.65.dp.toPx())
             )
-            drawLine(
-                Brush.horizontalGradient(
-                    listOf(Color.Transparent, Color.White.copy(alpha = 0.52f), Color.Transparent)
-                ),
-                start = Offset(size.width * 0.12f, 1.5.dp.toPx()),
-                end = Offset(size.width * 0.88f, 1.5.dp.toPx()),
-                strokeWidth = 1.1.dp.toPx(),
-                cap = StrokeCap.Round
-            )
         }
         Column(
             Modifier
