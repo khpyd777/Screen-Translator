@@ -85,6 +85,7 @@ class ScreenTranslateService : Service() {
         private const val FRAME_COMPARE_WATCHDOG_MS = 4_000L
         private const val MAX_PARALLEL_TRANSLATIONS = 4
         private const val MAX_BLOCKS_PER_FRAME = 12
+        private const val MAX_JAPANESE_SENTENCES_PER_FRAME = 24
         private const val PROCESSING_WATCHDOG_MS = 12_000L
     }
 
@@ -1241,34 +1242,37 @@ class ScreenTranslateService : Service() {
             return
         }
         val rawCandidates = results.flatMap { (result, fromJapaneseRecognizer) ->
-            result.textBlocks.mapNotNull { block ->
-                val bounds = block.boundingBox ?: return@mapNotNull null
-                // The capture callback hides our translated text before OCR. Do not
-                // discard a source block just because it occupies the same coordinates
-                // as an existing Chinese label; source text naturally overlaps it.
-                val lineTexts = block.lines.map { it.text.trim() }.filter { it.isNotBlank() }
-                if (lineTexts.isEmpty()) return@mapNotNull null
-                // The user explicitly selected the source language before starting capture.
-                // Do not classify/detect language in the OCR stage.
-                val japaneseBlock = selectedJapaneseSource
-                val value = lineTexts.joinToString(if (selectedJapaneseSource) "" else " ").trim()
-                val meaningfulChars = value.count {
-                    it.isLetterOrDigit() || isJapaneseKana(it) || it.code in 0x4E00..0x9FFF
-                }
-                val digitCount = value.count { it.isDigit() }
-                if (value.length < 2 || meaningfulChars < 2 ||
-                    (digitCount >= 7 && digitCount.toFloat() / meaningfulChars.coerceAtLeast(1) > 0.82f) ||
-                    bounds.width() < dp(16) || bounds.height() < dp(8)
-                ) {
-                    null
+            result.textBlocks.flatMap { block ->
+                if (selectedJapaneseSource) {
+                    // Japanese is split line-by-line first, then by sentence-ending
+                    // punctuation inside each line. Each fragment keeps its own OCR bounds.
+                    block.lines.flatMap { line ->
+                        japaneseLineCandidates(line, fromJapaneseRecognizer)
+                    }
                 } else {
-                    BlockItem(
-                        bounds = Rect(bounds),
-                        text = value,
-                        lineCount = lineTexts.size,
-                        japaneseSource = japaneseBlock,
-                        fromJapaneseRecognizer = fromJapaneseRecognizer
-                    )
+                    // English recognition and paragraph grouping remain unchanged.
+                    val bounds = block.boundingBox ?: return@flatMap emptyList()
+                    val lineTexts = block.lines.map { it.text.trim() }.filter { it.isNotBlank() }
+                    if (lineTexts.isEmpty()) return@flatMap emptyList()
+                    val value = lineTexts.joinToString(" ").trim()
+                    val meaningfulChars = value.count { it.isLetterOrDigit() }
+                    val digitCount = value.count { it.isDigit() }
+                    if (value.length < 2 || meaningfulChars < 2 ||
+                        (digitCount >= 7 && digitCount.toFloat() / meaningfulChars.coerceAtLeast(1) > 0.82f) ||
+                        bounds.width() < dp(16) || bounds.height() < dp(8)
+                    ) {
+                        emptyList()
+                    } else {
+                        listOf(
+                            BlockItem(
+                                bounds = Rect(bounds),
+                                text = value,
+                                lineCount = lineTexts.size,
+                                japaneseSource = false,
+                                fromJapaneseRecognizer = fromJapaneseRecognizer
+                            )
+                        )
+                    }
                 }
             }
         }
@@ -1285,7 +1289,7 @@ class ScreenTranslateService : Service() {
         }
         val candidates = uniqueCandidates
             .sortedByDescending { candidateQuality(it) }
-            .take(MAX_BLOCKS_PER_FRAME)
+            .take(if (selectedJapaneseSource) MAX_JAPANESE_SENTENCES_PER_FRAME else MAX_BLOCKS_PER_FRAME)
             .sortedWith(compareBy<BlockItem> { it.bounds.top }.thenBy { it.bounds.left })
 
         Log.i("ScreenTranslator", "OCR candidates=${candidates.size} rawBlocks=${rawCandidates.size} language=${if (selectedJapaneseSource) "ja" else "en"}")
@@ -1481,6 +1485,158 @@ class ScreenTranslateService : Service() {
 
         // Release the OCR lock immediately. Translation owns the Bitmap until it finishes.
         finishProcessing(null, generation)
+    }
+
+    /**
+     * Split one Japanese OCR line into sentence-sized translation units.
+     * ML Kit supplies Symbol bounding boxes, allowing sentence fragments on the
+     * same visual line to be positioned independently instead of overlapping.
+     */
+    private fun japaneseLineCandidates(
+        line: Text.Line,
+        fromJapaneseRecognizer: Boolean
+    ): List<BlockItem> {
+        val lineBounds = line.boundingBox ?: return emptyList()
+        val lineText = line.text.trim()
+        if (lineText.isBlank()) return emptyList()
+
+        val symbols = line.elements.flatMap { element -> element.symbols }
+        val allSymbolsHaveBounds = symbols.isNotEmpty() && symbols.all {
+            !it.text.isNullOrBlank() && it.boundingBox != null
+        }
+
+        val fragments = if (allSymbolsHaveBounds) {
+            splitJapaneseSymbols(symbols, line.angle)
+        } else {
+            splitJapaneseTextByPunctuation(lineText).map { (text, start, end) ->
+                text to estimateJapaneseTextBounds(lineBounds, start, end, lineText.length, line.angle)
+            }
+        }
+
+        return fragments.mapNotNull { (rawText, rawBounds) ->
+            val value = rawText.trim()
+            if (value.isBlank()) return@mapNotNull null
+            val bounds = Rect(rawBounds)
+            val meaningfulChars = value.count {
+                it.isLetterOrDigit() || isJapaneseKana(it) || it.code in 0x4E00..0x9FFF
+            }
+            val digitCount = value.count { it.isDigit() }
+            // Japanese replies and short clauses can legitimately be a single glyph.
+            if (meaningfulChars < 1 ||
+                (digitCount >= 7 && digitCount.toFloat() / meaningfulChars.coerceAtLeast(1) > 0.82f) ||
+                bounds.width() < dp(6) || bounds.height() < dp(6)
+            ) {
+                null
+            } else {
+                BlockItem(
+                    bounds = bounds,
+                    text = value,
+                    lineCount = 1,
+                    japaneseSource = true,
+                    fromJapaneseRecognizer = fromJapaneseRecognizer
+                )
+            }
+        }
+    }
+
+    private fun splitJapaneseSymbols(
+        symbols: List<Text.Symbol>,
+        lineAngle: Float
+    ): List<Pair<String, Rect>> {
+        val result = mutableListOf<Pair<String, Rect>>()
+        val text = StringBuilder()
+        var bounds: Rect? = null
+
+        fun flush() {
+            if (text.isNotEmpty()) {
+                val fragmentBounds = bounds?.let { Rect(it) }
+                if (fragmentBounds != null) result += text.toString() to fragmentBounds
+            }
+            text.setLength(0)
+            bounds = null
+        }
+
+        symbols.forEach { symbol ->
+            val symbolText = symbol.text.orEmpty()
+            val symbolBounds = symbol.boundingBox ?: return@forEach
+            if (symbolText.isEmpty()) return@forEach
+            symbolText.forEachIndexed { index, char ->
+                text.append(char)
+                val charBounds = estimateSymbolCharacterBounds(
+                    symbolBounds, index, symbolText.length, lineAngle
+                )
+                if (bounds == null) {
+                    bounds = charBounds
+                } else {
+                    bounds = Rect(bounds!!).apply { union(charBounds) }
+                }
+                if (isJapaneseSentenceTerminator(char)) flush()
+            }
+        }
+        flush()
+        return result
+    }
+
+    /** Keep sentence-ending punctuation attached to the sentence before it. */
+    private fun splitJapaneseTextByPunctuation(text: String): List<Triple<String, Int, Int>> {
+        val result = mutableListOf<Triple<String, Int, Int>>()
+        var start = 0
+        text.forEachIndexed { index, char ->
+            if (isJapaneseSentenceTerminator(char)) {
+                val end = index + 1
+                val part = text.substring(start, end).trim()
+                if (part.isNotBlank()) result += Triple(part, start, end)
+                start = end
+            }
+        }
+        if (start < text.length) {
+            val part = text.substring(start).trim()
+            if (part.isNotBlank()) result += Triple(part, start, text.length)
+        }
+        return result
+    }
+
+    private fun isJapaneseSentenceTerminator(char: Char): Boolean =
+        char == '。' || char == '！' || char == '？' ||
+            char == '!' || char == '?' || char == '．'
+
+    private fun estimateJapaneseTextBounds(
+        lineBounds: Rect,
+        start: Int,
+        end: Int,
+        totalLength: Int,
+        lineAngle: Float
+    ): Rect {
+        val count = totalLength.coerceAtLeast(1)
+        val vertical = kotlin.math.abs(kotlin.math.sin(Math.toRadians(lineAngle.toDouble()))) > 0.7
+        return if (vertical) {
+            val top = lineBounds.top + lineBounds.height() * start / count
+            val bottom = lineBounds.top + lineBounds.height() * end / count
+            Rect(lineBounds.left, top, lineBounds.right, bottom.coerceAtLeast(top + 1))
+        } else {
+            val left = lineBounds.left + lineBounds.width() * start / count
+            val right = lineBounds.left + lineBounds.width() * end / count
+            Rect(left, lineBounds.top, right.coerceAtLeast(left + 1), lineBounds.bottom)
+        }
+    }
+
+    private fun estimateSymbolCharacterBounds(
+        symbolBounds: Rect,
+        index: Int,
+        count: Int,
+        lineAngle: Float
+    ): Rect {
+        if (count <= 1) return Rect(symbolBounds)
+        val vertical = kotlin.math.abs(kotlin.math.sin(Math.toRadians(lineAngle.toDouble()))) > 0.7
+        return if (vertical) {
+            val top = symbolBounds.top + symbolBounds.height() * index / count
+            val bottom = symbolBounds.top + symbolBounds.height() * (index + 1) / count
+            Rect(symbolBounds.left, top, symbolBounds.right, bottom.coerceAtLeast(top + 1))
+        } else {
+            val left = symbolBounds.left + symbolBounds.width() * index / count
+            val right = symbolBounds.left + symbolBounds.width() * (index + 1) / count
+            Rect(left, symbolBounds.top, right.coerceAtLeast(left + 1), symbolBounds.bottom)
+        }
     }
 
     private fun candidateQuality(item: BlockItem): Int {
