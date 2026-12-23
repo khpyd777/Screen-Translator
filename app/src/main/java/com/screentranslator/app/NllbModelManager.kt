@@ -40,12 +40,12 @@ class NllbModelManager(private val context: Context) {
         get() = File(context.filesDir, "models/nllb-200-distilled-600M-mobile")
 
     private val verifiedMarker: File
-        get() = File(modelDir, ".verified_${NllbModelCatalog.PINNED_REVISION.take(12)}")
+        get() = File(modelDir, ".verified_${NllbNllbModelCatalog.PINNED_REVISION.take(12)}")
 
     fun isModelReady(): Boolean {
         val hasMarker = modelDir.listFiles()?.any { it.isFile && it.name.startsWith(".verified") } == true
         if (!hasMarker) return false
-        return ModelCatalog.FILES.all { spec ->
+        return NllbModelCatalog.FILES.all { spec ->
             val file = File(modelDir, spec.name)
             file.isFile && file.length() == spec.sizeBytes
         }
@@ -72,14 +72,14 @@ class NllbModelManager(private val context: Context) {
             throw IOException("Unable to create model directory: ${modelDir.absolutePath}")
         }
 
-        val requiredFree = ModelCatalog.TOTAL_BYTES - installedSizeBytes() + 100L * 1024L * 1024L
+        val requiredFree = NllbModelCatalog.TOTAL_BYTES - installedSizeBytes() + 100L * 1024L * 1024L
         if (availableFreeBytes() < requiredFree.coerceAtLeast(150L * 1024L * 1024L)) {
             val needMb = (requiredFree.coerceAtLeast(150L * 1024L * 1024L) / (1024 * 1024))
             throw IOException("Not enough free storage. Please free at least $needMb MB and try again.")
         }
 
         var completedPrefixBytes = 0L
-        for (spec in ModelCatalog.FILES) {
+        for (spec in NllbModelCatalog.FILES) {
             val f = File(modelDir, spec.name)
             if (f.isFile && f.length() == spec.sizeBytes) {
                 completedPrefixBytes += spec.sizeBytes
@@ -87,7 +87,7 @@ class NllbModelManager(private val context: Context) {
         }
 
         var totalBytesSoFar = completedPrefixBytes
-        for ((index, spec) in ModelCatalog.FILES.withIndex()) {
+        for ((index, spec) in NllbModelCatalog.FILES.withIndex()) {
             coroutineContext.ensureActive()
             val finalFile = File(modelDir, spec.name)
             if (finalFile.isFile && finalFile.length() == spec.sizeBytes) {
@@ -105,7 +105,7 @@ class NllbModelManager(private val context: Context) {
             }
 
             if (existingPart < spec.sizeBytes) {
-                val url = "${ModelCatalog.RESOLVE_BASE_URL}/${spec.name}"
+                val url = "${NllbModelCatalog.RESOLVE_BASE_URL}/${spec.name}"
                 totalBytesSoFar = downloadFileWithResume(
                     urlString = url,
                     partFile = partFile,
@@ -119,10 +119,10 @@ class NllbModelManager(private val context: Context) {
             onProgress(
                 DownloadProgress(
                     downloadedBytes = totalBytesSoFar,
-                    totalBytes = ModelCatalog.TOTAL_BYTES,
+                    totalBytes = NllbModelCatalog.TOTAL_BYTES,
                     currentFileName = spec.name,
                     currentFileIndex = index + 1,
-                    totalFiles = ModelCatalog.FILES.size,
+                    totalFiles = NllbModelCatalog.FILES.size,
                     bytesPerSecond = 0L,
                     verifying = true
                 )
@@ -145,7 +145,7 @@ class NllbModelManager(private val context: Context) {
 
         // Remove stale markers and write current verified marker
         modelDir.listFiles()?.filter { it.name.startsWith(".verified") }?.forEach { it.delete() }
-        verifiedMarker.writeText("${ModelCatalog.REPO_ID}@${ModelCatalog.PINNED_REVISION}\n")
+        verifiedMarker.writeText("${NllbModelCatalog.REPO_ID}@${NllbModelCatalog.PINNED_REVISION}\n")
     }
 
     /**
@@ -167,12 +167,12 @@ class NllbModelManager(private val context: Context) {
         if (!staging.mkdirs()) throw IOException("无法创建导入临时目录")
 
         try {
-            for ((index, spec) in NllbModelCatalog.FILES.withIndex()) {
+            for ((index, spec) in NllbNllbModelCatalog.FILES.withIndex()) {
                 coroutineContext.ensureActive()
                 val source = tree.findFile(spec.name)
                     ?: throw IOException("文件夹缺少 ${spec.name}")
                 val target = File(staging, spec.name)
-                onProgress("正在导入 ${index + 1}/${NllbModelCatalog.FILES.size}：${spec.name}")
+                onProgress("正在导入 ${index + 1}/${NllbNllbModelCatalog.FILES.size}：${spec.name}")
                 resolver.openInputStream(source.uri)?.use { input ->
                     FileOutputStream(target).use { output ->
                         val buffer = ByteArray(131_072)
@@ -202,7 +202,7 @@ class NllbModelManager(private val context: Context) {
             if (!staging.renameTo(modelDir)) {
                 throw IOException("无法完成模型文件安装")
             }
-            verifiedMarker.writeText("${NllbModelCatalog.REPO_ID}@${NllbModelCatalog.PINNED_REVISION}\\n")
+            verifiedMarker.writeText("${NllbNllbModelCatalog.REPO_ID}@${NllbNllbModelCatalog.PINNED_REVISION}\\n")
             onProgress("模型导入成功：658 MB 文件全部通过 SHA-256 校验")
         } catch (error: Exception) {
             staging.deleteRecursively()
@@ -212,7 +212,7 @@ class NllbModelManager(private val context: Context) {
 
     private fun fetchConfigForTracking() {
         runCatching {
-            val conn = openRedirectedConnection(ModelCatalog.CONFIG_URL, 0L)
+            val conn = openRedirectedConnection(NllbModelCatalog.CONFIG_URL, 0L)
             try {
                 if (conn.responseCode in 200..299) {
                     val bytes = conn.inputStream.use { it.readBytes() }
@@ -284,11 +284,11 @@ class NllbModelManager(private val context: Context) {
                             lastEmitTime = now
                             onProgress(
                                 DownloadProgress(
-                                    downloadedBytes = currentTotal.coerceAtMost(ModelCatalog.TOTAL_BYTES),
-                                    totalBytes = ModelCatalog.TOTAL_BYTES,
+                                    downloadedBytes = currentTotal.coerceAtMost(NllbModelCatalog.TOTAL_BYTES),
+                                    totalBytes = NllbModelCatalog.TOTAL_BYTES,
                                     currentFileName = spec.name,
                                     currentFileIndex = fileIndex,
-                                    totalFiles = ModelCatalog.FILES.size,
+                                    totalFiles = NllbModelCatalog.FILES.size,
                                     bytesPerSecond = currentSpeed,
                                     verifying = false
                                 )
@@ -305,11 +305,11 @@ class NllbModelManager(private val context: Context) {
 
             onProgress(
                 DownloadProgress(
-                    downloadedBytes = currentTotal.coerceAtMost(ModelCatalog.TOTAL_BYTES),
-                    totalBytes = ModelCatalog.TOTAL_BYTES,
+                    downloadedBytes = currentTotal.coerceAtMost(NllbModelCatalog.TOTAL_BYTES),
+                    totalBytes = NllbModelCatalog.TOTAL_BYTES,
                     currentFileName = spec.name,
                     currentFileIndex = fileIndex,
-                    totalFiles = ModelCatalog.FILES.size,
+                    totalFiles = NllbModelCatalog.FILES.size,
                     bytesPerSecond = currentSpeed,
                     verifying = false
                 )
