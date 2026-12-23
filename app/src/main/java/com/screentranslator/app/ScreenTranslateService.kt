@@ -395,8 +395,6 @@ class ScreenTranslateService : Service() {
             alpha = 1f
         }
 
-        applyGlassBlur(headerParams, 18)
-        applyGlassBlur(resizeParams, 18)
         installMoveDrag(moveHandle, root, bodyParams, moveHandle, headerParams, resize, resizeParams)
         installResizeDrag(resize, root, bodyParams, moveHandle, headerParams, resizeParams)
         overlay = root
@@ -414,19 +412,6 @@ class ScreenTranslateService : Service() {
             try { wm.removeView(moveHandle) } catch (_: Exception) { }
             try { wm.removeView(resize) } catch (_: Exception) { }
             stopSelf()
-        }
-    }
-
-    private fun applyGlassBlur(params: WindowManager.LayoutParams, radiusDp: Int) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            try {
-                if (wm.isCrossWindowBlurEnabled) {
-                    params.flags = params.flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
-                    params.setBlurBehindRadius(dp(radiusDp))
-                }
-            } catch (error: Exception) {
-                Log.w("ScreenTranslator", "Cross-window blur unavailable; using reflective glass fallback", error)
-            }
         }
     }
 
