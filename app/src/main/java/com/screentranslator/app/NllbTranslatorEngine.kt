@@ -41,7 +41,15 @@ class NllbTranslatorEngine private constructor(
     val loadMetrics: EngineLoadMetrics
 ) : AutoCloseable {
 
+    @Volatile private var closed = false
+
+    @Synchronized
     fun translate(text: String, sourceLangCode: String, targetLangCode: String): String {
+        check(!closed) { "NLLB engine is already closed" }
+        require(sourceLangCode == "eng_Latn" || sourceLangCode == "jpn_Jpan") {
+            "Only English or Japanese source text is supported"
+        }
+        require(targetLangCode == "zho_Hans") { "Only Simplified Chinese output is supported" }
         if (text.isBlank()) return ""
         if (sourceLangCode == targetLangCode) return text
 
@@ -195,7 +203,10 @@ class NllbTranslatorEngine private constructor(
         return false
     }
 
+    @Synchronized
     override fun close() {
+        if (closed) return
+        closed = true
         runCatching { decoderSession.close() }
         runCatching { encoderSession.close() }
     }
