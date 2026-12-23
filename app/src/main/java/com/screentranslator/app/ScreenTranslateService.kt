@@ -11,7 +11,6 @@ import android.text.Layout
 import android.graphics.Bitmap
 import android.graphics.RadialGradient
 import android.graphics.LinearGradient
-import android.graphics.BlurMaskFilter
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
@@ -364,7 +363,7 @@ class ScreenTranslateService : Service() {
             this.alpha = alpha.coerceIn(0.45f, 0.95f)
         }
 
-        val gripSize = dp(42)
+        val gripSize = dp(36)
         val moveHandle = CornerGripView(this, topLeft = true)
         val headerParams = WindowManager.LayoutParams(
             gripSize, gripSize,
@@ -375,7 +374,7 @@ class ScreenTranslateService : Service() {
             gravity = Gravity.TOP or Gravity.LEFT
             x = initialX
             y = frameTop
-            this.alpha = 1f
+            this.alpha = 0.82f
         }
 
         val resize = CornerGripView(this, topLeft = false)
@@ -388,7 +387,7 @@ class ScreenTranslateService : Service() {
             gravity = Gravity.TOP or Gravity.LEFT
             x = initialX + initialWidth - gripSize
             y = frameTop + initialHeight - gripSize
-            this.alpha = 1f
+            this.alpha = 0.82f
         }
 
         installMoveDrag(moveHandle, root, bodyParams, moveHandle, headerParams, resize, resizeParams)
@@ -1282,7 +1281,6 @@ private class CornerGripView(
 ) : View(context) {
     private val density = resources.displayMetrics.density
     private val path = Path()
-    private val reflectionPath = Path()
     private val frameInset = 3f * density
     private val cornerRadius = 14f * density
     private val bevel = 6.5f * density
@@ -1290,30 +1288,18 @@ private class CornerGripView(
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
     }
-    private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = 6.0f * density
-        color = 0x70A6F2FF
-        maskFilter = BlurMaskFilter(4.5f * density, BlurMaskFilter.Blur.NORMAL)
-    }
     private val edgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 2.25f * density
+        strokeWidth = 1.05f * density
         strokeJoin = Paint.Join.ROUND
         strokeCap = Paint.Cap.ROUND
-    }
-    private val shinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = 1.0f * density
-        strokeCap = Paint.Cap.ROUND
-        color = 0xEFFFFFFF.toInt()
+        color = 0xC9E8F2F5.toInt()
     }
 
     init {
         contentDescription = if (topLeft) "拖动移动翻译框" else "拖动调整翻译框大小"
         isClickable = false
         isFocusable = false
-        setLayerType(View.LAYER_TYPE_SOFTWARE, null)
     }
 
     private fun buildGripPath(w: Float, h: Float) {
@@ -1330,7 +1316,6 @@ private class CornerGripView(
             path.lineTo(left + bevel, bottom - bevel)
             path.quadTo(left, bottom, left, bottom - bevel)
             path.lineTo(left, top + cornerRadius)
-            // Quarter-circle is identical to the frame's upper-left rounded corner.
             path.arcTo(
                 RectF(left, top, left + cornerRadius * 2f, top + cornerRadius * 2f),
                 180f, 90f, false
@@ -1338,7 +1323,6 @@ private class CornerGripView(
         } else {
             path.moveTo(right, top + cornerRadius)
             path.lineTo(right, bottom - cornerRadius)
-            // Quarter-circle is identical to the frame's lower-right rounded corner.
             path.arcTo(
                 RectF(right - cornerRadius * 2f, bottom - cornerRadius * 2f, right, bottom),
                 0f, 90f, false
@@ -1358,93 +1342,33 @@ private class CornerGripView(
         val h = height.toFloat()
         buildGripPath(w, h)
 
-        val save = canvas.save()
-        canvas.clipPath(path)
-
         fillPaint.shader = LinearGradient(
             0f, 0f, w, h,
-            intArrayOf(0xAFFFFFFF.toInt(), 0x4388E0ED, 0x36FFFFFF),
-            null,
-            Shader.TileMode.CLAMP
-        )
-        canvas.drawPath(path, fillPaint)
-
-        fillPaint.shader = RadialGradient(
-            if (topLeft) w * 0.22f else w * 0.78f,
-            if (topLeft) h * 0.16f else h * 0.84f,
-            max(w, h) * 0.9f,
-            intArrayOf(0x70FFFFFF, 0x2487DAED, 0x00FFFFFF),
+            intArrayOf(0x58FFFFFF, 0x2788D9E4, 0x20FFFFFF),
             null,
             Shader.TileMode.CLAMP
         )
         canvas.drawPath(path, fillPaint)
         fillPaint.shader = null
-        canvas.restoreToCount(save)
-
-        // Soft cyan-white outer glow, followed by a luminous glass rim.
-        canvas.drawPath(path, glowPaint)
-        edgePaint.shader = LinearGradient(
-            0f, 0f, w, h,
-            intArrayOf(0xFFFFFFFF.toInt(), 0xFFD8FCFF.toInt(), 0xFF8BDDEB.toInt(), 0xFFFFFFFF.toInt()),
-            null,
-            Shader.TileMode.CLAMP
-        )
         canvas.drawPath(path, edgePaint)
-        edgePaint.shader = null
-
-        reflectionPath.reset()
-        if (topLeft) {
-            reflectionPath.moveTo(frameInset + cornerRadius * 0.8f, frameInset + 4f * density)
-            reflectionPath.cubicTo(
-                w * 0.30f, frameInset - 1f * density,
-                w * 0.66f, frameInset + 3f * density,
-                w - 7f * density, frameInset + 4f * density
-            )
-        } else {
-            reflectionPath.moveTo(frameInset + 7f * density, h - frameInset - 4f * density)
-            reflectionPath.cubicTo(
-                w * 0.34f, h - frameInset + 1f * density,
-                w * 0.72f, h - frameInset - 3f * density,
-                w - frameInset - cornerRadius * 0.8f, h - frameInset - 4f * density
-            )
-        }
-        canvas.drawPath(reflectionPath, shinePaint)
-    }
-
-    override fun onDetachedFromWindow() {
-        glowPaint.maskFilter = null
-        super.onDetachedFromWindow()
     }
 }
 
-/** Bright liquid-glass frame rim with a soft cyan halo and white specular edge. */
+/** A single restrained edge line: no neon halo, duplicate inner rim or blur. */
 private class GlassFrameOutlineView(context: Context) : View(context) {
     private val density = resources.displayMetrics.density
     private val bounds = RectF()
-    private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = 7.0f * density
-        color = 0x7899EDFA
-        maskFilter = BlurMaskFilter(6.0f * density, BlurMaskFilter.Blur.NORMAL)
-    }
     private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 3.2f * density
+        strokeWidth = 1.25f * density
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
-    }
-    private val innerShine = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = 1.05f * density
-        strokeCap = Paint.Cap.ROUND
-        strokeJoin = Paint.Join.ROUND
-        color = 0xF8FFFFFF.toInt()
+        color = 0xC8E1EDF1.toInt()
     }
 
     init {
         isClickable = false
         isFocusable = false
-        setLayerType(View.LAYER_TYPE_SOFTWARE, null)
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -1453,30 +1377,7 @@ private class GlassFrameOutlineView(context: Context) : View(context) {
         val inset = 3f * density
         bounds.set(inset, inset, width - inset, height - inset)
         val radius = 14f * density
-
-        canvas.drawRoundRect(bounds, radius, radius, glowPaint)
-        rimPaint.shader = LinearGradient(
-            0f, 0f, width.toFloat(), height.toFloat(),
-            intArrayOf(
-                0xFFFFFFFF.toInt(),
-                0xFFB8F5FF.toInt(),
-                0xFF8BDCEB.toInt(),
-                0xFFF9FFFFFF.toInt(),
-                0xFFA4DBF3.toInt(),
-                0xFFFFFFFF.toInt()
-            ),
-            null,
-            Shader.TileMode.CLAMP
-        )
         canvas.drawRoundRect(bounds, radius, radius, rimPaint)
-        val inner = RectF(bounds).apply { inset(1.35f * density, 1.35f * density) }
-        canvas.drawRoundRect(inner, radius - 1.35f * density, radius - 1.35f * density, innerShine)
-        rimPaint.shader = null
-    }
-
-    override fun onDetachedFromWindow() {
-        glowPaint.maskFilter = null
-        super.onDetachedFromWindow()
     }
 }
 

@@ -20,6 +20,7 @@ import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -50,6 +51,7 @@ import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
@@ -76,7 +78,9 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -372,7 +376,7 @@ private fun TranslatorHome(activity: MainActivity) {
                 }
 
                 Text(
-                    "SCREEN TRANSLATOR  ·  LIQUID GLASS  ·  V1.9.3",
+                    "SCREEN TRANSLATOR  ·  LIQUID GLASS  ·  V1.9.4",
                     modifier = Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 12.dp),
                     color = Muted.copy(alpha = 0.65f),
                     fontSize = 8.sp,
@@ -388,51 +392,15 @@ private fun LiquidGlassPanel(
     content: @Composable ColumnScope.() -> Unit
 ) {
     val shape = RoundedCornerShape(22.dp)
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(
-                Brush.verticalGradient(
-                    listOf(Color(0xF9FFFFFF), Color(0xF4F8FCFF), Color(0xEAF0F8FC))
-                ),
-                shape
-            )
-            .border(
-                1.dp,
-                Brush.linearGradient(
-                    listOf(Color.White, Color(0xA8B9E8F0), Color(0x80AFC7E0), Color.White)
-                ),
-                shape
-            )
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = shape,
+        color = Color(0xFFF9FCFE),
+        contentColor = Ink,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+        border = BorderStroke(1.dp, Color(0xFFE1EAF0))
     ) {
-        Canvas(Modifier.fillMaxSize()) {
-            val highlight = Path().apply {
-                moveTo(-size.width * 0.08f, size.height * 0.18f)
-                cubicTo(
-                    size.width * 0.20f, -size.height * 0.05f,
-                    size.width * 0.66f, size.height * 0.11f,
-                    size.width * 1.06f, size.height * 0.02f
-                )
-            }
-            drawPath(
-                highlight,
-                Brush.linearGradient(
-                    listOf(Color(0xCFFFFFFF), Color(0x55FFFFFF), Color.Transparent)
-                ),
-                style = Stroke(width = 17.dp.toPx(), cap = StrokeCap.Round)
-            )
-            val reflectionCenter = Offset(size.width * 0.92f, size.height * 0.10f)
-            drawCircle(
-                brush = Brush.radialGradient(
-                    listOf(Color(0x35FFFFFF), Color(0x1477D6E6), Color.Transparent),
-                    center = reflectionCenter,
-                    radius = size.minDimension * 0.82f
-                ),
-                radius = size.minDimension * 0.82f,
-                center = reflectionCenter
-            )
-        }
         Column(
             Modifier
                 .fillMaxWidth()
@@ -511,36 +479,92 @@ private fun LiquidModeButton(
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
-    // A fully transparent hit target: no tile fill, no rectangular border, and no ripple plate.
+    // Transparent at rest. A soft rounded pill briefly expands and rebounds on every tap.
     val interactions = remember { MutableInteractionSource() }
-    Row(
+    val pressed by interactions.collectIsPressedAsState()
+    var tapPulse by remember { mutableStateOf(false) }
+    val motion by animateFloatAsState(
+        targetValue = when {
+            pressed -> 1f
+            tapPulse -> 0.72f
+            else -> 0f
+        },
+        animationSpec = spring(dampingRatio = 0.50f, stiffness = 520f),
+        label = "mode-button-pill"
+    )
+
+    LaunchedEffect(tapPulse) {
+        if (tapPulse) {
+            delay(220L)
+            tapPulse = false
+        }
+    }
+
+    val shape = RoundedCornerShape(20.dp)
+    Box(
         modifier = modifier
             .height(70.dp)
+            .graphicsLayer {
+                scaleX = 1f + motion * 0.016f
+                scaleY = 1f - motion * 0.024f
+            }
+            .clip(shape)
             .clickable(
                 interactionSource = interactions,
                 indication = null,
-                onClick = onClick
+                onClick = {
+                    tapPulse = true
+                    onClick()
+                }
             )
-            .padding(horizontal = 9.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically
     ) {
-        Box(
-            Modifier
-                .size(28.dp)
-                .border(1.dp, tint.copy(alpha = if (selected) 0.95f else 0.45f), CircleShape),
-            contentAlignment = Alignment.Center
-        ) {
-            if (selected) {
-                Icon(Icons.Default.CheckCircle, null, tint = tint, modifier = Modifier.size(17.dp))
-            } else {
-                Box(Modifier.size(6.dp).border(1.dp, tint, CircleShape))
+        Canvas(Modifier.fillMaxSize()) {
+            if (motion > 0.001f) {
+                val insetX = size.width * 0.025f
+                val insetY = size.height * 0.12f
+                drawRoundRect(
+                    brush = Brush.verticalGradient(
+                        listOf(
+                            Color.White.copy(alpha = 0.24f * motion),
+                            tint.copy(alpha = 0.13f * motion),
+                            Color.White.copy(alpha = 0.08f * motion)
+                        )
+                    ),
+                    topLeft = Offset(insetX, insetY),
+                    size = Size(size.width - insetX * 2f, size.height - insetY * 2f),
+                    cornerRadius = CornerRadius(size.height * 0.42f)
+                )
+                drawCircle(
+                    color = Color.White.copy(alpha = 0.18f * motion),
+                    radius = size.minDimension * 0.27f,
+                    center = Offset(size.width * 0.5f, size.height * 0.5f)
+                )
             }
         }
-        Spacer(Modifier.width(7.dp))
-        Column {
-            Text(title, color = Ink, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.height(3.dp))
-            Text(detail, color = Muted, fontSize = 9.sp)
+        Row(
+            Modifier
+                .fillMaxSize()
+                .padding(horizontal = 9.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                Modifier
+                    .size(28.dp)
+                    .border(1.dp, tint.copy(alpha = if (selected) 0.95f else 0.45f), CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                if (selected) {
+                    Icon(Icons.Default.CheckCircle, null, tint = tint, modifier = Modifier.size(17.dp))
+                } else {
+                    Box(Modifier.size(6.dp).border(1.dp, tint, CircleShape))
+                }
+            }
+            Spacer(Modifier.width(7.dp))
+            Column {
+                Text(title, color = Ink, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(3.dp))
+                Text(detail, color = Muted, fontSize = 9.sp)
+            }
         }
     }
 }
@@ -570,7 +594,7 @@ private fun LiquidUtilityButton(
     }
 }
 
-/** Reflective liquid-glass button. Every visual layer is clipped to the same rounded shape. */
+/** Shared liquid press feedback: a soft capsule expands on contact and springs back. */
 @Composable
 private fun LiquidActionButton(
     modifier: Modifier = Modifier,
@@ -584,46 +608,53 @@ private fun LiquidActionButton(
     val interactions = remember { MutableInteractionSource() }
     val pressed by interactions.collectIsPressedAsState()
     var tapPulse by remember { mutableStateOf(false) }
-
-    val scale by animateFloatAsState(
+    val motion by animateFloatAsState(
         targetValue = when {
-            pressed -> 0.965f
-            tapPulse -> 0.985f
-            else -> 1f
+            pressed -> 1f
+            tapPulse -> 0.72f
+            else -> 0f
         },
-        animationSpec = spring(dampingRatio = 0.34f, stiffness = 430f),
-        label = "liquid-glass-press"
+        animationSpec = spring(dampingRatio = 0.48f, stiffness = 500f),
+        label = "liquid-pill-motion"
     )
+
     val glassBrush = Brush.verticalGradient(
         when {
-            pressed -> listOf(
-                tint.copy(alpha = 0.25f),
-                Color(0xEFFFFFFF),
-                tint.copy(alpha = 0.16f)
+            pressed || tapPulse -> listOf(
+                tint.copy(alpha = 0.20f + motion * 0.10f),
+                Color(0xF8FFFFFF),
+                tint.copy(alpha = 0.10f + motion * 0.08f)
             )
             selected -> listOf(
-                Color.White,
-                tint.copy(alpha = 0.20f),
-                Color(0xEAF7FCFF)
+                Color(0xFFFFFFFF),
+                tint.copy(alpha = 0.16f),
+                Color(0xEEF7FBFD)
             )
             else -> listOf(
-                Color(0xF8FFFFFF),
-                Color(0xEAF5FBFF),
-                Color(0xDDEAF4F9)
+                Color(0xFFFFFFFF),
+                Color(0xF2F8FBFD),
+                Color(0xEAF1F7FA)
             )
         }
     )
     val rimBrush = Brush.linearGradient(
         when {
-            pressed || tapPulse -> listOf(Color.White, tint, Color(0xFFB8E9F2), Color.White)
-            selected -> listOf(Color.White, tint.copy(alpha = 0.9f), Color(0xFFB9E5ED), Color.White)
-            else -> listOf(Color.White, Color(0xA8AFCFDC), Color(0xD9FFFFFF), Color(0xA0B9D9E5))
+            pressed || tapPulse || selected -> listOf(
+                Color(0xFFFFFFFF),
+                tint.copy(alpha = 0.62f),
+                Color(0xFFE2EDF1)
+            )
+            else -> listOf(
+                Color(0xFFFFFFFF),
+                Color(0xC8D6E2E8),
+                Color(0xFFFDFEFF)
+            )
         }
     )
 
     LaunchedEffect(tapPulse) {
         if (tapPulse) {
-            delay(210L)
+            delay(220L)
             tapPulse = false
         }
     }
@@ -631,12 +662,12 @@ private fun LiquidActionButton(
     Box(
         modifier
             .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
+                scaleX = 1f + motion * 0.014f
+                scaleY = 1f - motion * 0.022f
             }
             .clip(shape)
             .background(glassBrush, shape)
-            .border(if (pressed || selected) 1.6.dp else 1.1.dp, rimBrush, shape)
+            .border(1.dp, rimBrush, shape)
             .clickable(
                 interactionSource = interactions,
                 indication = null,
@@ -648,45 +679,43 @@ private fun LiquidActionButton(
             )
     ) {
         Canvas(Modifier.fillMaxSize()) {
-            // A broad curved specular reflection across the top edge.
+            // Keep the specular line fully inside the rounded button to avoid edge artifacts.
             val reflection = Path().apply {
-                moveTo(-size.width * 0.10f, size.height * 0.25f)
+                moveTo(size.width * 0.08f, size.height * 0.10f)
                 cubicTo(
-                    size.width * 0.16f, -size.height * 0.10f,
-                    size.width * 0.70f, size.height * 0.18f,
-                    size.width * 1.10f, size.height * 0.04f
+                    size.width * 0.28f, size.height * 0.02f,
+                    size.width * 0.66f, size.height * 0.16f,
+                    size.width * 0.92f, size.height * 0.08f
                 )
             }
             drawPath(
                 reflection,
                 Brush.linearGradient(
-                    listOf(Color(0xEFFFFFFF), Color(0x88FFFFFF), Color.Transparent)
+                    listOf(
+                        Color.White.copy(alpha = 0.50f),
+                        Color.White.copy(alpha = 0.18f),
+                        Color.Transparent
+                    )
                 ),
-                style = Stroke(width = 13.dp.toPx(), cap = StrokeCap.Round)
+                style = Stroke(width = 1.15.dp.toPx(), cap = StrokeCap.Round)
             )
-            val lightCenter = Offset(size.width * 0.78f, size.height * 0.12f)
-            drawCircle(
-                brush = Brush.radialGradient(
-                    listOf(Color(0x55FFFFFF), tint.copy(alpha = 0.09f), Color.Transparent),
-                    center = lightCenter,
-                    radius = size.minDimension * 0.85f
-                ),
-                center = lightCenter,
-                radius = size.minDimension * 0.85f
-            )
-            if (pressed || tapPulse) {
+
+            if (motion > 0.001f) {
+                val insetX = size.width * 0.045f
+                val insetY = size.height * 0.13f
+                drawRoundRect(
+                    color = tint.copy(alpha = 0.085f * motion),
+                    topLeft = Offset(insetX, insetY),
+                    size = Size(size.width - insetX * 2f, size.height - insetY * 2f),
+                    cornerRadius = CornerRadius(size.height * 0.44f)
+                )
                 drawCircle(
-                    brush = Brush.radialGradient(
-                        listOf(Color(0x88FFFFFF), tint.copy(alpha = 0.16f), Color.Transparent),
-                        center = Offset(size.width * 0.5f, size.height * 0.5f),
-                        radius = size.minDimension * 0.80f
-                    ),
-                    center = Offset(size.width * 0.5f, size.height * 0.5f),
-                    radius = size.minDimension * 0.80f
+                    color = Color.White.copy(alpha = 0.20f * motion),
+                    radius = size.minDimension * 0.30f,
+                    center = Offset(size.width * 0.5f, size.height * 0.5f)
                 )
             }
         }
         content()
     }
 }
-
