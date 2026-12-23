@@ -44,7 +44,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Pause
@@ -299,21 +298,6 @@ private fun TranslatorHome(activity: MainActivity) {
                         Spacer(Modifier.height(4.dp))
                         Text("识别到文字变化，再即时翻译成中文。", color = Muted, fontSize = 11.sp)
                     }
-                    Box(
-                        Modifier
-                            .size(64.dp)
-                            .clip(CircleShape)
-                            .background(
-                                Brush.radialGradient(
-                                    listOf(Color(0xE6FFFFFF), Color(0xB9DDF6F5), Color(0x6695C9DE))
-                                )
-                            )
-                            .border(1.dp, Color.White.copy(alpha = 0.95f), CircleShape)
-                            .shadow(12.dp, CircleShape),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(Icons.Default.Bolt, null, tint = Aqua, modifier = Modifier.size(29.dp))
-                    }
                 }
 
                 LiquidGlassPanel(glow = highlight) {
@@ -388,7 +372,7 @@ private fun TranslatorHome(activity: MainActivity) {
                                 SectionTitle("离线模型", "INSTALL  /  VERIFY")
                                 Spacer(Modifier.height(4.dp))
                                 Text(
-                                    "安装后会真实翻译英文与日文测试句，不再只看文件是否存在。",
+                                    "同一套 NLLB 多语言模型同时支持英文→中文和日文→中文；安装后会分别进行真实试译。",
                                     color = Muted,
                                     fontSize = 10.sp,
                                     lineHeight = 15.sp
@@ -402,11 +386,10 @@ private fun TranslatorHome(activity: MainActivity) {
                             )
                         }
                         Spacer(Modifier.height(12.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            ModelPill("中文目标", chineseModelReady)
-                            ModelPill("英文源", englishModelReady)
-                            ModelPill("日文源", japaneseModelReady)
-                        }
+                        ModelPill(
+                            "NLLB 多语言模型（英译中 + 日译中）",
+                            chineseModelReady && englishModelReady && japaneseModelReady
+                        )
                         Spacer(Modifier.height(11.dp))
                         LiquidActionButton(
                             modifier = Modifier.fillMaxWidth().height(50.dp),
@@ -676,7 +659,7 @@ private fun TranslatorHome(activity: MainActivity) {
                 }
 
                 Text(
-                    "SCREEN TRANSLATOR  ·  WHITE LIQUID GLASS  ·  V1.6.0",
+                    "SCREEN TRANSLATOR  ·  WHITE LIQUID GLASS  ·  V1.8.0",
                     modifier = Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 12.dp),
                     color = Muted.copy(alpha = 0.65f),
                     fontSize = 8.sp,
@@ -933,26 +916,35 @@ private fun LiquidActionButton(
 
     val scaleX by animateFloatAsState(
         targetValue = when {
-            pressed -> 0.92f
-            tapPulse -> 0.975f
+            pressed -> 0.84f
+            tapPulse -> 0.94f
             else -> 1f
         },
-        animationSpec = spring(dampingRatio = 0.38f, stiffness = 720f),
+        animationSpec = spring(dampingRatio = 0.28f, stiffness = 430f),
         label = "liquid-tap-squash-x"
     )
     val scaleY by animateFloatAsState(
         targetValue = when {
-            pressed -> 1.055f
-            tapPulse -> 1.018f
+            pressed -> 1.14f
+            tapPulse -> 1.06f
             else -> 1f
         },
-        animationSpec = spring(dampingRatio = 0.34f, stiffness = 660f),
+        animationSpec = spring(dampingRatio = 0.30f, stiffness = 390f),
         label = "liquid-tap-squash-y"
+    )
+    val waterSpread by animateFloatAsState(
+        targetValue = when {
+            pressed -> 0.52f
+            tapPulse -> 1.28f
+            else -> 0f
+        },
+        animationSpec = spring(dampingRatio = 0.42f, stiffness = 250f),
+        label = "liquid-water-spread"
     )
     val glow = if (pressed || tapPulse) 1f else 0f
     LaunchedEffect(tapPulse) {
         if (tapPulse) {
-            delay(190L)
+            delay(250L)
             tapPulse = false
         }
     }
@@ -968,35 +960,48 @@ private fun LiquidActionButton(
             }
             .clip(shape)
             .drawBehind {
-                val radius = CornerRadius(18.dp.toPx(), 18.dp.toPx())
+                val outline = shape.createOutline(size, layoutDirection, this)
                 val fill = when {
                     pressed || tapPulse -> Brush.linearGradient(
-                        listOf(tint.copy(alpha = 0.24f), Color.White, tint.copy(alpha = 0.16f))
+                        listOf(tint.copy(alpha = 0.30f), Color.White, tint.copy(alpha = 0.22f))
                     )
                     selected -> Brush.linearGradient(
-                        listOf(Color.White, tint.copy(alpha = 0.13f), Color(0xFFF4FAFC))
+                        listOf(Color.White, tint.copy(alpha = 0.16f), Color(0xFFF4FAFC))
                     )
                     else -> Brush.linearGradient(
                         listOf(Color(0xFFFDFEFF), Color(0xFFEAF3F6), Color(0xFFF9FCFD))
                     )
                 }
-                drawRoundRect(brush = fill, cornerRadius = radius)
-                drawRoundRect(
+                drawOutline(outline, brush = fill)
+                drawOutline(
+                    outline,
                     brush = Brush.linearGradient(
                         if (pressed || tapPulse) listOf(Color(0xFF8FCBD1), tint, Color.White)
                         else listOf(Color.White, Color(0xFFBDD7DF), Color.White)
                     ),
-                    cornerRadius = radius,
                     style = androidx.compose.ui.graphics.drawscope.Stroke(
-                        width = if (pressed || tapPulse) 1.8.dp.toPx() else 1.dp.toPx()
+                        width = if (pressed || tapPulse) 2.1.dp.toPx() else 1.dp.toPx()
                     )
                 )
+                if (waterSpread > 0f) {
+                    val center = androidx.compose.ui.geometry.Offset(size.width * 0.5f, size.height * 0.5f)
+                    val radius = size.minDimension * (0.20f + waterSpread * 0.52f)
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            listOf(Color.White.copy(alpha = 0.60f), tint.copy(alpha = 0.22f), Color.Transparent),
+                            center = center,
+                            radius = radius
+                        ),
+                        radius = radius,
+                        center = center
+                    )
+                }
                 if (glow > 0f) {
                     drawCircle(
                         brush = Brush.radialGradient(
-                            listOf(tint.copy(alpha = 0.26f), tint.copy(alpha = 0.06f), Color.Transparent)
+                            listOf(tint.copy(alpha = 0.30f), tint.copy(alpha = 0.05f), Color.Transparent)
                         ),
-                        radius = size.minDimension * 0.58f,
+                        radius = size.minDimension * 0.62f,
                         center = androidx.compose.ui.geometry.Offset(size.width * 0.5f, size.height * 0.5f)
                     )
                 }
