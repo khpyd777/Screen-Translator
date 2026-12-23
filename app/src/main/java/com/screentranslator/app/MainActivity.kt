@@ -659,7 +659,7 @@ private fun TranslatorHome(activity: MainActivity) {
                 }
 
                 Text(
-                    "SCREEN TRANSLATOR  ·  WHITE LIQUID GLASS  ·  V1.8.0",
+                    "SCREEN TRANSLATOR  ·  WHITE LIQUID GLASS  ·  V1.8.1",
                     modifier = Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 12.dp),
                     color = Muted.copy(alpha = 0.65f),
                     fontSize = 8.sp,
