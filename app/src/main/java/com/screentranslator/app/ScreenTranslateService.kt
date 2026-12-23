@@ -107,6 +107,8 @@ class ScreenTranslateService : Service() {
     @Volatile private var processingWatchdog: Runnable? = null
     private var pendingCaptureRunnable: Runnable? = null
     @Volatile private var activeTranslationJob: Job? = null
+    private var translationRetryAttempt = 0
+    private var translationRetryRunnable: Runnable? = null
 
     private var screenWidth = 0
     private var screenHeight = 0
@@ -130,7 +132,12 @@ class ScreenTranslateService : Service() {
         when (intent?.action) {
             ACTION_START -> startCapture(intent)
             ACTION_PAUSE -> paused.set(true)
-            ACTION_RESUME -> paused.set(false)
+            ACTION_RESUME -> {
+                paused.set(false)
+                // Resume always requests a fresh OCR pass, including a translation that
+                // was waiting for a network retry while the service was paused.
+                lastVisibleFrameHash = Long.MIN_VALUE
+            }
             ACTION_STOP -> stopSelf()
         }
         return START_NOT_STICKY
@@ -458,8 +465,40 @@ class ScreenTranslateService : Service() {
         }
     }
 
+    /** Retry failed online translations while the screen content remains unchanged. */
+    private fun scheduleTranslationRetry(reason: String) {
+        if (paused.get() || projection == null) return
+        val delays = longArrayOf(2_000L, 4_000L, 8_000L)
+        if (translationRetryAttempt >= delays.size) {
+            updateHeaderStatus("$reason；自动重试次数已用完，请检查网络后重新开始")
+            return
+        }
+
+        val delayMs = delays[translationRetryAttempt]
+        translationRetryAttempt += 1
+        translationRetryRunnable?.let { mainHandler.removeCallbacks(it) }
+        val retry = Runnable {
+            translationRetryRunnable = null
+            if (!paused.get() && projection != null) {
+                // The capture loop compares this hash on every ImageReader frame. Resetting
+                // it is enough to re-run OCR for the same visible content without a user action.
+                lastVisibleFrameHash = Long.MIN_VALUE
+            }
+        }
+        translationRetryRunnable = retry
+        mainHandler.postDelayed(retry, delayMs)
+        updateHeaderStatus("$reason；${delayMs / 1000L} 秒后自动重试")
+    }
+
+    private fun clearTranslationRetry() {
+        translationRetryRunnable?.let { mainHandler.removeCallbacks(it) }
+        translationRetryRunnable = null
+        translationRetryAttempt = 0
+    }
+
     /** Geometry changes invalidate old OCR/results and clear translated labels immediately. */
     private fun invalidateGeometryCapture() {
+        clearTranslationRetry()
         translationGeneration.incrementAndGet()
         activeTranslationJob?.cancel()
         activeTranslationJob = null
@@ -906,6 +945,7 @@ class ScreenTranslateService : Service() {
         }
         val textChanged = signature != lastRecognizedSignature
         if (textChanged) {
+            clearTranslationRetry()
             lastRecognizedSignature = signature
             translationGeneration.incrementAndGet()
             activeTranslationJob?.cancel()
@@ -1001,19 +1041,35 @@ class ScreenTranslateService : Service() {
 
                 val allTranslated = (cachedItems + translatedItems)
                     .sortedWith(compareBy<BlockItem> { it.bounds.top }.thenBy { it.bounds.left })
+                val missingCount = (candidates.size - allTranslated.size).coerceAtLeast(0)
                 if (allTranslated.isNotEmpty()) {
                     renderTranslations(crop, allTranslated)
                     pruneTranslationViews(keepKeys)
+                }
+
+                if (missingCount == 0) {
+                    clearTranslationRetry()
                     updateHeaderStatus("在线翻译完成 · " + allTranslated.size + " 段中文")
                 } else {
-                    updateHeaderStatus("在线翻译没有返回内容，请检查网络连接")
-                    Log.w("ScreenTranslator", "Online translation returned no usable text for OCR signature")
+                    Log.w(
+                        "ScreenTranslator",
+                        "Online translation incomplete: $missingCount of ${candidates.size} blocks still missing"
+                    )
+                    scheduleTranslationRetry(
+                        if (allTranslated.isEmpty()) {
+                            "在线翻译暂时没有返回译文"
+                        } else {
+                            "还有 $missingCount 段译文未返回"
+                        }
+                    )
                 }
             } catch (error: Exception) {
                 if (error is kotlinx.coroutines.CancellationException) throw error
                 Log.e("ScreenTranslator", "Online translation pipeline failed", error)
                 if (requestId == translationGeneration.get()) {
-                    updateHeaderStatus("在线翻译失败：" + (error.message ?: error.javaClass.simpleName))
+                    scheduleTranslationRetry(
+                        "在线翻译失败：" + (error.message ?: error.javaClass.simpleName).take(45)
+                    )
                 }
             } finally {
                 resultsChannel.close()
@@ -1219,6 +1275,7 @@ class ScreenTranslateService : Service() {
         pendingCaptureRunnable = null
         emptyCandidateRecheck?.let { mainHandler.removeCallbacks(it) }
         emptyCandidateRecheck = null
+        clearTranslationRetry()
         processingGeneration.incrementAndGet()
         translationGeneration.incrementAndGet()
         processing.set(false)

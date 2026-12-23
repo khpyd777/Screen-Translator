@@ -29,7 +29,7 @@ class TranslatorEngine {
         val sourceText = text.trim()
         if (sourceText.isBlank()) return ""
 
-        val translated = withTimeoutOrNull(2_800L) {
+        val translated = withTimeoutOrNull(9_000L) {
             try {
                 onlineTranslate(sourceText, if (japaneseSource) "ja" else "en")
             } catch (cancelled: CancellationException) {
@@ -79,8 +79,8 @@ class TranslatorEngine {
             "https://translate.googleapis.com/translate_a/single?client=gtx&sl=$source&tl=zh-CN&dt=t&q=$encoded"
         )
         val connection = (url.openConnection() as HttpURLConnection).apply {
-            connectTimeout = 750
-            readTimeout = 1_050
+            connectTimeout = 1_800
+            readTimeout = 2_500
             requestMethod = "GET"
             setRequestProperty("Accept", "application/json")
             setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android) ScreenTranslator/1.9")
@@ -108,8 +108,8 @@ class TranslatorEngine {
         val pair = URLEncoder.encode("$source|zh-CN", "UTF-8")
         val url = URL("https://api.mymemory.translated.net/get?q=$encoded&langpair=$pair")
         val connection = (url.openConnection() as HttpURLConnection).apply {
-            connectTimeout = 650
-            readTimeout = 900
+            connectTimeout = 1_500
+            readTimeout = 2_500
             requestMethod = "GET"
             setRequestProperty("Accept", "application/json")
             setRequestProperty("User-Agent", "ScreenTranslator/1.9 Android")
@@ -117,8 +117,17 @@ class TranslatorEngine {
         try {
             if (connection.responseCode !in 200..299) return null
             val body = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            val raw = JSONObject(body).optJSONObject("responseData")?.optString("translatedText")
-                ?.takeIf { it.isNotBlank() && !it.equals("null", true) } ?: return null
+            val response = JSONObject(body)
+            val responseStatus = response.optInt("responseStatus", 0)
+            val responseData = response.optJSONObject("responseData")
+            val raw = responseData?.optString("translatedText")
+                ?.takeIf { it.isNotBlank() && !it.equals("null", true) }
+
+            if (responseStatus != 200 || raw == null || response.optBoolean("quotaFinished", false)) {
+                val detail = response.optString("responseDetails", "no translation returned")
+                Log.w("ScreenTranslator", "MyMemory fallback rejected response ($responseStatus): $detail")
+                return null
+            }
             val decoded = if (Build.VERSION.SDK_INT >= 24) {
                 Html.fromHtml(raw, Html.FROM_HTML_MODE_LEGACY).toString()
             } else {
