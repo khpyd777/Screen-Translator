@@ -120,7 +120,16 @@ class ScreenTranslateService : Service() {
 
     private var screenWidth = 0
     private var screenHeight = 0
+    private var captureWidth = 0
+    private var captureHeight = 0
+    private var screenDensityDpi = 0
     private var density = 1f
+    private var displayManager: DisplayManager? = null
+    private var displayListener: DisplayManager.DisplayListener? = null
+    private var displayMetricsRefresh: Runnable? = null
+    private var geometryFinishRunnable: Runnable? = null
+    private var moveHandleParams: WindowManager.LayoutParams? = null
+    private var resizeHandleParams: WindowManager.LayoutParams? = null
     private var selectedJapaneseSource = false
     private var translationBackgroundOpacity = 0.70f
     private var latinRecognizer: TextRecognizer? = null
@@ -169,7 +178,7 @@ class ScreenTranslateService : Service() {
         }
         val notification = notificationBuilder
             .setSmallIcon(android.R.drawable.ic_menu_view)
-            .setContentTitle("屏幕实时翻译器正在运行")
+            .setContentTitle("屏幕翻译器正在运行")
             .setContentText("正在识别自由框内的文字")
             .setOngoing(true)
             .build()
@@ -200,6 +209,9 @@ class ScreenTranslateService : Service() {
         wm.defaultDisplay.getRealMetrics(metrics)
         screenWidth = metrics.widthPixels
         screenHeight = metrics.heightPixels
+        captureWidth = screenWidth
+        captureHeight = screenHeight
+        screenDensityDpi = metrics.densityDpi
         density = metrics.density
 
         latinRecognizer = if (selectedJapaneseSource) null
@@ -220,6 +232,12 @@ class ScreenTranslateService : Service() {
             override fun onStop() {
                 stopSelf()
             }
+
+            override fun onCapturedContentResize(width: Int, height: Int) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    handleCapturedContentResize(width, height)
+                }
+            }
         }, mainHandler)
 
         reader = ImageReader.newInstance(screenWidth, screenHeight, PixelFormat.RGBA_8888, 3)
@@ -234,6 +252,188 @@ class ScreenTranslateService : Service() {
             null,
             mainHandler
         )
+        registerDisplayChangeListener()
+    }
+
+
+    /**
+     * Track the physical display independently from the MediaProjection output.
+     * Overlay coordinates always use the physical display; API 34+ projection
+     * callbacks provide the exact output Surface dimensions.
+     */
+    private fun registerDisplayChangeListener() {
+        val manager = getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+        val listener = object : DisplayManager.DisplayListener {
+            override fun onDisplayAdded(displayId: Int) = Unit
+            override fun onDisplayRemoved(displayId: Int) = Unit
+
+            override fun onDisplayChanged(displayId: Int) {
+                if (displayId != wm.defaultDisplay.displayId) return
+                displayMetricsRefresh?.let { mainHandler.removeCallbacks(it) }
+                val refresh = Runnable {
+                    displayMetricsRefresh = null
+                    val metrics = DisplayMetrics()
+                    @Suppress("DEPRECATION")
+                    wm.defaultDisplay.getRealMetrics(metrics)
+                    updateScreenGeometry(
+                        metrics.widthPixels,
+                        metrics.heightPixels,
+                        metrics.densityDpi,
+                        metrics.density
+                    )
+                }
+                displayMetricsRefresh = refresh
+                mainHandler.postDelayed(refresh, 180L)
+            }
+        }
+        displayManager = manager
+        displayListener = listener
+        manager.registerDisplayListener(listener, mainHandler)
+    }
+
+    private fun updateScreenGeometry(width: Int, height: Int, densityDpi: Int, densityValue: Float) {
+        if (width <= 0 || height <= 0) return
+        val changed = width != screenWidth || height != screenHeight
+        density = densityValue
+        screenDensityDpi = densityDpi
+        if (!changed) return
+
+        val orientationChanged = (screenWidth > screenHeight) != (width > height)
+        beginGeometryAdjustment()
+        screenWidth = width
+        screenHeight = height
+
+        updateOverlayForScreenGeometry(orientationChanged)
+        clearTranslationOverlay()
+
+        // Before Android 14 there is no captured-content resize callback.
+        // Keep the virtual display and its ImageReader in step with rotation here.
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            resizeCaptureSurface(width, height, densityDpi)
+        }
+
+        lastVisibleFrameHash = Long.MIN_VALUE
+        lastPixelHash = Long.MIN_VALUE
+        lastCaptureAt = 0L
+        Log.i(
+            "ScreenTranslator",
+            "Physical display changed to ${width}x${height}; orientationChanged=$orientationChanged"
+        )
+        scheduleGeometryAdjustmentFinish()
+    }
+
+    private fun handleCapturedContentResize(width: Int, height: Int) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE || width <= 0 || height <= 0) return
+
+        val metrics = DisplayMetrics()
+        @Suppress("DEPRECATION")
+        wm.defaultDisplay.getRealMetrics(metrics)
+        updateScreenGeometry(
+            metrics.widthPixels,
+            metrics.heightPixels,
+            metrics.densityDpi,
+            metrics.density
+        )
+        resizeCaptureSurface(width, height, metrics.densityDpi)
+        lastVisibleFrameHash = Long.MIN_VALUE
+        lastPixelHash = Long.MIN_VALUE
+        lastCaptureAt = 0L
+        scheduleGeometryAdjustmentFinish()
+        Log.i("ScreenTranslator", "Captured content resized to ${width}x${height}")
+    }
+
+    private fun resizeCaptureSurface(width: Int, height: Int, densityDpi: Int) {
+        if (width <= 0 || height <= 0) return
+        if (width == captureWidth && height == captureHeight) return
+        val display = virtualDisplay ?: return
+
+        beginGeometryAdjustment()
+        val nextReader = try {
+            ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 3)
+        } catch (error: Exception) {
+            Log.e("ScreenTranslator", "Unable to recreate ImageReader for display resize", error)
+            updateHeaderStatus("屏幕方向已变化，截图缓冲区调整失败")
+            return
+        }
+        nextReader.setOnImageAvailableListener({ source -> onFrameAvailable(source) }, mainHandler)
+
+        try {
+            display.resize(width, height, densityDpi)
+            display.setSurface(nextReader.surface)
+        } catch (error: Exception) {
+            nextReader.setOnImageAvailableListener(null, null)
+            nextReader.close()
+            Log.e("ScreenTranslator", "Unable to resize MediaProjection virtual display", error)
+            updateHeaderStatus("屏幕方向已变化，截图画面正在恢复")
+            return
+        }
+
+        val previousReader = reader
+        reader = nextReader
+        captureWidth = width
+        captureHeight = height
+        previousReader?.setOnImageAvailableListener(null, null)
+        try {
+            previousReader?.close()
+        } catch (error: Exception) {
+            Log.w("ScreenTranslator", "Old ImageReader close failed after resize", error)
+        }
+        lastVisibleFrameHash = Long.MIN_VALUE
+        lastPixelHash = Long.MIN_VALUE
+        lastCaptureAt = 0L
+        scheduleGeometryAdjustmentFinish()
+    }
+
+    private fun updateOverlayForScreenGeometry(orientationChanged: Boolean) {
+        val currentFrame = frame ?: return
+        val params = currentFrame.params
+        val safeWidth = (screenWidth - dp(32)).coerceAtLeast(1)
+        val topInset = dp(44).coerceAtMost((screenHeight - 1).coerceAtLeast(0))
+        val bottomInset = dp(24).coerceAtMost((screenHeight - 1).coerceAtLeast(0))
+        val safeHeight = (screenHeight - topInset - bottomInset).coerceAtLeast(1)
+        val minWidth = dp(190).coerceAtMost(safeWidth)
+        val minHeight = dp(150).coerceAtMost(safeHeight)
+
+        if (orientationChanged) {
+            params.width = (screenWidth * 0.84f).toInt().coerceIn(minWidth, safeWidth)
+            params.height = (screenHeight * 0.46f).toInt().coerceIn(minHeight, safeHeight)
+            params.x = ((screenWidth - params.width) / 2).coerceIn(0, (screenWidth - params.width).coerceAtLeast(0))
+            val maxY = (screenHeight - params.height - bottomInset).coerceAtLeast(topInset)
+            params.y = ((screenHeight - params.height) / 2).coerceIn(topInset, maxY)
+        } else {
+            params.width = params.width.coerceIn(minWidth, safeWidth)
+            params.height = params.height.coerceIn(minHeight, safeHeight)
+            params.x = params.x.coerceIn(0, (screenWidth - params.width).coerceAtLeast(0))
+            val maxY = (screenHeight - params.height - bottomInset).coerceAtLeast(topInset)
+            params.y = params.y.coerceIn(topInset, maxY)
+        }
+
+        moveHandleParams?.let { handleParams ->
+            handleParams.x = params.x
+            handleParams.y = params.y
+        }
+        resizeHandleParams?.let { handleParams ->
+            handleParams.x = (params.x + params.width - handleParams.width - dp(2)).coerceAtLeast(0)
+            handleParams.y = (params.y + params.height - handleParams.height - dp(2)).coerceAtLeast(0)
+        }
+
+        try {
+            wm.updateViewLayout(currentFrame.root, params)
+            moveHandleParams?.let { headerOverlay?.let { view -> wm.updateViewLayout(view, it) } }
+            resizeHandleParams?.let { resizeOverlay?.let { view -> wm.updateViewLayout(view, it) } }
+        } catch (error: Exception) {
+            Log.e("ScreenTranslator", "Unable to reposition overlay after display rotation", error)
+        }
+    }
+
+    private fun scheduleGeometryAdjustmentFinish() {
+        geometryFinishRunnable?.let { mainHandler.removeCallbacks(it) }
+        val finish = Runnable {
+            geometryFinishRunnable = null
+            finishGeometryAdjustment()
+        }
+        geometryFinishRunnable = finish
+        mainHandler.postDelayed(finish, 240L)
     }
 
     /**
@@ -245,6 +445,10 @@ class ScreenTranslateService : Service() {
      * OCR; translation is a separate job and never blocks this sampling/recognition loop.
      */
     private fun onFrameAvailable(source: ImageReader) {
+        if (source !== reader) {
+            try { source.acquireLatestImage()?.close() } catch (_: Exception) { }
+            return
+        }
         // Do not drain ImageReader while translation labels are temporarily hidden;
         // the clean OCR frame is acquired by the scheduled capture callback.
         if (cleanCapturePending) return
@@ -422,10 +626,24 @@ class ScreenTranslateService : Service() {
         }
         root.addView(frameOutline, FrameLayout.LayoutParams(-1, -1))
 
+        val availableWidth = (screenWidth - dp(32)).coerceAtLeast(1)
+        val availableHeight = (screenHeight - dp(68)).coerceAtLeast(1)
         val initialWidth = (screenWidth * 0.84f).toInt()
-        val initialHeight = (screenHeight * 0.46f).toInt().coerceAtLeast(dp(240))
-        val initialX = dp(20)
-        val frameTop = (screenHeight * 0.18f).toInt()
+            .coerceIn(dp(190).coerceAtMost(availableWidth), availableWidth)
+        val initialHeight = (screenHeight * 0.46f).toInt()
+            .coerceIn(dp(150).coerceAtMost(availableHeight), availableHeight)
+        val initialX = if (screenWidth > screenHeight) {
+            ((screenWidth - initialWidth) / 2).coerceAtLeast(0)
+        } else {
+            dp(20).coerceAtMost((screenWidth - initialWidth).coerceAtLeast(0))
+        }
+        val topLimit = dp(44).coerceAtMost((screenHeight - initialHeight).coerceAtLeast(0))
+        val bottomLimit = (screenHeight - initialHeight - dp(24)).coerceAtLeast(topLimit)
+        val frameTop = if (screenWidth > screenHeight) {
+            ((screenHeight - initialHeight) / 2).coerceIn(topLimit, bottomLimit)
+        } else {
+            (screenHeight * 0.18f).toInt().coerceIn(topLimit, bottomLimit)
+        }
         val bodyParams = WindowManager.LayoutParams(
             initialWidth, initialHeight,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
@@ -467,6 +685,8 @@ class ScreenTranslateService : Service() {
             this.alpha = 0.82f
         }
 
+        moveHandleParams = headerParams
+        resizeHandleParams = resizeParams
         installMoveDrag(moveHandle, root, bodyParams, moveHandle, headerParams, resize, resizeParams)
         installResizeDrag(resize, root, bodyParams, moveHandle, headerParams, resizeParams)
         overlay = root
@@ -717,8 +937,11 @@ class ScreenTranslateService : Service() {
                         animateSlimePress(handle, false)
                     }
                     if (dragging) {
-                        bodyParams.x = (startBodyX + dx).coerceIn(0, max(0, screenWidth - bodyParams.width))
-                        bodyParams.y = (startBodyY + dy).coerceIn(dp(44), max(dp(44), screenHeight - dp(90)))
+                        val maxX = (screenWidth - bodyParams.width).coerceAtLeast(0)
+                        val minY = dp(44).coerceAtMost((screenHeight - bodyParams.height).coerceAtLeast(0))
+                        val maxY = (screenHeight - bodyParams.height - dp(24)).coerceAtLeast(minY)
+                        bodyParams.x = (startBodyX + dx).coerceIn(0, maxX)
+                        bodyParams.y = (startBodyY + dy).coerceIn(minY, maxY)
                         headerParams.x = bodyParams.x
                         headerParams.y = bodyParams.y
                         resizeParams.x = bodyParams.x + bodyParams.width - resizeParams.width
@@ -787,10 +1010,12 @@ class ScreenTranslateService : Service() {
                         animateSlimePress(handle, false)
                     }
                     if (dragging) {
-                        val maxWidth = (screenWidth - bodyParams.x).coerceAtLeast(dp(190))
-                        bodyParams.width = (startW + dx).coerceIn(dp(190), maxWidth)
-                        val maxBodyHeight = (screenHeight - bodyParams.y).coerceAtLeast(dp(150))
-                        bodyParams.height = (startH + dy).coerceIn(dp(150), maxBodyHeight)
+                        val availableWidth = (screenWidth - bodyParams.x).coerceAtLeast(1)
+                        val minWidth = dp(190).coerceAtMost(availableWidth)
+                        bodyParams.width = (startW + dx).coerceIn(minWidth, availableWidth)
+                        val availableHeight = (screenHeight - bodyParams.y - dp(24)).coerceAtLeast(1)
+                        val minHeight = dp(150).coerceAtMost(availableHeight)
+                        bodyParams.height = (startH + dy).coerceIn(minHeight, availableHeight)
                         headerParams.x = bodyParams.x + dp(2)
                         headerParams.y = bodyParams.y + dp(2)
                         resizeParams.x = bodyParams.x + bodyParams.width - resizeParams.width - dp(2)
@@ -1480,6 +1705,19 @@ class ScreenTranslateService : Service() {
         japaneseRecognizer?.close()
         latinRecognizer = null
         japaneseRecognizer = null
+        displayMetricsRefresh?.let { mainHandler.removeCallbacks(it) }
+        displayMetricsRefresh = null
+        geometryFinishRunnable?.let { mainHandler.removeCallbacks(it) }
+        geometryFinishRunnable = null
+        try {
+            displayListener?.let { displayManager?.unregisterDisplayListener(it) }
+        } catch (error: Exception) {
+            Log.w("ScreenTranslator", "Display listener cleanup failed", error)
+        }
+        displayListener = null
+        displayManager = null
+        moveHandleParams = null
+        resizeHandleParams = null
         try {
             virtualDisplay?.release()
             reader?.setOnImageAvailableListener(null, null)
