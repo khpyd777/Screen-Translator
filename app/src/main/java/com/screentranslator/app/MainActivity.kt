@@ -73,7 +73,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.File
 import androidx.compose.foundation.Canvas
@@ -443,7 +442,7 @@ private fun TranslatorHome(activity: MainActivity) {
                 }
 
                 Text(
-                    "SCREEN TRANSLATOR  ·  LIQUID GLASS  ·  V1.0.6",
+                    "SCREEN TRANSLATOR  ·  LIQUID GLASS  ·  V1.0.8",
                     modifier = Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 12.dp),
                     color = Muted.copy(alpha = 0.65f),
                     fontSize = 8.sp,
@@ -628,109 +627,54 @@ private fun LiquidModeButton(
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
-    // Transparent at rest. A soft rounded pill briefly expands and rebounds on every tap.
+    // Whole-capsule deformation stays active during a hold and rebounds on release.
     val interactions = remember { MutableInteractionSource() }
     val pressed by interactions.collectIsPressedAsState()
-    var tapPulse by remember { mutableStateOf(false) }
     val motion by animateFloatAsState(
-        targetValue = when {
-            pressed -> 1f
-            tapPulse -> 0.82f
-            else -> 0f
-        },
-        animationSpec = spring(dampingRatio = 0.34f, stiffness = 420f),
-        label = "mode-button-pill"
+        targetValue = if (pressed) 1f else 0f,
+        animationSpec = spring(dampingRatio = 0.22f, stiffness = 380f),
+        label = "mode-button-water-drop"
     )
     val transparency = LocalGlassTransparency.current
-    val tintAlpha = (0.30f - transparency * 0.21f).coerceIn(0.08f, 0.30f)
-
-    LaunchedEffect(tapPulse) {
-        if (tapPulse) {
-            delay(220L)
-            tapPulse = false
-        }
-    }
-
+    val tintAlpha = (0.29f - transparency * 0.20f).coerceIn(0.07f, 0.29f)
     val shape = RoundedCornerShape(20.dp)
+
     Box(
         modifier = modifier
             .height(70.dp)
             .graphicsLayer {
-                scaleX = 1f + motion * 0.060f
+                scaleX = 1f + motion * 0.075f
                 scaleY = 1f - motion * 0.075f
             }
             .clip(shape)
             .background(
                 Brush.verticalGradient(
                     listOf(
-                        Color.White.copy(alpha = tintAlpha + 0.07f + motion * 0.08f),
-                        tint.copy(alpha = tintAlpha * 0.82f + motion * 0.08f),
+                        Color.White.copy(alpha = tintAlpha + 0.06f + motion * 0.035f),
+                        tint.copy(alpha = tintAlpha * 0.82f + motion * 0.035f),
                         Color(0xFFB9E8FF).copy(alpha = tintAlpha * 0.72f)
                     )
                 ),
                 shape
             )
+            // Natural reflection is limited to the glass perimeter.
             .border(
                 1.dp,
                 Brush.linearGradient(
-                    listOf(Color.White.copy(alpha = 0.98f), tint.copy(alpha = 0.72f), Color.White.copy(alpha = 0.78f))
+                    listOf(
+                        Color.White.copy(alpha = 0.98f),
+                        tint.copy(alpha = 0.72f + motion * 0.12f),
+                        Color.White.copy(alpha = 0.82f)
+                    )
                 ),
                 shape
             )
             .clickable(
                 interactionSource = interactions,
                 indication = null,
-                onClick = {
-                    tapPulse = true
-                    onClick()
-                }
+                onClick = onClick
             )
     ) {
-        Canvas(Modifier.fillMaxSize()) {
-            val shine = Path().apply {
-                moveTo(size.width * 0.64f, 0f)
-                lineTo(size.width * 0.78f, 0f)
-                lineTo(size.width * 0.48f, size.height)
-                lineTo(size.width * 0.36f, size.height)
-                close()
-            }
-            drawPath(
-                shine,
-                Brush.linearGradient(
-                    listOf(Color.Transparent, Color.White.copy(alpha = 0.22f), Color.Transparent),
-                    start = Offset(size.width * 0.76f, 0f),
-                    end = Offset(size.width * 0.38f, size.height)
-                )
-            )
-            drawLine(
-                Brush.horizontalGradient(listOf(Color.Transparent, Color.White.copy(alpha = 0.64f), Color.Transparent)),
-                Offset(size.width * 0.12f, 1.2.dp.toPx()),
-                Offset(size.width * 0.88f, 1.2.dp.toPx()),
-                strokeWidth = 1.dp.toPx(),
-                cap = StrokeCap.Round
-            )
-            if (motion > 0.001f) {
-                val insetX = size.width * 0.025f
-                val insetY = size.height * 0.12f
-                drawRoundRect(
-                    brush = Brush.verticalGradient(
-                        listOf(
-                            Color.White.copy(alpha = 0.24f * motion),
-                            tint.copy(alpha = 0.13f * motion),
-                            Color.White.copy(alpha = 0.08f * motion)
-                        )
-                    ),
-                    topLeft = Offset(insetX, insetY),
-                    size = Size(size.width - insetX * 2f, size.height - insetY * 2f),
-                    cornerRadius = CornerRadius(size.height * 0.42f)
-                )
-                drawCircle(
-                    color = Color.White.copy(alpha = 0.18f * motion),
-                    radius = size.minDimension * 0.27f,
-                    center = Offset(size.width * 0.5f, size.height * 0.5f)
-                )
-            }
-        }
         Row(
             Modifier
                 .fillMaxSize()
@@ -795,48 +739,34 @@ private fun LiquidActionButton(
     onClick: () -> Unit,
     content: @Composable BoxScope.() -> Unit
 ) {
+    // The entire glass capsule widens and compresses while held,
+    // then springs back like a water drop when released.
     val interactions = remember { MutableInteractionSource() }
     val pressed by interactions.collectIsPressedAsState()
-    var tapPulse by remember { mutableStateOf(false) }
     val motion by animateFloatAsState(
-        targetValue = when {
-            pressed -> 1f
-            tapPulse -> 0.84f
-            else -> 0f
-        },
-        animationSpec = spring(dampingRatio = 0.30f, stiffness = 390f),
-        label = "liquid-pill-motion"
+        targetValue = if (pressed) 1f else 0f,
+        animationSpec = spring(dampingRatio = 0.22f, stiffness = 360f),
+        label = "liquid-button-water-drop"
     )
     val transparency = LocalGlassTransparency.current
     val tintAlpha = (0.31f - transparency * 0.22f).coerceIn(0.08f, 0.31f)
 
     val glassBrush = Brush.verticalGradient(
-        when {
-            pressed || tapPulse -> listOf(
-                Color.White.copy(alpha = tintAlpha + motion * 0.12f),
-                tint.copy(alpha = tintAlpha * 0.80f + motion * 0.10f),
-                Color.White.copy(alpha = tintAlpha + motion * 0.06f)
-            )
-            selected -> listOf(
-                Color.White.copy(alpha = tintAlpha + 0.08f),
-                tint.copy(alpha = tintAlpha * 0.92f),
-                Color(0xFFBDEAFF).copy(alpha = tintAlpha * 0.84f)
-            )
-            else -> listOf(
-                Color.White.copy(alpha = tintAlpha + 0.045f),
-                Color(0xFF9DDFFF).copy(alpha = tintAlpha * 0.82f),
-                Color(0xFFBDEAFF).copy(alpha = tintAlpha * 0.70f)
-            )
-        }
+        listOf(
+            Color.White.copy(alpha = tintAlpha + 0.045f + motion * 0.055f),
+            tint.copy(alpha = tintAlpha * 0.82f + motion * 0.04f),
+            Color(0xFFBDEAFF).copy(alpha = tintAlpha * 0.70f + motion * 0.025f)
+        )
     )
     val rimBrush = Brush.linearGradient(
-        when {
-            pressed || tapPulse || selected -> listOf(
+        if (pressed || selected) {
+            listOf(
                 Color.White.copy(alpha = 1f),
-                tint.copy(alpha = 0.82f),
-                Color(0xFFDDF7FF).copy(alpha = 0.95f)
+                tint.copy(alpha = 0.78f),
+                Color(0xFFDDF7FF).copy(alpha = 0.98f)
             )
-            else -> listOf(
+        } else {
+            listOf(
                 Color.White.copy(alpha = 0.96f),
                 Color(0xFFB8ECFF).copy(alpha = 0.58f),
                 Color(0xFFFDFEFF).copy(alpha = 0.90f)
@@ -844,18 +774,11 @@ private fun LiquidActionButton(
         }
     )
 
-    LaunchedEffect(tapPulse) {
-        if (tapPulse) {
-            delay(220L)
-            tapPulse = false
-        }
-    }
-
     Box(
         modifier
             .graphicsLayer {
-                scaleX = 1f + motion * 0.065f
-                scaleY = 1f - motion * 0.080f
+                scaleX = 1f + motion * 0.075f
+                scaleY = 1f - motion * 0.075f
             }
             .clip(shape)
             .background(glassBrush, shape)
@@ -864,66 +787,9 @@ private fun LiquidActionButton(
                 interactionSource = interactions,
                 indication = null,
                 enabled = enabled,
-                onClick = {
-                    tapPulse = true
-                    onClick()
-                }
+                onClick = onClick
             )
     ) {
-        Canvas(Modifier.fillMaxSize()) {
-            // Broad diagonal mirror reflection, clipped to the rounded glass capsule.
-            val mirrorBand = Path().apply {
-                moveTo(size.width * 0.66f, 0f)
-                lineTo(size.width * 0.80f, 0f)
-                lineTo(size.width * 0.48f, size.height)
-                lineTo(size.width * 0.36f, size.height)
-                close()
-            }
-            drawPath(
-                mirrorBand,
-                Brush.linearGradient(
-                    listOf(Color.Transparent, Color.White.copy(alpha = 0.24f), Color.White.copy(alpha = 0.06f), Color.Transparent),
-                    start = Offset(size.width * 0.78f, 0f),
-                    end = Offset(size.width * 0.38f, size.height)
-                )
-            )
-            // Keep the specular line fully inside the rounded button to avoid edge artifacts.
-            val reflection = Path().apply {
-                moveTo(size.width * 0.08f, size.height * 0.10f)
-                cubicTo(
-                    size.width * 0.28f, size.height * 0.02f,
-                    size.width * 0.66f, size.height * 0.16f,
-                    size.width * 0.92f, size.height * 0.08f
-                )
-            }
-            drawPath(
-                reflection,
-                Brush.linearGradient(
-                    listOf(
-                        Color.White.copy(alpha = 0.78f),
-                        Color.White.copy(alpha = 0.30f),
-                        Color.Transparent
-                    )
-                ),
-                style = Stroke(width = 1.15.dp.toPx(), cap = StrokeCap.Round)
-            )
-
-            if (motion > 0.001f) {
-                val insetX = size.width * 0.035f
-                val insetY = size.height * 0.17f
-                drawRoundRect(
-                    color = tint.copy(alpha = 0.16f * motion),
-                    topLeft = Offset(insetX, insetY),
-                    size = Size(size.width - insetX * 2f, size.height - insetY * 2f),
-                    cornerRadius = CornerRadius(size.height * 0.44f)
-                )
-                drawCircle(
-                    color = Color.White.copy(alpha = 0.20f * motion),
-                    radius = size.minDimension * 0.30f,
-                    center = Offset(size.width * 0.5f, size.height * 0.5f)
-                )
-            }
-        }
         content()
     }
 }

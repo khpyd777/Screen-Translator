@@ -11,8 +11,8 @@ android {
         applicationId = "com.screentranslator.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 36
-        versionName = "1.0.7"
+        versionCode = 37
+        versionName = "1.0.8"
     }
     buildFeatures { compose = true }
     compileOptions {
