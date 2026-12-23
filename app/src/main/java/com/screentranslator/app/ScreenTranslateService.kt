@@ -529,10 +529,10 @@ class ScreenTranslateService : Service() {
                     if (dragging) {
                         bodyParams.x = (startBodyX + dx).coerceIn(0, max(0, screenWidth - bodyParams.width))
                         bodyParams.y = (startBodyY + dy).coerceIn(dp(44), max(dp(44), screenHeight - dp(90)))
-                        headerParams.x = bodyParams.x + dp(2)
-                        headerParams.y = bodyParams.y + dp(2)
-                        resizeParams.x = bodyParams.x + bodyParams.width - resizeParams.width - dp(2)
-                        resizeParams.y = bodyParams.y + bodyParams.height - resizeParams.height - dp(2)
+                        headerParams.x = bodyParams.x
+                        headerParams.y = bodyParams.y
+                        resizeParams.x = bodyParams.x + bodyParams.width - resizeParams.width
+                        resizeParams.y = bodyParams.y + bodyParams.height - resizeParams.height
                         scheduleLayoutUpdate()
                     }
                     true
