@@ -371,7 +371,7 @@ class ScreenTranslateService : Service() {
                 dp(11).toFloat()
             )
             elevation = dp(5).toFloat()
-            alpha = 0.30f
+            this.alpha = 0.30f
             clipChildren = true
             clipToPadding = true
             addView(GlassReflectionView(this@ScreenTranslateService, 11f), FrameLayout.LayoutParams(-1, -1))
@@ -398,7 +398,7 @@ class ScreenTranslateService : Service() {
                 dp(11).toFloat()
             )
             elevation = dp(5).toFloat()
-            alpha = 0.30f
+            this.alpha = 0.30f
             clipChildren = true
             clipToPadding = true
             addView(GlassReflectionView(this@ScreenTranslateService, 11f), FrameLayout.LayoutParams(-1, -1))

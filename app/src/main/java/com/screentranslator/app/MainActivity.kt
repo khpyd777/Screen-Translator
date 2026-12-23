@@ -839,9 +839,9 @@ private fun LiquidActionButton(
             .graphicsLayer {
                 this.scaleX = scaleX
                 this.scaleY = scaleY
-                shadowElevation = if (pressed) 2.dp.toPx() else 8.dp.toPx()
-                shape = shape
-                clip = true
+                this.shadowElevation = if (pressed) 2.dp.toPx() else 8.dp.toPx()
+                this.shape = shape
+                this.clip = true
             }
             .background(
                 Brush.linearGradient(
