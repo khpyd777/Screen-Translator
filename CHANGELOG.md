@@ -1,3 +1,9 @@
+## v1.0.0 (versionCode 41)
+
+- 将应用对外版本名称重新设为 v1.0.0；Android versionCode 继续递增到 41，确保新 APK 可被系统识别为更新版本。
+- 生成专用长期 Android APK 签名密钥，并配置 release 签名；密钥文件不提交到 GitHub 仓库。
+- GitHub Actions 改为优先使用固定密钥构建可覆盖安装的 release APK；尚未配置仓库 Secrets 时仅生成临时 debug APK，并明确提示不可用于无缝升级。
+
 ## v1.0.11
 
 - 接入用户上传的单张桌面图标原图（582×659 PNG），统一素材路径为 `app/src/main/res/drawable-nodpi/ic_launcher.png`。

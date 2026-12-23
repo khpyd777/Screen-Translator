@@ -2,7 +2,7 @@
 
 Android 原生 Kotlin 屏幕翻译应用。仅保留在线翻译，支持英文→简体中文与日文→简体中文。
 
-当前版本：**v1.0.11**（versionCode 40）
+当前版本：**v1.0.0**（versionCode 41）
 
 ## 功能
 
@@ -31,7 +31,15 @@ Android 原生 Kotlin 屏幕翻译应用。仅保留在线翻译，支持英文�
 
 ## GitHub Actions 构建
 
-提交到 main 分支后会自动运行 Build Android APK。构建成功后，在对应 Actions 运行记录的 Artifacts 中下载 ScreenTranslator-debug-apk。
+提交到 main 分支后会自动运行 Build Android APK。
+
+首次启用长期签名时，请在 GitHub 仓库 Settings → Secrets and variables → Actions 中添加以下四个 Repository secrets：
+- `ANDROID_KEYSTORE_BASE64`：签名包内 `keystore-base64.txt` 的整行内容。
+- `ANDROID_KEYSTORE_PASSWORD`：签名包内 `signing-credentials.txt` 的 Store password。
+- `ANDROID_KEY_ALIAS`：签名包内的 Alias。
+- `ANDROID_KEY_PASSWORD`：签名包内的 Key password。
+
+四项 Secrets 配齐后，Actions 会构建 `ScreenTranslator-release-apk`，该 APK 使用固定密钥签名，后续更新必须一直使用同一密钥。若 Secrets 尚未配置，只会生成临时 debug APK，不适合长期覆盖升级。不要把 JKS 或密码提交到仓库。
 
 
 ## 桌面图标原图素材
