@@ -1,5 +1,6 @@
 package com.screentranslator.app
 
+import android.animation.ValueAnimator
 import android.app.Activity
 import android.app.Notification
 import android.app.NotificationChannel
@@ -486,7 +487,9 @@ class ScreenTranslateService : Service() {
         lastVisibleFrameHash = Long.MIN_VALUE
         lastPixelHash = Long.MIN_VALUE
         lastRecognizedSignature = null
-        pendingVisualChange = true
+        pendingCaptureRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingCaptureRunnable = null
+        lastCaptureAt = 0L
         clearTranslationOverlay()
     }
 
