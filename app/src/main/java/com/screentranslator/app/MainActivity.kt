@@ -76,7 +76,6 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Path
@@ -373,7 +372,7 @@ private fun TranslatorHome(activity: MainActivity) {
                 }
 
                 Text(
-                    "SCREEN TRANSLATOR  ·  LIQUID GLASS  ·  V1.9.2",
+                    "SCREEN TRANSLATOR  ·  LIQUID GLASS  ·  V1.9.3",
                     modifier = Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 12.dp),
                     color = Muted.copy(alpha = 0.65f),
                     fontSize = 8.sp,
@@ -392,7 +391,6 @@ private fun LiquidGlassPanel(
     Box(
         Modifier
             .fillMaxWidth()
-            .shadow(9.dp, shape)
             .clip(shape)
             .background(
                 Brush.verticalGradient(
@@ -513,35 +511,36 @@ private fun LiquidModeButton(
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
-    LiquidActionButton(
-        modifier = modifier.height(70.dp),
-        tint = tint,
-        selected = selected,
-        onClick = onClick
+    // A fully transparent hit target: no tile fill, no rectangular border, and no ripple plate.
+    val interactions = remember { MutableInteractionSource() }
+    Row(
+        modifier = modifier
+            .height(70.dp)
+            .clickable(
+                interactionSource = interactions,
+                indication = null,
+                onClick = onClick
+            )
+            .padding(horizontal = 9.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(
-            Modifier.fillMaxSize().padding(horizontal = 9.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
+        Box(
+            Modifier
+                .size(28.dp)
+                .border(1.dp, tint.copy(alpha = if (selected) 0.95f else 0.45f), CircleShape),
+            contentAlignment = Alignment.Center
         ) {
-            Box(
-                Modifier
-                    .size(28.dp)
-                    .clip(CircleShape)
-                    .border(1.dp, tint.copy(alpha = if (selected) 0.95f else 0.45f), CircleShape),
-                contentAlignment = Alignment.Center
-            ) {
-                if (selected) {
-                    Icon(Icons.Default.CheckCircle, null, tint = tint, modifier = Modifier.size(17.dp))
-                } else {
-                    Box(Modifier.size(6.dp).border(1.dp, tint, CircleShape))
-                }
+            if (selected) {
+                Icon(Icons.Default.CheckCircle, null, tint = tint, modifier = Modifier.size(17.dp))
+            } else {
+                Box(Modifier.size(6.dp).border(1.dp, tint, CircleShape))
             }
-            Spacer(Modifier.width(7.dp))
-            Column {
-                Text(title, color = Ink, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.height(3.dp))
-                Text(detail, color = Ink, fontSize = 9.sp)
-            }
+        }
+        Spacer(Modifier.width(7.dp))
+        Column {
+            Text(title, color = Ink, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(3.dp))
+            Text(detail, color = Muted, fontSize = 9.sp)
         }
     }
 }
@@ -635,7 +634,6 @@ private fun LiquidActionButton(
                 scaleX = scale
                 scaleY = scale
             }
-            .shadow(if (pressed) 3.dp else 8.dp, shape)
             .clip(shape)
             .background(glassBrush, shape)
             .border(if (pressed || selected) 1.6.dp else 1.1.dp, rimBrush, shape)
