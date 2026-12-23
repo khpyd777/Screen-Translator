@@ -722,6 +722,7 @@ class ScreenTranslateService : Service() {
                 return@launch
             }
 
+            Log.i("ScreenTranslator", "Captured OCR crop=${cropped.width}x${cropped.height} region=$region")
             val pixelHash = quickFrameHash(cropped)
             if (pixelHash == lastPixelHash) {
                 finishProcessing(cropped, generation)
@@ -857,6 +858,8 @@ class ScreenTranslateService : Service() {
                     finishProcessing(crop, generation)
                     return@addOnCompleteListener
                 }
+                val recognizedBlockCount = availableResults.sumOf { it.first.textBlocks.size }
+                Log.i("ScreenTranslator", "OCR completed; recognizedBlocks=$recognizedBlockCount japanese=$selectedJapaneseSource")
                 translateBlocks(crop, availableResults, generation)
             } catch (error: Exception) {
                 Log.e("ScreenTranslator", "OCR result handling failed", error)
@@ -932,6 +935,7 @@ class ScreenTranslateService : Service() {
             .take(MAX_BLOCKS_PER_FRAME)
             .sortedWith(compareBy<BlockItem> { it.bounds.top }.thenBy { it.bounds.left })
 
+        Log.i("ScreenTranslator", "OCR candidates=${candidates.size} rawBlocks=${rawCandidates.size} language=${if (selectedJapaneseSource) "ja" else "en"}")
         if (candidates.isEmpty()) {
             emptyCandidateRounds++
             translationGeneration.incrementAndGet()
@@ -1149,11 +1153,17 @@ class ScreenTranslateService : Service() {
 
     /** Reuse one TextView per language/position so an updated OCR string never flashes a replacement view. */
     private fun renderTranslations(crop: Bitmap, items: List<BlockItem>) {
-        val output = frame?.output ?: return
+        val output = frame?.output ?: run {
+            Log.w("ScreenTranslator", "Translation render skipped: overlay output is missing")
+            return
+        }
         val visibleItems = items
             .filter { it.translated.isNotBlank() && !it.translated.equals(it.text, ignoreCase = true) }
             .sortedWith(compareBy<BlockItem> { it.bounds.top }.thenBy { it.bounds.left })
-        if (visibleItems.isEmpty()) return
+        if (visibleItems.isEmpty()) {
+            Log.w("ScreenTranslator", "Translation render skipped: no non-empty Chinese text")
+            return
+        }
 
         visibleItems.forEach { item ->
             val box = Rect(item.bounds).apply {
