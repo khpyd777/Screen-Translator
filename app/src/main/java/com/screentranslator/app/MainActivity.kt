@@ -587,17 +587,6 @@ private fun LanguageChip(code: String, label: String, modifier: Modifier = Modif
                 shape
             )
     ) {
-        Canvas(Modifier.fillMaxSize()) {
-            drawLine(
-                Brush.horizontalGradient(
-                    listOf(Color.Transparent, Color.White.copy(alpha = 0.48f), Color.Transparent)
-                ),
-                Offset(size.width * 0.16f, 1.dp.toPx()),
-                Offset(size.width * 0.84f, 1.dp.toPx()),
-                strokeWidth = 1.dp.toPx(),
-                cap = StrokeCap.Round
-            )
-        }
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
