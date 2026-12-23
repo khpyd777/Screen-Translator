@@ -960,7 +960,7 @@ private fun LiquidActionButton(
             }
             .clip(shape)
             .drawBehind {
-                val outline = shape.createOutline(size, layoutDirection, this)
+                val corner = CornerRadius(18.dp.toPx(), 18.dp.toPx())
                 val fill = when {
                     pressed || tapPulse -> Brush.linearGradient(
                         listOf(tint.copy(alpha = 0.30f), Color.White, tint.copy(alpha = 0.22f))
@@ -972,13 +972,13 @@ private fun LiquidActionButton(
                         listOf(Color(0xFFFDFEFF), Color(0xFFEAF3F6), Color(0xFFF9FCFD))
                     )
                 }
-                drawOutline(outline, brush = fill)
-                drawOutline(
-                    outline,
+                drawRoundRect(brush = fill, cornerRadius = corner)
+                drawRoundRect(
                     brush = Brush.linearGradient(
                         if (pressed || tapPulse) listOf(Color(0xFF8FCBD1), tint, Color.White)
                         else listOf(Color.White, Color(0xFFBDD7DF), Color.White)
                     ),
+                    cornerRadius = corner,
                     style = androidx.compose.ui.graphics.drawscope.Stroke(
                         width = if (pressed || tapPulse) 2.1.dp.toPx() else 1.dp.toPx()
                     )
