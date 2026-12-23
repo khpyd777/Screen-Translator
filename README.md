@@ -2,26 +2,26 @@
 
 Android 原生 Kotlin 屏幕翻译应用。用户先选择英文或日文，再对自由悬浮框中的文字进行变化检测和中文翻译。
 
-当前版本：**v1.7.0**（versionCode 18）
+当前版本：**v1.8.0**（versionCode 19）
 
-## v1.7.0 更新
+## v1.8.0 更新
 
-- **高对比度白色液态玻璃**：保留浅色玻璃背景，所有界面文字使用黑色/深灰色，避免白色文字在白色玻璃上看不清。
-- **无方块按钮**：按钮背景、光边和按压高光在同一个圆角裁切层内绘制，不再叠加独立的方形高光底板。
-- **点击反馈**：按钮按下时立即收缩/鼓起，抬起后保留约 190ms 的液态光晕与回弹反馈；不需要长按才看得到效果。
-- **开始前选择语言**：在“开始实时翻译”上方明确选择英文→中文或日文→中文。开始后只初始化并运行所选语言对应的 OCR，不再自动判断英语/日语。
-- **译文更换防堆叠**：OCR 签名同时纳入文字和文字块位置；识别到文字/位置变化时先取消上一轮翻译、清除旧译文，再启动新翻译。过期请求返回时会被代次校验丢弃。
-- **避免重复翻译**：自身译文层的变化可能额外触发一次 OCR，但文本/位置签名会阻止重复翻译，也不会跳过紧接着发生的真实页面变化。
-- **悬浮控制柄**：左上与右下控制柄维持 24dp 小尺寸，静止透明度调为 50%，按压仍有史莱姆式挤压回弹。
-- **离线下载不再无限等待**：下载界面显示正在安装哪一组语言模型；下载、模型检查和双向试译共用 180 秒总期限。Android 未验证网络、Google Play 服务缺失/停用、模型状态不完整、试译失败和超时都会显示不同错误。
-- **严格离线验证**：安装后检查中文目标、英文源、日文源模型，并分别执行英文→中文和日文→中文真实试译。
+- **替换离线翻译核心**：移除 ML Kit 翻译下载和运行路径，离线模式改为 Meta NLLB-200 distilled 600M INT8 Mobile ONNX；在线翻译模式保留原有 Google / MyMemory 网络路径。
+- **真正的手机端模型格式**：采用适配手机内存的 encoder.onnx、encoder.bin、decoder.onnx、decoder.bin、shared.bin 和 tokenizer.json，模型文件总计约 658 MB；ONNX Runtime 从本地磁盘映射外部权重。
+- **英文与日文直译中文**：单一 NLLB 模型直接支持 eng_Latn→zho_Hans 和 jpn_Jpan→zho_Hans，不经过英文中转。
+- **可续传下载**：逐文件下载模型，支持 HTTP Range 断点续传，下载完成逐个执行 SHA-256 校验，校验通过才安装模型。
+- **手动导入**：可从 Hugging Face 模型文件页下载全部六个文件，放进同一个文件夹，再使用“导入已下载的模型文件夹”。导入过程同样检查每个文件的准确大小和 SHA-256。
+- **启动前实测**：安装/导入后分别执行英文→中文和日文→中文本地试译；两项都通过才显示离线模型可用。
+- **本地推理**：使用 ONNX Runtime Android 和纯 Kotlin BPE tokenizer；模型文件保存在应用私有目录，不会被打包进 APK。
+- **第三方许可**：NLLB-200 模型采用 CC-BY-NC-4.0，仅限非商业使用并需遵循署名要求。详见 `THIRD_PARTY_NOTICES.md`。
+
 
 ## 使用步骤
 
 1. 安装 APK，允许“显示在其他应用上层”。
 2. 在“选择原文语言”中先选英文或日文。
-3. 选择在线或离线翻译模式。离线首次使用时点击“安装并测试离线模型”。
-4. 离线模型下载期间，保持已验证的互联网连接及 Google Play 服务启用。下载流程最长等待 180 秒，超时会显示当前卡住的阶段。
+3. 选择在线或离线翻译模式。离线首次使用时可点击“下载并测试离线模型”；也可以从模型文件页下载六个文件到同一文件夹，再点击“导入已下载的模型文件夹”。
+4. 模型约 658 MB，下载支持断点续传和 SHA-256 完整性检查；NLLB 不依赖 Google Play 服务。
 5. 点击“开始实时翻译”，并允许系统屏幕录制。
 6. 左上角眼睛控件可展开“调整位置”；拖动控件移动翻译框。右下角控件用于缩放识别区域。
 7. 主界面可调整译文透明度，也可暂停、继续或停止。
@@ -36,19 +36,18 @@ Android 原生 Kotlin 屏幕翻译应用。用户先选择英文或日文，再�
 
 ## 离线模型说明
 
-ML Kit Android 翻译通过 Translator 的 downloadModelIfNeeded() 按需下载模型，并使用 translate() 在设备本地翻译。翻译模型是动态下载资源，模型安装依赖可用网络和 Google Play 服务。官方文档称语言模型约 30 MB，并建议通过稳定网络下载。本应用使用官方 Translator API 安装，不接受普通 ZIP 导入。
+本应用使用 NLLB-200 distilled 600M INT8 Mobile ONNX。模型由六个文件组成，总计约 658 MB。可在应用内下载（支持断点续传），也可在浏览器打开模型文件页，下载全部六个文件到同一文件夹后导入。导入/下载后会对每个文件进行 SHA-256 校验。
 
-官方文档：
-- https://developers.google.com/ml-kit/language/translation/android
-- https://developers.google.com/android/reference/com/google/mlkit/nl/translate/Translator
-- https://developers.google.com/android/reference/com/google/mlkit/common/model/RemoteModelManager
-- https://developers.google.com/ml-kit/tips/installation-paths
+模型文件页：
+- https://huggingface.co/ADPer/nllb-200-distilled-600M-mobile/tree/c998583de40ac4331dce8e8d7254d4456696133a
+
+模型来源与文件 SHA-256 清单保存在 `NllbModelCatalog.kt`。
 
 如果下载仍失败，页面会显示失败阶段和错误链。编译成功并不等于已经在你的手机上验证过 Google Play 服务的实际模型下载能力；需要以你设备上显示的错误为准继续定位。
 
 ## 在线 / 离线模式
 
-在线模式需要网络，依次尝试 Google 公共翻译端点和 MyMemory；公共服务可能限流。离线模式只使用本机已安装并通过真实试译的 ML Kit 模型，不会回退到在线接口。
+在线模式需要网络，依次尝试 Google 公共翻译端点和 MyMemory；公共服务可能限流。离线模式只使用本机 NLLB-200 ONNX 模型，不会回退到在线接口。
 
 ## GitHub Actions 构建
 

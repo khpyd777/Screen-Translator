@@ -115,17 +115,58 @@ private fun TranslatorHome(activity: MainActivity) {
     var japaneseModelReady by remember { mutableStateOf(false) }
     var checkingModels by remember { mutableStateOf(true) }
     var downloadingModels by remember { mutableStateOf(false) }
+    var importingModels by remember { mutableStateOf(false) }
     val uiScope = rememberCoroutineScope()
+    val modelImportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri ->
+        if (treeUri != null) {
+            importingModels = true
+            offlineModelsReady = false
+            uiScope.launch {
+                try {
+                    NllbModelManager(activity).importModelDirectory(
+                        treeUri,
+                        activity.contentResolver
+                    ) { message -> activity.runOnUiThread { status = message } }
+                    val verifier = TranslatorEngine(false, activity)
+                    try {
+                        verifier.verifyOfflineTranslations { message ->
+                            activity.runOnUiThread { status = message }
+                        }
+                    } finally {
+                        verifier.close()
+                    }
+                    chineseModelReady = true
+                    englishModelReady = true
+                    japaneseModelReady = true
+                    offlineModelsReady = true
+                    prefs.edit().putBoolean("offline_models_ready", true).apply()
+                    status = "模型导入并验证成功：英文→中文、日文→中文均可离线翻译"
+                } catch (error: Exception) {
+                    val ready = NllbModelManager(activity).isModelReady()
+                    chineseModelReady = ready
+                    englishModelReady = ready
+                    japaneseModelReady = ready
+                    offlineModelsReady = false
+                    prefs.edit().putBoolean("offline_models_ready", false).apply()
+                    status = "导入失败：" + describeError(error)
+                } finally {
+                    importingModels = false
+                }
+            }
+        }
+    }
 
     LaunchedEffect(Unit) {
-        val modelEngine = TranslatorEngine(false)
+        val modelEngine = TranslatorEngine(false, activity)
         try {
             val modelStates = modelEngine.requiredModelStates()
             chineseModelReady = modelStates.first
             japaneseModelReady = modelStates.second
             englishModelReady = modelStates.third
             if (chineseModelReady && japaneseModelReady && englishModelReady) {
-                status = "模型文件已找到，正在进行两种语言的真实离线试译…"
+                status = "NLLB 模型文件已找到，正在进行本地双语试译…"
                 try {
                     modelEngine.verifyOfflineTranslations { message -> status = message }
                     offlineModelsReady = true
@@ -136,7 +177,7 @@ private fun TranslatorHome(activity: MainActivity) {
                 }
             } else {
                 offlineModelsReady = false
-                status = "模型不完整：需要中文目标、英文源、日文源三个模型"
+                status = "尚未安装完整的 NLLB 模型（约 658 MB）"
             }
             prefs.edit().putBoolean("offline_models_ready", offlineModelsReady).apply()
         } catch (error: Exception) {
@@ -370,13 +411,13 @@ private fun TranslatorHome(activity: MainActivity) {
                         LiquidActionButton(
                             modifier = Modifier.fillMaxWidth().height(50.dp),
                             tint = Lavender,
-                            enabled = !downloadingModels && !checkingModels,
+                            enabled = !downloadingModels && !importingModels && !checkingModels,
                             onClick = {
                                 downloadingModels = true
                                 offlineModelsReady = false
                                 status = "正在检查下载环境…"
                                 uiScope.launch {
-                                    val modelEngine = TranslatorEngine(false)
+                                    val modelEngine = TranslatorEngine(false, activity)
                                     try {
                                         modelEngine.downloadRequiredModels(activity) { message ->
                                             activity.runOnUiThread { status = message }
@@ -415,14 +456,14 @@ private fun TranslatorHome(activity: MainActivity) {
                                 horizontalArrangement = Arrangement.Center,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                if (downloadingModels) {
+                                if (downloadingModels || importingModels) {
                                     CircularProgressIndicator(
                                         Modifier.size(17.dp),
                                         color = Aqua,
                                         strokeWidth = 2.dp
                                     )
                                     Spacer(Modifier.width(9.dp))
-                                    Text("安装并实测中…", color = Ink, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                    Text(if (importingModels) "导入并校验中…" else "下载并实测中…", color = Ink, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                                 } else {
                                     Icon(Icons.Default.CloudDownload, null, tint = Ink, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(8.dp))
@@ -439,11 +480,26 @@ private fun TranslatorHome(activity: MainActivity) {
                                 }
                             }
                         }
+                        Spacer(Modifier.height(8.dp))
+                        LiquidActionButton(
+                            modifier = Modifier.fillMaxWidth().height(46.dp),
+                            tint = Aqua,
+                            enabled = !downloadingModels && !importingModels && !checkingModels,
+                            onClick = { modelImportLauncher.launch(null) }
+                        ) {
+                            Row(
+                                Modifier.fillMaxSize(),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("导入已下载的模型文件夹", color = Ink, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
                         Spacer(Modifier.height(9.dp))
                         Text(
                             when {
                                 checkingModels -> "正在检查设备上的模型与翻译能力…"
-                                downloadingModels -> status
+                                downloadingModels || importingModels -> status
                                 offlineModelsReady -> "两个方向的离线实测都已通过。"
                                 else -> status
                             },
@@ -453,15 +509,25 @@ private fun TranslatorHome(activity: MainActivity) {
                             maxLines = 7,
                             overflow = TextOverflow.Ellipsis
                         )
-                        if (!downloadingModels && !checkingModels && !offlineModelsReady) {
+                        if (!downloadingModels && !importingModels && !checkingModels && !offlineModelsReady) {
                             Spacer(Modifier.height(3.dp))
                             Text(
-                                "ML Kit 模型必须由官方模型接口安装，不能直接导入普通 ZIP。",
+                                "也可以先下载全部 6 个 NLLB 文件放入同一文件夹，再点上方导入；导入时会逐个校验 SHA-256。",
                                 color = Muted.copy(alpha = 0.82f),
                                 fontSize = 9.sp,
                                 lineHeight = 14.sp
                             )
                         }
+                        Text(
+                            "打开 NLLB 官方模型文件页（658 MB）",
+                            color = Aqua,
+                            fontSize = 10.sp,
+                            modifier = Modifier.clickable {
+                                activity.startActivity(
+                                    Intent(Intent.ACTION_VIEW, Uri.parse("https://huggingface.co/ADPer/nllb-200-distilled-600M-mobile/tree/c998583de40ac4331dce8e8d7254d4456696133a"))
+                                )
+                            }.padding(top = 5.dp)
+                        )
                     }
                 }
 

@@ -167,7 +167,7 @@ class ScreenTranslateService : Service() {
 
         val onlineMode = intent.getBooleanExtra(EXTRA_ONLINE, false)
         selectedJapaneseSource = intent.getBooleanExtra(EXTRA_SOURCE_JAPANESE, false)
-        engine = TranslatorEngine(onlineMode).also { translator ->
+        engine = TranslatorEngine(onlineMode, this).also { translator ->
             translator.onStatus = { message -> updateHeaderStatus(message) }
         }
         if (!onlineMode) {
