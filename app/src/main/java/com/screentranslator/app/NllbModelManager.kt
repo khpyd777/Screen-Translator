@@ -40,7 +40,7 @@ class NllbModelManager(private val context: Context) {
         get() = File(context.filesDir, "models/nllb-200-distilled-600M-mobile")
 
     private val verifiedMarker: File
-        get() = File(modelDir, ".verified_${NllbNllbModelCatalog.PINNED_REVISION.take(12)}")
+        get() = File(modelDir, ".verified_${NllbModelCatalog.PINNED_REVISION.take(12)}")
 
     fun isModelReady(): Boolean {
         val hasMarker = modelDir.listFiles()?.any { it.isFile && it.name.startsWith(".verified") } == true
@@ -167,12 +167,12 @@ class NllbModelManager(private val context: Context) {
         if (!staging.mkdirs()) throw IOException("无法创建导入临时目录")
 
         try {
-            for ((index, spec) in NllbNllbModelCatalog.FILES.withIndex()) {
+            for ((index, spec) in NllbModelCatalog.FILES.withIndex()) {
                 coroutineContext.ensureActive()
                 val source = tree.findFile(spec.name)
                     ?: throw IOException("文件夹缺少 ${spec.name}")
                 val target = File(staging, spec.name)
-                onProgress("正在导入 ${index + 1}/${NllbNllbModelCatalog.FILES.size}：${spec.name}")
+                onProgress("正在导入 ${index + 1}/${NllbModelCatalog.FILES.size}：${spec.name}")
                 resolver.openInputStream(source.uri)?.use { input ->
                     FileOutputStream(target).use { output ->
                         val buffer = ByteArray(131_072)
@@ -202,7 +202,7 @@ class NllbModelManager(private val context: Context) {
             if (!staging.renameTo(modelDir)) {
                 throw IOException("无法完成模型文件安装")
             }
-            verifiedMarker.writeText("${NllbNllbModelCatalog.REPO_ID}@${NllbNllbModelCatalog.PINNED_REVISION}\\n")
+            verifiedMarker.writeText("${NllbModelCatalog.REPO_ID}@${NllbModelCatalog.PINNED_REVISION}\\n")
             onProgress("模型导入成功：658 MB 文件全部通过 SHA-256 校验")
         } catch (error: Exception) {
             staging.deleteRecursively()
