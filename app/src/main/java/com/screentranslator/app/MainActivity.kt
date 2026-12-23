@@ -67,7 +67,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
@@ -77,10 +79,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-private val Ink = Color(0xFF183449)
-private val Muted = Color(0xFF718A9A)
+private val Ink = Color(0xFF101418)
+private val Muted = Color(0xFF35424A)
 private val Aqua = Color(0xFF3FBFC0)
 private val Sky = Color(0xFF66AEE8)
 private val Lavender = Color(0xFF9B98E8)
@@ -101,6 +104,9 @@ class MainActivity : ComponentActivity() {
 private fun TranslatorHome(activity: MainActivity) {
     val prefs = remember { activity.getSharedPreferences("translator_setup", Context.MODE_PRIVATE) }
     var online by remember { mutableStateOf(prefs.getBoolean("online_mode", false)) }
+    var selectedJapaneseSource by remember {
+        mutableStateOf(prefs.getBoolean("source_is_japanese", false))
+    }
     var opacity by remember { mutableFloatStateOf(prefs.getFloat("overlay_opacity", 0.88f)) }
     var status by remember { mutableStateOf("准备就绪") }
     var offlineModelsReady by remember { mutableStateOf(false) }
@@ -155,10 +161,11 @@ private fun TranslatorHome(activity: MainActivity) {
                 putExtra(ScreenTranslateService.EXTRA_RESULT_CODE, result.resultCode)
                 putExtra(ScreenTranslateService.EXTRA_DATA, result.data)
                 putExtra(ScreenTranslateService.EXTRA_ONLINE, online)
+                putExtra(ScreenTranslateService.EXTRA_SOURCE_JAPANESE, selectedJapaneseSource)
                 putExtra(ScreenTranslateService.EXTRA_OPACITY, opacity)
             }
             ContextCompat.startForegroundService(activity, service)
-            status = if (online) "悬浮翻译已启动 · 在线模式" else "悬浮翻译已启动 · 本地离线模式"
+            status = "悬浮翻译已启动 · " + (if (selectedJapaneseSource) "日文→中文" else "英文→中文") + (if (online) " · 在线" else " · 离线")
         } else {
             status = "未授予屏幕录制权限"
         }
@@ -241,7 +248,7 @@ private fun TranslatorHome(activity: MainActivity) {
                     Column(Modifier.weight(1f)) {
                         Text(
                             "SCREEN TRANSLATOR  /  LIQUID GLASS",
-                            color = Aqua,
+                            color = Ink,
                             fontSize = 8.sp,
                             letterSpacing = 1.35.sp,
                             fontWeight = FontWeight.Bold
@@ -440,7 +447,7 @@ private fun TranslatorHome(activity: MainActivity) {
                                 offlineModelsReady -> "两个方向的离线实测都已通过。"
                                 else -> status
                             },
-                            color = if (offlineModelsReady) Aqua else Muted,
+                            color = Ink,
                             fontSize = 10.sp,
                             lineHeight = 15.sp,
                             maxLines = 7,
@@ -465,7 +472,7 @@ private fun TranslatorHome(activity: MainActivity) {
                             Spacer(Modifier.weight(1f))
                             Text(
                                 (opacity * 100).toInt().toString() + "%",
-                                color = Aqua,
+                                color = Ink,
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Bold
                             )
@@ -479,6 +486,44 @@ private fun TranslatorHome(activity: MainActivity) {
                             valueRange = 0.45f..0.95f
                         )
                         Text("调整浮层透明度；翻译框使用单道柔和光边。", color = Muted, fontSize = 10.sp)
+                    }
+                }
+
+                LiquidGlassPanel(glow = highlight) {
+                    Column {
+                        SectionTitle("选择原文语言", "SOURCE LANGUAGE")
+                        Spacer(Modifier.height(10.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                            LiquidModeButton(
+                                title = "英文",
+                                detail = "English → 中文",
+                                selected = !selectedJapaneseSource,
+                                tint = Sky,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                selectedJapaneseSource = false
+                                prefs.edit().putBoolean("source_is_japanese", false).apply()
+                                status = "已选择英文→中文"
+                            }
+                            LiquidModeButton(
+                                title = "日文",
+                                detail = "日本語 → 中文",
+                                selected = selectedJapaneseSource,
+                                tint = Aqua,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                selectedJapaneseSource = true
+                                prefs.edit().putBoolean("source_is_japanese", true).apply()
+                                status = "已选择日文→中文"
+                            }
+                        }
+                        Spacer(Modifier.height(5.dp))
+                        Text(
+                            "开始后只识别所选语言，不再自动判断英文或日文。",
+                            color = Ink,
+                            fontSize = 10.sp,
+                            lineHeight = 15.sp
+                        )
                     }
                 }
 
@@ -508,11 +553,11 @@ private fun TranslatorHome(activity: MainActivity) {
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Default.PlayArrow, null, tint = Color.White, modifier = Modifier.size(22.dp))
+                        Icon(Icons.Default.PlayArrow, null, tint = Ink, modifier = Modifier.size(22.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text("开始实时翻译", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                        Text("开始实时翻译", color = Ink, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                         Spacer(Modifier.width(8.dp))
-                        Text("· 文字变化触发", color = Color(0xFFF1FFFF), fontSize = 10.sp)
+                        Text("· " + (if (selectedJapaneseSource) "日文变化触发" else "英文变化触发"), color = Ink, fontSize = 10.sp)
                     }
                 }
 
@@ -665,7 +710,7 @@ private fun SectionTitle(title: String, caption: String) {
         Spacer(Modifier.height(3.dp))
         Text(
             caption,
-            color = Aqua,
+            color = Ink,
             fontSize = 8.sp,
             letterSpacing = 1.2.sp,
             fontWeight = FontWeight.Bold
@@ -706,7 +751,7 @@ private fun LanguageChip(code: String, label: String, modifier: Modifier = Modif
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center
     ) {
-        Text(code, color = Aqua, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+        Text(code, color = Ink, fontSize = 10.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.width(7.dp))
         Text(label, color = Ink, fontSize = 10.sp, fontWeight = FontWeight.Medium)
     }
@@ -748,7 +793,7 @@ private fun LiquidModeButton(
             Column {
                 Text(title, color = Ink, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(3.dp))
-                Text(detail, color = Muted, fontSize = 9.sp)
+                Text(detail, color = Ink, fontSize = 9.sp)
             }
         }
     }
@@ -776,7 +821,7 @@ private fun ModelPill(label: String, ready: Boolean) {
                 .background(if (ready) Aqua else Color(0xFFB4C4CF))
         )
         Spacer(Modifier.width(6.dp))
-        Text(label, color = if (ready) Aqua else Muted, fontSize = 9.sp)
+        Text(label, color = Ink, fontSize = 9.sp)
     }
 }
 
@@ -800,12 +845,12 @@ private fun LiquidUtilityButton(
         ) {
             Icon(icon, null, tint = if (danger) Color(0xFFD86E7B) else Sky, modifier = Modifier.size(15.dp))
             Spacer(Modifier.width(4.dp))
-            Text(label, color = if (danger) Color(0xFFD86E7B) else Ink, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+            Text(label, color = Ink, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
         }
     }
 }
 
-/** Quick tap feedback starts on ACTION_DOWN; the glass surface squashes and rebounds like a droplet. */
+/** Tap and press states are drawn inside one clipped shape; no rectangular Material surface is layered underneath. */
 @Composable
 private fun LiquidActionButton(
     modifier: Modifier = Modifier,
@@ -818,104 +863,96 @@ private fun LiquidActionButton(
 ) {
     val interactions = remember { MutableInteractionSource() }
     val pressed by interactions.collectIsPressedAsState()
+    var tapPulse by remember { mutableStateOf(false) }
+
     val scaleX by animateFloatAsState(
-        targetValue = if (pressed) 0.93f else 1f,
-        animationSpec = spring(dampingRatio = 0.42f, stiffness = 650f),
-        label = "liquid-squash-x"
+        targetValue = when {
+            pressed -> 0.92f
+            tapPulse -> 0.975f
+            else -> 1f
+        },
+        animationSpec = spring(dampingRatio = 0.38f, stiffness = 720f),
+        label = "liquid-tap-squash-x"
     )
     val scaleY by animateFloatAsState(
-        targetValue = if (pressed) 1.045f else 1f,
-        animationSpec = spring(dampingRatio = 0.38f, stiffness = 620f),
-        label = "liquid-squash-y"
+        targetValue = when {
+            pressed -> 1.055f
+            tapPulse -> 1.018f
+            else -> 1f
+        },
+        animationSpec = spring(dampingRatio = 0.34f, stiffness = 660f),
+        label = "liquid-tap-squash-y"
     )
-    val pressedGlow by animateFloatAsState(
-        targetValue = if (pressed) 0.72f else 0f,
-        animationSpec = tween(durationMillis = 95),
-        label = "liquid-press-glow"
-    )
-    val rim = if (pressed || selected) tint.copy(alpha = 0.74f) else Color.White.copy(alpha = 0.96f)
+    val glow = if (pressed || tapPulse) 1f else 0f
+    LaunchedEffect(tapPulse) {
+        if (tapPulse) {
+            delay(190L)
+            tapPulse = false
+        }
+    }
+
     Box(
         modifier
             .graphicsLayer {
                 this.scaleX = scaleX
                 this.scaleY = scaleY
-                this.shadowElevation = if (pressed) 2.dp.toPx() else 8.dp.toPx()
+                this.shadowElevation = if (pressed) 2.dp.toPx() else 7.dp.toPx()
                 this.shape = shape
                 this.clip = true
             }
-            .background(
-                Brush.linearGradient(
-                    when {
-                        pressed -> listOf(tint.copy(alpha = 0.32f), Color.White, tint.copy(alpha = 0.22f))
-                        selected -> listOf(Color.White, tint.copy(alpha = 0.17f), Color(0xE8FFFFFF))
-                        else -> listOf(Color(0xF5FFFFFF), Color(0xDAF1F8FA), Color(0xEEFFFFFF))
-                    }
-                ),
-                shape
-            )
-            .border(
-                if (pressed) 1.6.dp else 1.dp,
-                Brush.linearGradient(
-                    if (pressed) listOf(Color.White, tint, Color.White)
-                    else listOf(Color.White, rim, Color(0xB6D2E6EA))
-                ),
-                shape
-            )
+            .clip(shape)
+            .drawBehind {
+                val radius = CornerRadius(18.dp.toPx(), 18.dp.toPx())
+                val fill = when {
+                    pressed || tapPulse -> Brush.linearGradient(
+                        listOf(tint.copy(alpha = 0.24f), Color.White, tint.copy(alpha = 0.16f))
+                    )
+                    selected -> Brush.linearGradient(
+                        listOf(Color.White, tint.copy(alpha = 0.13f), Color(0xFFF4FAFC))
+                    )
+                    else -> Brush.linearGradient(
+                        listOf(Color(0xFFFDFEFF), Color(0xFFEAF3F6), Color(0xFFF9FCFD))
+                    )
+                }
+                drawRoundRect(brush = fill, cornerRadius = radius)
+                drawRoundRect(
+                    brush = Brush.linearGradient(
+                        if (pressed || tapPulse) listOf(Color(0xFF8FCBD1), tint, Color.White)
+                        else listOf(Color.White, Color(0xFFBDD7DF), Color.White)
+                    ),
+                    cornerRadius = radius,
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(
+                        width = if (pressed || tapPulse) 1.8.dp.toPx() else 1.dp.toPx()
+                    )
+                )
+                if (glow > 0f) {
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            listOf(tint.copy(alpha = 0.26f), tint.copy(alpha = 0.06f), Color.Transparent)
+                        ),
+                        radius = size.minDimension * 0.58f,
+                        center = androidx.compose.ui.geometry.Offset(size.width * 0.5f, size.height * 0.5f)
+                    )
+                }
+                drawLine(
+                    brush = Brush.horizontalGradient(
+                        listOf(Color.Transparent, Color.White.copy(alpha = 0.98f), Color.Transparent)
+                    ),
+                    start = androidx.compose.ui.geometry.Offset(size.width * 0.12f, 1.dp.toPx()),
+                    end = androidx.compose.ui.geometry.Offset(size.width * 0.66f, 1.dp.toPx()),
+                    strokeWidth = 1.dp.toPx()
+                )
+            }
             .clickable(
                 interactionSource = interactions,
                 indication = null,
                 enabled = enabled,
-                onClick = onClick
+                onClick = {
+                    tapPulse = true
+                    onClick()
+                }
             )
     ) {
-        Box(
-            Modifier
-                .matchParentSize()
-                .background(
-                    Brush.verticalGradient(
-                        listOf(
-                            Color.White.copy(alpha = 0.82f),
-                            Color.Transparent,
-                            tint.copy(alpha = 0.035f + pressedGlow * 0.12f)
-                        )
-                    )
-                )
-        )
-        Box(
-            Modifier
-                .align(Alignment.TopStart)
-                .fillMaxWidth(0.54f)
-                .height(1.dp)
-                .background(
-                    Brush.horizontalGradient(
-                        listOf(Color.Transparent, Color.White.copy(alpha = 0.96f), Color.Transparent)
-                    )
-                )
-        )
-        Box(
-            Modifier
-                .align(Alignment.CenterEnd)
-                .width(2.dp)
-                .height(27.dp)
-                .background(
-                    Brush.verticalGradient(
-                        listOf(Color.Transparent, Color.White.copy(alpha = 0.65f + pressedGlow * 0.3f), Color.Transparent)
-                    )
-                )
-        )
-        if (pressed) {
-            Box(
-                Modifier
-                    .align(Alignment.Center)
-                    .size(88.dp)
-                    .background(
-                        Brush.radialGradient(
-                            listOf(tint.copy(alpha = 0.18f + pressedGlow * 0.20f), Color.Transparent)
-                        ),
-                        CircleShape
-                    )
-            )
-        }
         content()
     }
 }

@@ -76,6 +76,7 @@ class ScreenTranslateService : Service() {
         const val EXTRA_RESULT_CODE = "resultCode"
         const val EXTRA_DATA = "projectionData"
         const val EXTRA_ONLINE = "online"
+        const val EXTRA_SOURCE_JAPANESE = "sourceJapanese"
         const val EXTRA_OPACITY = "opacity"
         private const val CHANNEL = "screen_translator"
         private const val NOTIFICATION_ID = 19
@@ -111,6 +112,7 @@ class ScreenTranslateService : Service() {
     private var screenWidth = 0
     private var screenHeight = 0
     private var density = 1f
+    private var selectedJapaneseSource = false
     private var latinRecognizer: TextRecognizer? = null
     private var japaneseRecognizer: TextRecognizer? = null
     private var capturePending = false // Accessed only on main thread.
@@ -164,6 +166,7 @@ class ScreenTranslateService : Service() {
         }
 
         val onlineMode = intent.getBooleanExtra(EXTRA_ONLINE, false)
+        selectedJapaneseSource = intent.getBooleanExtra(EXTRA_SOURCE_JAPANESE, false)
         engine = TranslatorEngine(onlineMode).also { translator ->
             translator.onStatus = { message -> updateHeaderStatus(message) }
         }
@@ -171,7 +174,7 @@ class ScreenTranslateService : Service() {
             val offlineEngine = engine
             scope.launch(Dispatchers.IO) {
                 try {
-                    offlineEngine?.warmUp()
+                    offlineEngine?.warmUp(selectedJapaneseSource)
                     updateHeaderStatus("离线翻译引擎已预热，等待识别到新文字")
                 } catch (error: Exception) {
                     Log.w("ScreenTranslator", "Offline translator warm-up failed", error)
@@ -179,7 +182,9 @@ class ScreenTranslateService : Service() {
                 }
             }
         }
-        updateHeaderStatus("只识别自由框内部 · 自动判断英语 / 日语")
+        updateHeaderStatus(
+            if (selectedJapaneseSource) "只识别日文 · 翻译为中文" else "只识别英文 · 翻译为中文"
+        )
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
         val metrics = DisplayMetrics()
         @Suppress("DEPRECATION")
@@ -188,8 +193,11 @@ class ScreenTranslateService : Service() {
         screenHeight = metrics.heightPixels
         density = metrics.density
 
-        latinRecognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
-        japaneseRecognizer = TextRecognition.getClient(JapaneseTextRecognizerOptions.Builder().build())
+        latinRecognizer = if (selectedJapaneseSource) null
+            else TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+        japaneseRecognizer = if (selectedJapaneseSource) {
+            TextRecognition.getClient(JapaneseTextRecognizerOptions.Builder().build())
+        } else null
         showFrame(intent.getFloatExtra(EXTRA_OPACITY, 0.92f))
 
         val manager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
@@ -371,7 +379,7 @@ class ScreenTranslateService : Service() {
                 dp(11).toFloat()
             )
             elevation = dp(5).toFloat()
-            this.alpha = 0.30f
+            this.alpha = 0.50f
             clipChildren = true
             clipToPadding = true
             addView(GlassReflectionView(this@ScreenTranslateService, 11f), FrameLayout.LayoutParams(-1, -1))
@@ -398,7 +406,7 @@ class ScreenTranslateService : Service() {
                 dp(11).toFloat()
             )
             elevation = dp(5).toFloat()
-            this.alpha = 0.30f
+            this.alpha = 0.50f
             clipChildren = true
             clipToPadding = true
             addView(GlassReflectionView(this@ScreenTranslateService, 11f), FrameLayout.LayoutParams(-1, -1))
@@ -533,7 +541,7 @@ class ScreenTranslateService : Service() {
             view.animate()
                 .scaleX(1f)
                 .scaleY(1f)
-                .alpha(0.30f)
+                .alpha(0.50f)
                 .setDuration(250L)
                 .setInterpolator(OvershootInterpolator(2.6f))
                 .start()
@@ -785,14 +793,18 @@ class ScreenTranslateService : Service() {
             finishProcessing(crop, generation)
             return
         }
-        val latinTask = try { latin?.process(input) } catch (error: Exception) {
-            Log.e("ScreenTranslator", "Latin OCR could not start", error)
-            null
-        }
-        val japaneseTask = try { japanese?.process(input) } catch (error: Exception) {
-            Log.e("ScreenTranslator", "Japanese OCR could not start", error)
-            null
-        }
+        val latinTask = if (!selectedJapaneseSource) {
+            try { latin?.process(input) } catch (error: Exception) {
+                Log.e("ScreenTranslator", "English OCR could not start", error)
+                null
+            }
+        } else null
+        val japaneseTask = if (selectedJapaneseSource) {
+            try { japanese?.process(input) } catch (error: Exception) {
+                Log.e("ScreenTranslator", "Japanese OCR could not start", error)
+                null
+            }
+        } else null
         val tasks = listOfNotNull(latinTask, japaneseTask)
         if (tasks.isEmpty()) {
             updateHeaderStatus("OCR 模型无法启动")
@@ -807,12 +819,16 @@ class ScreenTranslateService : Service() {
             }
             try {
                 val availableResults = buildList {
-                    if (latinTask?.isSuccessful == true) add(latinTask.result to false)
-                    if (japaneseTask?.isSuccessful == true) add(japaneseTask.result to true)
+                    if (!selectedJapaneseSource && latinTask?.isSuccessful == true) {
+                        add(latinTask.result to false)
+                    }
+                    if (selectedJapaneseSource && japaneseTask?.isSuccessful == true) {
+                        add(japaneseTask.result to true)
+                    }
                 }
                 if (availableResults.isEmpty()) {
-                    Log.w("ScreenTranslator", "Both OCR recognizers failed")
-                    updateHeaderStatus("OCR 识别失败，稍后重试")
+                    Log.w("ScreenTranslator", "Selected OCR recognizer failed")
+                    updateHeaderStatus(if (selectedJapaneseSource) "日文识别失败，稍后重试" else "英文识别失败，稍后重试")
                     lastPixelHash = Long.MIN_VALUE
                     finishProcessing(crop, generation)
                     return@addOnCompleteListener
@@ -842,12 +858,10 @@ class ScreenTranslateService : Service() {
                 val bounds = block.boundingBox ?: return@mapNotNull null
                 val lineTexts = block.lines.map { it.text.trim() }.filter { it.isNotBlank() }
                 if (lineTexts.isEmpty()) return@mapNotNull null
-                val sourceText = lineTexts.joinToString(" ")
-                val hasKana = sourceText.any { isJapaneseKana(it) }
-                val hasHan = sourceText.any { it.code in 0x4E00..0x9FFF }
-                val hasLatin = sourceText.any { it in 'A'..'Z' || it in 'a'..'z' }
-                val japaneseBlock = hasKana || (fromJapaneseRecognizer && hasHan && !hasLatin)
-                val value = lineTexts.joinToString(if (japaneseBlock) "" else " ").trim()
+                // The user explicitly selected the source language before starting capture.
+                // Do not classify/detect language in the OCR stage.
+                val japaneseBlock = selectedJapaneseSource
+                val value = lineTexts.joinToString(if (selectedJapaneseSource) "" else " ").trim()
                 val meaningfulChars = value.count {
                     it.isLetterOrDigit() || isJapaneseKana(it) || it.code in 0x4E00..0x9FFF
                 }
@@ -896,9 +910,13 @@ class ScreenTranslateService : Service() {
             return
         }
 
-        // The signature describes recognized language/text, not pixel animation or position.
+        // The signature tracks language, text and coarse block geometry, not raw pixel animation.
         val signature = candidates.joinToString(separator = "|") { item ->
-            (if (item.japaneseSource) "ja:" else "en:") + item.text
+            val cell = dp(12).coerceAtLeast(1)
+            (if (item.japaneseSource) "ja:" else "en:") +
+                (item.bounds.left / cell) + ":" + (item.bounds.top / cell) + ":" +
+                (item.bounds.width() / cell) + ":" + (item.bounds.height() / cell) + ":" +
+                item.text
         }
         val textChanged = signature != lastRecognizedSignature
         if (textChanged) {

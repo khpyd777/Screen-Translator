@@ -203,44 +203,65 @@ class TranslatorEngine(private val onlineMode: Boolean) {
      * Download through the same supported Translator API that later performs translation.
      * Then verify model presence and run real English/Japanese sample translations.
      */
+    /**
+     * Download the two supported language pairs with visible stage reporting.
+     * One overall deadline prevents an unresponsive Play Services request from
+     * leaving the UI waiting for several minutes without a useful error.
+     */
+    /**
+     * Download, verify model state, and run two local sample translations under
+     * one hard deadline. Every stage is reported to the UI so a stalled Play
+     * Services request cannot masquerade as an active download indefinitely.
+     */
     suspend fun downloadRequiredModels(context: Context, onProgress: ((String) -> Unit)? = null) {
         val networkSummary = validateDownloadEnvironment(context)
         onProgress?.invoke(networkSummary)
 
-        val conditions = DownloadConditions.Builder().build()
-        val downloadSteps = listOf(
-            false to "英语→中文（中文目标模型）",
-            true to "日语→中文（日语源 + 中文目标模型）"
-        )
-        for ((japaneseSource, label) in downloadSteps) {
-            val client = createTranslator(japaneseSource)
-            try {
-                onProgress?.invoke("正在通过 ML Kit 安装" + label + "…")
-                val completed = withTimeoutOrNull(300_000L) {
-                    awaitVoid(client.downloadModelIfNeeded(conditions))
-                    true
-                } ?: false
-                if (!completed) {
-                    throw IllegalStateException(
-                        label + "下载超时（5 分钟）。请检查 Google Play 服务、私人 DNS、VPN 或网络限制。"
-                    )
-                }
-            } finally {
-                client.close()
-            }
-        }
+        var activeStage = "准备请求 ML Kit 模型服务"
+        val completed = withTimeoutOrNull(180_000L) {
+            val conditions = DownloadConditions.Builder().build()
+            val downloadSteps = listOf(
+                false to "第 1/2 步：下载英文源模型与中文目标模型（模型约 30 MB）",
+                true to "第 2/2 步：下载日文源模型（已下载的中文目标模型会复用）"
+            )
 
-        val (chineseReady, japaneseReady, englishReady) = requiredModelStates()
-        if (!chineseReady || !japaneseReady || !englishReady) {
+            for ((japaneseSource, label) in downloadSteps) {
+                activeStage = label
+                onProgress?.invoke(label + "。正在等待 Google Play 服务确认下载…")
+                val client = createTranslator(japaneseSource)
+                try {
+                    awaitVoid(client.downloadModelIfNeeded(conditions))
+                } finally {
+                    client.close()
+                }
+            }
+
+            activeStage = "核对中文、英文、日文三个模型状态"
+            onProgress?.invoke(activeStage + "…")
+            val (chineseReady, japaneseReady, englishReady) = requiredModelStates()
+            if (!chineseReady || !japaneseReady || !englishReady) {
+                throw IllegalStateException(
+                    "下载任务返回但模型状态不完整（中文目标=" + chineseReady +
+                        "，英文源=" + englishReady + "，日文源=" + japaneseReady +
+                        "）。ML Kit 尚未确认安装成功。"
+                )
+            }
+
+            activeStage = "执行英文→中文离线试译"
+            verifyOfflineTranslations { message ->
+                activeStage = message
+                onProgress?.invoke(message)
+            }
+            true
+        } ?: false
+
+        if (!completed) {
             throw IllegalStateException(
-                "下载任务已返回，但模型状态仍不完整（中文目标=" + chineseReady +
-                    "，日语源=" + japaneseReady + "，英语源=" + englishReady +
-                    "）。ML Kit 尚未确认安装成功。"
+                "整个离线安装和测试超过 180 秒，卡在：" + activeStage +
+                    "。本次等待已结束。请检查 Google Play 服务、网络访问 Google 下载服务及系统日期时间，再点按钮重试。"
             )
         }
-
-        verifyOfflineTranslations(onProgress)
-        onProgress?.invoke("安装与实测通过：英文→中文、日文→中文均可离线翻译")
+        onProgress?.invoke("下载和实测通过：英文→中文、日文→中文均可离线翻译")
     }
 
     /**
@@ -264,7 +285,7 @@ class TranslatorEngine(private val onlineMode: Boolean) {
             onProgress?.invoke("正在执行" + label + "离线实测…")
             val client = createTranslator(japaneseSource)
             try {
-                val translated = withTimeoutOrNull(45_000L) {
+                val translated = withTimeoutOrNull(15_000L) {
                     awaitString(client.translate(sample))
                 }?.trim().orEmpty()
                 val hasChinese = translated.any { it.code in 0x4E00..0x9FFF }
@@ -288,6 +309,11 @@ class TranslatorEngine(private val onlineMode: Boolean) {
             throw IllegalStateException("当前网络没有互联网访问能力。")
         }
         val validated = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        if (!validated) {
+            throw IllegalStateException(
+                "Android 尚未验证当前网络可访问互联网。请先打开网页确认网络正常，关闭需要网页登录的 Wi-Fi 门户或 VPN/私人 DNS 后重试。"
+            )
+        }
         val transport = when {
             capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi"
             capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "移动数据"
@@ -364,10 +390,9 @@ class TranslatorEngine(private val onlineMode: Boolean) {
         }
     }
 
-    /** Prepare both clients before the first live text change to reduce cold-start latency. */
-    suspend fun warmUp() {
-        translator(japaneseSource = false)
-        translator(japaneseSource = true)
+    /** Prepare the language pair selected before screen capture starts. */
+    suspend fun warmUp(japaneseSource: Boolean) {
+        translator(japaneseSource = japaneseSource)
     }
 
     private suspend fun translator(japaneseSource: Boolean): Translator {
