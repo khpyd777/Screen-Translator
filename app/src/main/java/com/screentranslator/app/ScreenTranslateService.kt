@@ -122,6 +122,7 @@ class ScreenTranslateService : Service() {
     private val translationBlockViews = linkedMapOf<String, TextView>()
     private var lastRecognizedSignature: String? = null
     private var activeTranslationSignature: String? = null
+    private var emptyCandidateRounds = 0
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -860,16 +861,23 @@ class ScreenTranslateService : Service() {
             .sortedWith(compareBy<BlockItem> { it.bounds.top }.thenBy { it.bounds.left })
 
         if (candidates.isEmpty()) {
+            emptyCandidateRounds++
             translationGeneration.incrementAndGet()
             activeTranslationJob?.cancel()
             activeTranslationJob = null
             activeTranslationSignature = null
             lastRecognizedSignature = null
-            clearTranslationOverlay()
-            updateHeaderStatus("OCR 未找到原文字，已立即清除旧译文")
+            // A single missed OCR frame must not blank the translated page.
+            if (emptyCandidateRounds >= 2) {
+                clearTranslationOverlay()
+                updateHeaderStatus("连续两次未识别到原文，已清除旧译文")
+            } else {
+                updateHeaderStatus("本帧未稳定识别到文字，暂时保留现有译文")
+            }
             finishProcessing(crop, generation)
             return
         }
+        emptyCandidateRounds = 0
 
         // The signature tracks language, text and coarse block geometry, not raw pixel animation.
         val signature = candidates.joinToString(separator = "|") { item ->
