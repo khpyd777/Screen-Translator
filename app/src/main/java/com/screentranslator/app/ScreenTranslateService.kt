@@ -505,6 +505,10 @@ class ScreenTranslateService : Service() {
 
     /** Re-open frame and crop hash gates after a transient capture failure. */
     private fun scheduleCaptureRetry(reason: String) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { scheduleCaptureRetry(reason) }
+            return
+        }
         if (paused.get() || projection == null) return
         captureRetryRunnable?.let { mainHandler.removeCallbacks(it) }
         val retry = Runnable {
