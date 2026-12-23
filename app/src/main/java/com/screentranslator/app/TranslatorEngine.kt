@@ -28,11 +28,14 @@ class TranslatorEngine(private val onlineMode: Boolean, context: Context? = null
     @Volatile private var nllbEngine: NllbTranslatorEngine? = null
     private val nllbLoadMutex = Mutex()
     private val nllbTranslateMutex = Mutex()
+    private val engineStateLock = Any()
+    @Volatile private var closed = false
 
     @Volatile
     var onStatus: ((String) -> Unit)? = null
 
     suspend fun translate(text: String, japaneseSource: Boolean): String {
+        if (closed) throw CancellationException("翻译引擎已关闭")
         val sourceText = text.trim()
         if (sourceText.isBlank()) return ""
 
@@ -201,8 +204,10 @@ class TranslatorEngine(private val onlineMode: Boolean, context: Context? = null
     }
 
     private suspend fun loadNllbEngine(): NllbTranslatorEngine {
+        if (closed) throw CancellationException("翻译引擎已关闭")
         nllbEngine?.let { return it }
         return nllbLoadMutex.withLock {
+            if (closed) throw CancellationException("翻译引擎已关闭")
             nllbEngine?.let { return@withLock it }
             val manager = nllbModelManager
                 ?: throw IllegalStateException("离线引擎未取得 Android Context")
@@ -210,9 +215,17 @@ class TranslatorEngine(private val onlineMode: Boolean, context: Context? = null
                 throw IllegalStateException("尚未安装完整的 NLLB 模型。请先下载模型并完成校验。")
             }
             onStatus?.invoke("正在加载 NLLB 本地模型（首次可能需要一些时间）…")
-            withContext(Dispatchers.IO) {
+            val loaded = withContext(Dispatchers.IO) {
                 NllbTranslatorEngine.load(manager.modelDir)
-            }.also { nllbEngine = it }
+            }
+            synchronized(engineStateLock) {
+                if (closed) {
+                    loaded.close()
+                    throw CancellationException("翻译引擎已关闭")
+                }
+                nllbEngine = loaded
+            }
+            loaded
         }
     }
 
@@ -222,7 +235,10 @@ class TranslatorEngine(private val onlineMode: Boolean, context: Context? = null
     }
 
     fun close() {
-        runCatching { nllbEngine?.close() }
-        nllbEngine = null
+        val engineToClose = synchronized(engineStateLock) {
+            closed = true
+            nllbEngine.also { nllbEngine = null }
+        }
+        runCatching { engineToClose?.close() }
     }
 }
