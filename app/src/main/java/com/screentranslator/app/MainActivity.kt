@@ -73,6 +73,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.File
 import androidx.compose.foundation.Canvas
@@ -442,7 +443,7 @@ private fun TranslatorHome(activity: MainActivity) {
                 }
 
                 Text(
-                    "SCREEN TRANSLATOR  ·  LIQUID GLASS  ·  V1.0.8",
+                    "SCREEN TRANSLATOR  ·  LIQUID GLASS  ·  V1.0.9",
                     modifier = Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 12.dp),
                     color = Muted.copy(alpha = 0.65f),
                     fontSize = 8.sp,
@@ -630,11 +631,22 @@ private fun LiquidModeButton(
     // Whole-capsule deformation stays active during a hold and rebounds on release.
     val interactions = remember { MutableInteractionSource() }
     val pressed by interactions.collectIsPressedAsState()
+    var tapPulse by remember { mutableStateOf(false) }
     val motion by animateFloatAsState(
-        targetValue = if (pressed) 1f else 0f,
+        targetValue = when {
+            pressed -> 1f
+            tapPulse -> 0.92f
+            else -> 0f
+        },
         animationSpec = spring(dampingRatio = 0.22f, stiffness = 380f),
         label = "mode-button-water-drop"
     )
+    LaunchedEffect(tapPulse) {
+        if (tapPulse) {
+            delay(170L)
+            tapPulse = false
+        }
+    }
     val transparency = LocalGlassTransparency.current
     val tintAlpha = (0.29f - transparency * 0.20f).coerceIn(0.07f, 0.29f)
     val shape = RoundedCornerShape(20.dp)
@@ -672,7 +684,10 @@ private fun LiquidModeButton(
             .clickable(
                 interactionSource = interactions,
                 indication = null,
-                onClick = onClick
+                onClick = {
+                    tapPulse = true
+                    onClick()
+                }
             )
     ) {
         Row(
@@ -743,11 +758,22 @@ private fun LiquidActionButton(
     // then springs back like a water drop when released.
     val interactions = remember { MutableInteractionSource() }
     val pressed by interactions.collectIsPressedAsState()
+    var tapPulse by remember { mutableStateOf(false) }
     val motion by animateFloatAsState(
-        targetValue = if (pressed) 1f else 0f,
+        targetValue = when {
+            pressed -> 1f
+            tapPulse -> 0.92f
+            else -> 0f
+        },
         animationSpec = spring(dampingRatio = 0.22f, stiffness = 360f),
         label = "liquid-button-water-drop"
     )
+    LaunchedEffect(tapPulse) {
+        if (tapPulse) {
+            delay(170L)
+            tapPulse = false
+        }
+    }
     val transparency = LocalGlassTransparency.current
     val tintAlpha = (0.31f - transparency * 0.22f).coerceIn(0.08f, 0.31f)
 
@@ -787,7 +813,10 @@ private fun LiquidActionButton(
                 interactionSource = interactions,
                 indication = null,
                 enabled = enabled,
-                onClick = onClick
+                onClick = {
+                    tapPulse = true
+                    onClick()
+                }
             )
     ) {
         content()
