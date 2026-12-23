@@ -1,6 +1,5 @@
 package com.screentranslator.app
 
-import android.animation.ValueAnimator
 import android.app.Activity
 import android.app.Notification
 import android.app.NotificationChannel
@@ -11,11 +10,9 @@ import android.content.Intent
 import android.text.Layout
 import android.graphics.Bitmap
 import android.graphics.Canvas
-import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
-import android.graphics.RadialGradient
 import android.graphics.Shader
 import android.graphics.Color
 import android.graphics.PixelFormat
@@ -322,13 +319,7 @@ class ScreenTranslateService : Service() {
 
     private fun showFrame(alpha: Float) {
         val root = FrameLayout(this).apply {
-            background = GradientDrawable(
-                GradientDrawable.Orientation.TL_BR,
-                intArrayOf(0x38394F5C, 0x30324450, 0x38384E5A)
-            ).apply {
-                cornerRadius = dp(15).toFloat()
-                setStroke(dp(1), 0xCDE0F0F4.toInt())
-            }
+            setBackgroundColor(Color.TRANSPARENT)
             clipChildren = false
             clipToPadding = false
         }
@@ -367,7 +358,7 @@ class ScreenTranslateService : Service() {
             gravity = Gravity.TOP or Gravity.LEFT
             x = initialX
             y = frameTop
-            this.alpha = alpha.coerceIn(0.78f, 1f)
+            this.alpha = 1f
         }
 
         val gripSize = dp(42)
@@ -1082,8 +1073,8 @@ class ScreenTranslateService : Service() {
                 breakStrategy = Layout.BREAK_STRATEGY_SIMPLE
                 hyphenationFrequency = Layout.HYPHENATION_FREQUENCY_NONE
                 textDirection = View.TEXT_DIRECTION_FIRST_STRONG
-                setPadding(dp(5), dp(3), dp(5), dp(3))
-                elevation = dp(2).toFloat()
+                setPadding(0, 0, 0, 0)
+                elevation = 0f
                 contentDescription = "中文译文"
             }.also {
                 translationBlockViews[key] = it
@@ -1092,29 +1083,9 @@ class ScreenTranslateService : Service() {
 
             val translatedText = item.translated.trim()
             if (label.text.toString() != translatedText) label.text = translatedText
-            val backgroundColor = estimateBackground(crop, box)
-            val previousColor = label.tag as? Int
-            if (previousColor == null || colorDistance(previousColor, backgroundColor) > 24) {
-                val tintedSurface = Color.rgb(
-                    (Color.red(backgroundColor) * 0.70f + 38f).toInt().coerceIn(0, 255),
-                    (Color.green(backgroundColor) * 0.70f + 52f).toInt().coerceIn(0, 255),
-                    (Color.blue(backgroundColor) * 0.70f + 64f).toInt().coerceIn(0, 255)
-                )
-                label.setTextColor(Color.rgb(18, 31, 39))
-                label.background = GradientDrawable(
-                    GradientDrawable.Orientation.TL_BR,
-                    intArrayOf(
-                        withAlpha(Color.rgb(220, 234, 240), 0xF2),
-                        withAlpha(tintedSurface, 0xF0),
-                        withAlpha(Color.rgb(181, 204, 214), 0xEF)
-                    )
-                ).apply {
-                    cornerRadius = dp(8).toFloat()
-                    setStroke(dp(1), 0xD6E3F0F4.toInt())
-                }
-                label.tag = backgroundColor
-            }
-            label.setShadowLayer(dp(1).toFloat(), 0f, dp(1).toFloat(), 0x44000000)
+            label.background = null
+            label.setTextColor(Color.WHITE)
+            label.setShadowLayer(dp(1).toFloat(), 0f, dp(1).toFloat(), 0xCC18232B.toInt())
 
             val sourceLineHeight = (box.height() / item.lineCount.coerceAtLeast(1)).toFloat() / density
             label.setTextSize(TypedValue.COMPLEX_UNIT_SP, (sourceLineHeight * 0.88f).coerceIn(9f, 18f))
@@ -1310,15 +1281,13 @@ private class CornerGripView(
 ) : View(context) {
     private val density = resources.displayMetrics.density
     private val path = Path()
-    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val edgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 1.35f * density
+        strokeWidth = 2.2f * density
         strokeJoin = Paint.Join.ROUND
         strokeCap = Paint.Cap.ROUND
-        color = 0xFFF6FCFF.toInt()
+        color = 0xE52A3D48.toInt()
     }
-    private val highlightPaint = Paint(Paint.ANTI_ALIAS_FLAG)
 
     init {
         contentDescription = if (topLeft) "拖动移动翻译框" else "拖动调整翻译框大小"
@@ -1333,11 +1302,19 @@ private class CornerGripView(
         val w = width.toFloat()
         val h = height.toFloat()
         val vertices = if (topLeft) {
-            listOf(android.graphics.PointF(0f, 0f), android.graphics.PointF(w, 0f), android.graphics.PointF(0f, h))
+            listOf(
+                android.graphics.PointF(0f, 0f),
+                android.graphics.PointF(w, 0f),
+                android.graphics.PointF(0f, h)
+            )
         } else {
-            listOf(android.graphics.PointF(w, 0f), android.graphics.PointF(w, h), android.graphics.PointF(0f, h))
+            listOf(
+                android.graphics.PointF(w, 0f),
+                android.graphics.PointF(w, h),
+                android.graphics.PointF(0f, h)
+            )
         }
-        val radius = 6f * density
+        val radius = 7f * density
         vertices.indices.forEach { i ->
             val vertex = vertices[i]
             val previous = vertices[(i + vertices.size - 1) % vertices.size]
@@ -1360,29 +1337,7 @@ private class CornerGripView(
             path.quadTo(vertex.x, vertex.y, endX, endY)
         }
         path.close()
-
-        val save = canvas.save()
-        canvas.clipPath(path)
-        fillPaint.shader = LinearGradient(
-            0f, 0f, w, h,
-            intArrayOf(0xF0D5E5EB.toInt(), 0xEAB0C7D1.toInt(), 0xE99AB7C3.toInt()),
-            null,
-            Shader.TileMode.CLAMP
-        )
-        canvas.drawPath(path, fillPaint)
-        highlightPaint.shader = RadialGradient(
-            if (topLeft) w * 0.25f else w * 0.75f,
-            if (topLeft) h * 0.20f else h * 0.80f,
-            max(w, h) * 0.85f,
-            intArrayOf(0xAFFFFFFF.toInt(), 0x3388D5E8, 0x00FFFFFF),
-            null,
-            Shader.TileMode.CLAMP
-        )
-        canvas.drawPath(path, highlightPaint)
         canvas.drawPath(path, edgePaint)
-        fillPaint.shader = null
-        highlightPaint.shader = null
-        canvas.restoreToCount(save)
     }
 }
 
@@ -1391,32 +1346,10 @@ private class GlassFrameOutlineView(context: Context) : View(context) {
     private val bounds = RectF()
     private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 2.0f * density
+        strokeWidth = 2.4f * density
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
-    }
-    private var animator: ValueAnimator? = null
-    private var intensity = 0.48f
-
-    override fun onAttachedToWindow() {
-        super.onAttachedToWindow()
-        animator = ValueAnimator.ofFloat(0.28f, 0.78f).apply {
-            duration = 2300L
-            repeatCount = ValueAnimator.INFINITE
-            repeatMode = ValueAnimator.REVERSE
-            interpolator = LinearInterpolator()
-            addUpdateListener {
-                intensity = it.animatedValue as Float
-                invalidate()
-            }
-            start()
-        }
-    }
-
-    override fun onDetachedFromWindow() {
-        animator?.cancel()
-        animator = null
-        super.onDetachedFromWindow()
+        color = 0xD92A3D48.toInt()
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -1424,19 +1357,7 @@ private class GlassFrameOutlineView(context: Context) : View(context) {
         if (width <= 0 || height <= 0) return
         val inset = 1.5f * density
         bounds.set(inset, inset, width - inset, height - inset)
-        linePaint.alpha = (95f + intensity * 130f).toInt().coerceIn(0, 255)
-        linePaint.shader = LinearGradient(
-            0f,
-            0f,
-            width.toFloat(),
-            height.toFloat(),
-            intArrayOf(0xCFFFFFFF.toInt(), 0xAA8DE7E6.toInt(), 0x88A8D5FF.toInt(), 0xCFFFFFFF.toInt()),
-            null,
-            Shader.TileMode.CLAMP
-        )
         canvas.drawRoundRect(bounds, 14f * density, 14f * density, linePaint)
-        linePaint.shader = null
-        linePaint.alpha = 255
     }
 }
 
