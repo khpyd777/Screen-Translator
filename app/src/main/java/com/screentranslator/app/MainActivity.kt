@@ -74,6 +74,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.File
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.StrokeCap
 
 private val Ink = Color(0xFF101418)
 private val Muted = Color(0xFF35424A)
@@ -131,12 +139,38 @@ private fun TranslatorHome(activity: MainActivity) {
         colorScheme = lightColorScheme(
             primary = Aqua,
             secondary = Sky,
-            background = Color.Transparent,
-            surface = Color.Transparent,
+            background = Color(0xFFFBFDFF),
+            surface = Color.White,
             onSurface = Ink
         )
     ) {
-        Box(Modifier.fillMaxSize()) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(Color(0xFFFBFDFF))
+        ) {
+            Canvas(Modifier.fillMaxSize()) {
+                val glow1 = Offset(size.width * 0.92f, size.height * 0.07f)
+                val glow2 = Offset(size.width * 0.06f, size.height * 0.78f)
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        listOf(Color(0x267FE5E7), Color(0x1079CBEA), Color.Transparent),
+                        center = glow1,
+                        radius = size.minDimension * 0.62f
+                    ),
+                    center = glow1,
+                    radius = size.minDimension * 0.62f
+                )
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        listOf(Color(0x1C83C9EF), Color(0x0D86DED2), Color.Transparent),
+                        center = glow2,
+                        radius = size.minDimension * 0.55f
+                    ),
+                    center = glow2,
+                    radius = size.minDimension * 0.55f
+                )
+            }
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -150,7 +184,7 @@ private fun TranslatorHome(activity: MainActivity) {
                 ) {
                     Column(Modifier.weight(1f)) {
                         Text(
-                            "SCREEN TRANSLATOR  /  TRANSPARENT UI",
+                            "SCREEN TRANSLATOR  /  LIQUID GLASS",
                             color = Ink,
                             fontSize = 8.sp,
                             letterSpacing = 1.35.sp,
@@ -159,11 +193,11 @@ private fun TranslatorHome(activity: MainActivity) {
                         Spacer(Modifier.height(7.dp))
                         Text("屏幕译流", color = Ink, fontSize = 29.sp, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.height(4.dp))
-                        Text("透明界面 · 英文 / 日文在线翻译成中文。", color = Muted, fontSize = 11.sp)
+                        Text("英文 / 日文在线翻译 · 清透液态玻璃界面。", color = Muted, fontSize = 11.sp)
                     }
                 }
 
-                TransparentSection {
+                LiquidGlassPanel {
                     Column {
                         SectionTitle("识别系统", "TEXT DETECTION")
                         Spacer(Modifier.height(11.dp))
@@ -186,7 +220,7 @@ private fun TranslatorHome(activity: MainActivity) {
                     }
                 }
 
-                TransparentSection {
+                LiquidGlassPanel {
                     Column {
                         SectionTitle("在线翻译", "ONLINE TRANSLATION")
                         Spacer(Modifier.height(10.dp))
@@ -199,7 +233,7 @@ private fun TranslatorHome(activity: MainActivity) {
                     }
                 }
 
-                TransparentSection {
+                LiquidGlassPanel {
                     Column {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             SectionTitle("译文外观", "TRANSLATION APPEARANCE")
@@ -219,11 +253,11 @@ private fun TranslatorHome(activity: MainActivity) {
                             },
                             valueRange = 0.45f..0.95f
                         )
-                        Text("调整译文和边框的可见度；翻译框内部始终透明。", color = Muted, fontSize = 10.sp)
+                        Text("调整译文与发光边框的透明度；翻译框内部保持透明。", color = Muted, fontSize = 10.sp)
                     }
                 }
 
-                TransparentSection {
+                LiquidGlassPanel {
                     Column {
                         SectionTitle("选择原文语言", "SOURCE LANGUAGE")
                         Spacer(Modifier.height(10.dp))
@@ -339,7 +373,7 @@ private fun TranslatorHome(activity: MainActivity) {
                 }
 
                 Text(
-                    "SCREEN TRANSLATOR  ·  ONLINE  ·  V1.9.1",
+                    "SCREEN TRANSLATOR  ·  LIQUID GLASS  ·  V1.9.2",
                     modifier = Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 12.dp),
                     color = Muted.copy(alpha = 0.65f),
                     fontSize = 8.sp,
@@ -351,15 +385,63 @@ private fun TranslatorHome(activity: MainActivity) {
 }
 
 @Composable
-private fun TransparentSection(
+private fun LiquidGlassPanel(
     content: @Composable ColumnScope.() -> Unit
 ) {
-    Column(
-        modifier = Modifier
+    val shape = RoundedCornerShape(22.dp)
+    Box(
+        Modifier
             .fillMaxWidth()
-            .padding(vertical = 1.dp),
-        content = content
-    )
+            .shadow(9.dp, shape)
+            .clip(shape)
+            .background(
+                Brush.verticalGradient(
+                    listOf(Color(0xF9FFFFFF), Color(0xF4F8FCFF), Color(0xEAF0F8FC))
+                ),
+                shape
+            )
+            .border(
+                1.dp,
+                Brush.linearGradient(
+                    listOf(Color.White, Color(0xA8B9E8F0), Color(0x80AFC7E0), Color.White)
+                ),
+                shape
+            )
+    ) {
+        Canvas(Modifier.fillMaxSize()) {
+            val highlight = Path().apply {
+                moveTo(-size.width * 0.08f, size.height * 0.18f)
+                cubicTo(
+                    size.width * 0.20f, -size.height * 0.05f,
+                    size.width * 0.66f, size.height * 0.11f,
+                    size.width * 1.06f, size.height * 0.02f
+                )
+            }
+            drawPath(
+                highlight,
+                Brush.linearGradient(
+                    listOf(Color(0xCFFFFFFF), Color(0x55FFFFFF), Color.Transparent)
+                ),
+                style = Stroke(width = 17.dp.toPx(), cap = StrokeCap.Round)
+            )
+            val reflectionCenter = Offset(size.width * 0.92f, size.height * 0.10f)
+            drawCircle(
+                brush = Brush.radialGradient(
+                    listOf(Color(0x35FFFFFF), Color(0x1477D6E6), Color.Transparent),
+                    center = reflectionCenter,
+                    radius = size.minDimension * 0.82f
+                ),
+                radius = size.minDimension * 0.82f,
+                center = reflectionCenter
+            )
+        }
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 15.dp),
+            content = content
+        )
+    }
 }
 
 @Composable
@@ -403,7 +485,15 @@ private fun LanguageChip(code: String, label: String, modifier: Modifier = Modif
     Row(
         modifier
             .clip(shape)
-            .border(1.dp, Muted.copy(alpha = 0.30f), shape)
+            .background(
+                Brush.verticalGradient(listOf(Color(0xBFFFFFFF), Color(0x68EAF7FC))),
+                shape
+            )
+            .border(
+                1.dp,
+                Brush.linearGradient(listOf(Color.White, Color(0x99A8D5E4), Color.White)),
+                shape
+            )
             .padding(horizontal = 10.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center
@@ -481,7 +571,7 @@ private fun LiquidUtilityButton(
     }
 }
 
-/** Transparent touch target: no fill, no shadow panel, only a fine outline and press movement. */
+/** Reflective liquid-glass button. Every visual layer is clipped to the same rounded shape. */
 @Composable
 private fun LiquidActionButton(
     modifier: Modifier = Modifier,
@@ -496,33 +586,45 @@ private fun LiquidActionButton(
     val pressed by interactions.collectIsPressedAsState()
     var tapPulse by remember { mutableStateOf(false) }
 
-    val scaleX by animateFloatAsState(
+    val scale by animateFloatAsState(
         targetValue = when {
-            pressed -> 0.91f
-            tapPulse -> 0.96f
+            pressed -> 0.965f
+            tapPulse -> 0.985f
             else -> 1f
         },
-        animationSpec = spring(dampingRatio = 0.34f, stiffness = 390f),
-        label = "transparent-press-x"
+        animationSpec = spring(dampingRatio = 0.34f, stiffness = 430f),
+        label = "liquid-glass-press"
     )
-    val scaleY by animateFloatAsState(
-        targetValue = when {
-            pressed -> 1.06f
-            tapPulse -> 1.02f
-            else -> 1f
-        },
-        animationSpec = spring(dampingRatio = 0.34f, stiffness = 360f),
-        label = "transparent-press-y"
+    val glassBrush = Brush.verticalGradient(
+        when {
+            pressed -> listOf(
+                tint.copy(alpha = 0.25f),
+                Color(0xEFFFFFFF),
+                tint.copy(alpha = 0.16f)
+            )
+            selected -> listOf(
+                Color.White,
+                tint.copy(alpha = 0.20f),
+                Color(0xEAF7FCFF)
+            )
+            else -> listOf(
+                Color(0xF8FFFFFF),
+                Color(0xEAF5FBFF),
+                Color(0xDDEAF4F9)
+            )
+        }
     )
-    val outlineColor = when {
-        pressed || tapPulse -> tint.copy(alpha = 0.95f)
-        selected -> tint.copy(alpha = 0.85f)
-        else -> Muted.copy(alpha = 0.28f)
-    }
+    val rimBrush = Brush.linearGradient(
+        when {
+            pressed || tapPulse -> listOf(Color.White, tint, Color(0xFFB8E9F2), Color.White)
+            selected -> listOf(Color.White, tint.copy(alpha = 0.9f), Color(0xFFB9E5ED), Color.White)
+            else -> listOf(Color.White, Color(0xA8AFCFDC), Color(0xD9FFFFFF), Color(0xA0B9D9E5))
+        }
+    )
 
     LaunchedEffect(tapPulse) {
         if (tapPulse) {
-            delay(190L)
+            delay(210L)
             tapPulse = false
         }
     }
@@ -530,11 +632,13 @@ private fun LiquidActionButton(
     Box(
         modifier
             .graphicsLayer {
-                this.scaleX = scaleX
-                this.scaleY = scaleY
+                scaleX = scale
+                scaleY = scale
             }
+            .shadow(if (pressed) 3.dp else 8.dp, shape)
             .clip(shape)
-            .border(if (pressed || tapPulse || selected) 1.35.dp else 0.8.dp, outlineColor, shape)
+            .background(glassBrush, shape)
+            .border(if (pressed || selected) 1.6.dp else 1.1.dp, rimBrush, shape)
             .clickable(
                 interactionSource = interactions,
                 indication = null,
@@ -545,6 +649,45 @@ private fun LiquidActionButton(
                 }
             )
     ) {
+        Canvas(Modifier.fillMaxSize()) {
+            // A broad curved specular reflection across the top edge.
+            val reflection = Path().apply {
+                moveTo(-size.width * 0.10f, size.height * 0.25f)
+                cubicTo(
+                    size.width * 0.16f, -size.height * 0.10f,
+                    size.width * 0.70f, size.height * 0.18f,
+                    size.width * 1.10f, size.height * 0.04f
+                )
+            }
+            drawPath(
+                reflection,
+                Brush.linearGradient(
+                    listOf(Color(0xEFFFFFFF), Color(0x88FFFFFF), Color.Transparent)
+                ),
+                style = Stroke(width = 13.dp.toPx(), cap = StrokeCap.Round)
+            )
+            val lightCenter = Offset(size.width * 0.78f, size.height * 0.12f)
+            drawCircle(
+                brush = Brush.radialGradient(
+                    listOf(Color(0x55FFFFFF), tint.copy(alpha = 0.09f), Color.Transparent),
+                    center = lightCenter,
+                    radius = size.minDimension * 0.85f
+                ),
+                center = lightCenter,
+                radius = size.minDimension * 0.85f
+            )
+            if (pressed || tapPulse) {
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        listOf(Color(0x88FFFFFF), tint.copy(alpha = 0.16f), Color.Transparent),
+                        center = Offset(size.width * 0.5f, size.height * 0.5f),
+                        radius = size.minDimension * 0.80f
+                    ),
+                    center = Offset(size.width * 0.5f, size.height * 0.5f),
+                    radius = size.minDimension * 0.80f
+                )
+            }
+        }
         content()
     }
 }
