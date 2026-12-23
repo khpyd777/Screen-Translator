@@ -392,7 +392,7 @@ class ScreenTranslateService : Service() {
             gravity = Gravity.TOP or Gravity.LEFT
             x = initialX + initialWidth - gripSize
             y = frameTop + initialHeight - gripSize
-            alpha = 1f
+            this.alpha = 1f
         }
 
         installMoveDrag(moveHandle, root, bodyParams, moveHandle, headerParams, resize, resizeParams)
