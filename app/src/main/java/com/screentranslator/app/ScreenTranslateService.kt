@@ -1731,11 +1731,16 @@ class ScreenTranslateService : Service() {
                 (sourceLineHeight * 0.88f).coerceIn(9f, 18f)
             )
 
-            // Each paragraph keeps its OCR origin and can wrap across the remaining frame width.
+            // Keep short labels tight to their text; only long translations use the
+            // remaining frame width as a wrapping limit.
             val availableWidth = (crop.width - bounds.left).coerceAtLeast(dp(48))
+            label.maxWidth = availableWidth
             val params = (label.layoutParams as? FrameLayout.LayoutParams)
-                ?: FrameLayout.LayoutParams(availableWidth, FrameLayout.LayoutParams.WRAP_CONTENT)
-            params.width = availableWidth
+                ?: FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT
+                )
+            params.width = FrameLayout.LayoutParams.WRAP_CONTENT
             params.height = FrameLayout.LayoutParams.WRAP_CONTENT
             params.leftMargin = bounds.left
             params.topMargin = bounds.top
