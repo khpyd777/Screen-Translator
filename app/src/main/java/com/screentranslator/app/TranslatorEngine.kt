@@ -125,7 +125,7 @@ class TranslatorEngine {
                 @Suppress("DEPRECATION")
                 Html.fromHtml(raw).toString()
             }
-            return decoded.replace("\\r", "").trim()
+            return decoded.replace("\r", "").trim()
                 .takeIf { it.isNotBlank() && !it.equals(text, true) }
         } finally {
             connection.disconnect()
