@@ -358,7 +358,7 @@ class ScreenTranslateService : Service() {
             gravity = Gravity.TOP or Gravity.LEFT
             x = initialX
             y = frameTop
-            this.alpha = 1f
+            this.alpha = alpha.coerceIn(0.45f, 0.95f)
         }
 
         val gripSize = dp(42)
@@ -1132,12 +1132,7 @@ class ScreenTranslateService : Service() {
         output.invalidate()
     }
 
-    private fun colorDistance(first: Int, second: Int): Int =
-        abs(Color.red(first) - Color.red(second)) +
-            abs(Color.green(first) - Color.green(second)) +
-            abs(Color.blue(first) - Color.blue(second))
-
-    /** Sample the border around a text block; using a median reduces contamination by glyph pixels. */
+        /** Sample the border around a text block; using a median reduces contamination by glyph pixels. */
     private fun estimateBackground(bitmap: Bitmap, rect: Rect): Int {
         val samples = ArrayList<Int>(24)
         val stepX = max(1, rect.width() / 6)
