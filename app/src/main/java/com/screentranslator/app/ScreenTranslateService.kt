@@ -1239,7 +1239,7 @@ class ScreenTranslateService : Service() {
                 try {
                     engineToClose.close()
                 } catch (error: Exception) {
-                    Log.w("ScreenTranslator", "Offline engine close failed", error)
+                    Log.w("ScreenTranslator", "Translator engine close failed", error)
                 }
             }, "ScreenTranslator-EngineClose").apply {
                 isDaemon = true
