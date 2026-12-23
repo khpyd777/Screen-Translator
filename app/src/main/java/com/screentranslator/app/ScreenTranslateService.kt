@@ -140,7 +140,7 @@ class ScreenTranslateService : Service() {
     private var lastCaptureAt = 0L
     @Volatile private var lastPixelHash = Long.MIN_VALUE
     private var lastVisibleFrameHash = Long.MIN_VALUE
-    private var translationTextView: TextView? = null
+    private val translationTextViews = mutableMapOf<String, TextView>()
     // Freeze OCR sampling while the user moves/resizes the capture window.
     private var geometryAdjusting = false
     private var lastRecognizedSignature: String? = null
@@ -1502,7 +1502,14 @@ class ScreenTranslateService : Service() {
         return intersectionArea.toFloat() / smallerArea.toFloat()
     }
 
-    /** Render every translated OCR region as one continuous reading-order text block. */
+    /** Give every OCR text block its own Chinese paragraph label. */
+    private fun translationViewKey(item: BlockItem): String {
+        val bounds = item.bounds
+        val language = if (item.japaneseSource) "ja" else "en"
+        return language + ":" + bounds.left + ":" + bounds.top + ":" +
+            bounds.right + ":" + bounds.bottom + ":" + item.text
+    }
+
     private fun renderTranslations(crop: Bitmap, items: List<BlockItem>) {
         if (geometryAdjusting) return
         val output = frame?.output ?: run {
@@ -1517,75 +1524,86 @@ class ScreenTranslateService : Service() {
             return
         }
 
-        val firstBox = Rect(visibleItems.first().bounds).apply {
-            left = left.coerceIn(0, crop.width - 1)
-            top = top.coerceIn(0, crop.height - 1)
-            right = right.coerceIn(left + 1, crop.width)
-            bottom = bottom.coerceIn(top + 1, crop.height)
-        }
-        // Connect all OCR regions directly without adding spaces or paragraph gaps.
-        val mergedText = visibleItems.joinToString(separator = "") { it.translated.trim() }
-
-        val label = translationTextView ?: TextView(this).apply {
-            includeFontPadding = false
-            gravity = Gravity.TOP or Gravity.START
-            setHorizontallyScrolling(false)
-            setLineSpacing(dp(1).toFloat(), 1.04f)
-            breakStrategy = Layout.BREAK_STRATEGY_SIMPLE
-            hyphenationFrequency = Layout.HYPHENATION_FREQUENCY_NONE
-            textDirection = View.TEXT_DIRECTION_FIRST_STRONG
-            elevation = 0f
-            contentDescription = "连续中文译文"
-        }.also { created ->
-            translationTextView = created
-            output.addView(created)
+        // During incremental translation callers pass all cached and completed items so far.
+        // Remove labels that no longer belong to the current OCR result.
+        val desiredKeys = visibleItems.mapTo(mutableSetOf()) { translationViewKey(it) }
+        val obsoleteKeys = translationTextViews.keys.filter { it !in desiredKeys }
+        obsoleteKeys.forEach { key ->
+            translationTextViews.remove(key)?.let { output.removeView(it) }
         }
 
-        label.text = mergedText
         val backgroundAlpha = (translationBackgroundOpacity * 255f).toInt().coerceIn(0, 255)
-        label.background = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            setColor(Color.argb(backgroundAlpha, 255, 255, 255))
-            cornerRadius = dp(8).toFloat()
+        visibleItems.forEach { item ->
+            val bounds = Rect(item.bounds).apply {
+                left = left.coerceIn(0, crop.width - 1)
+                top = top.coerceIn(0, crop.height - 1)
+                right = right.coerceIn(left + 1, crop.width)
+                bottom = bottom.coerceIn(top + 1, crop.height)
+            }
+            val key = translationViewKey(item)
+            val label = translationTextViews.getOrPut(key) {
+                TextView(this).apply {
+                    includeFontPadding = false
+                    gravity = Gravity.TOP or Gravity.START
+                    setHorizontallyScrolling(false)
+                    setLineSpacing(dp(1).toFloat(), 1.04f)
+                    breakStrategy = Layout.BREAK_STRATEGY_SIMPLE
+                    hyphenationFrequency = Layout.HYPHENATION_FREQUENCY_NONE
+                    textDirection = View.TEXT_DIRECTION_FIRST_STRONG
+                    elevation = 0f
+                    contentDescription = "独立中文译文段落"
+                }.also { created ->
+                    output.addView(created)
+                }
+            }
+
+            label.text = item.translated.trim()
+            label.background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                setColor(Color.argb(backgroundAlpha, 255, 255, 255))
+                cornerRadius = dp(8).toFloat()
+            }
+            label.setTextColor(Color.rgb(28, 34, 40))
+            label.setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
+            label.setPadding(dp(6), dp(4), dp(6), dp(4))
+
+            val sourceLineHeight = (
+                bounds.height().toFloat() / item.lineCount.coerceAtLeast(1)
+            ) / density
+            label.setTextSize(
+                TypedValue.COMPLEX_UNIT_SP,
+                (sourceLineHeight * 0.88f).coerceIn(9f, 18f)
+            )
+
+            // Each paragraph keeps its OCR origin and can wrap across the remaining frame width.
+            val availableWidth = (crop.width - bounds.left).coerceAtLeast(dp(48))
+            val params = (label.layoutParams as? FrameLayout.LayoutParams)
+                ?: FrameLayout.LayoutParams(availableWidth, FrameLayout.LayoutParams.WRAP_CONTENT)
+            params.width = availableWidth
+            params.height = FrameLayout.LayoutParams.WRAP_CONTENT
+            params.leftMargin = bounds.left
+            params.topMargin = bounds.top
+            params.gravity = Gravity.TOP or Gravity.START
+            label.layoutParams = params
+            output.bringChildToFront(label)
         }
-        label.setTextColor(Color.rgb(28, 34, 40))
-        label.setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
-        label.setPadding(dp(6), dp(4), dp(6), dp(4))
-
-        val averageSourceLineHeight = visibleItems.map { item ->
-            (item.bounds.height().toFloat() / item.lineCount.coerceAtLeast(1)) / density
-        }.average().toFloat()
-        label.setTextSize(
-            TypedValue.COMPLEX_UNIT_SP,
-            (averageSourceLineHeight * 0.88f).coerceIn(9f, 18f)
-        )
-
-        val availableWidth = (crop.width - firstBox.left).coerceAtLeast(dp(48))
-        val params = (label.layoutParams as? FrameLayout.LayoutParams)
-            ?: FrameLayout.LayoutParams(availableWidth, FrameLayout.LayoutParams.WRAP_CONTENT)
-        params.width = availableWidth
-        params.height = FrameLayout.LayoutParams.WRAP_CONTENT
-        params.leftMargin = firstBox.left
-        params.topMargin = firstBox.top
-        params.gravity = Gravity.TOP or Gravity.START
-        label.layoutParams = params
 
         if (output.visibility != View.VISIBLE) output.visibility = View.VISIBLE
         output.invalidate()
         Log.i(
             "ScreenTranslator",
-            "Rendered one continuous Chinese block from " + visibleItems.size + " OCR regions"
+            "Rendered " + visibleItems.size + " separate Chinese paragraph blocks"
         )
     }
 
     private fun clearTranslationOverlay() {
         val output = frame?.output
-        translationTextView?.let { output?.removeView(it) }
-        translationTextView = null
+        translationTextViews.values.toList().forEach { label -> output?.removeView(label) }
+        translationTextViews.clear()
         output?.invalidate()
     }
 
-        /** Sample the border around a text block; using a median reduces contamination by glyph pixels. */
+    /** Sample the border around a text block; using a median reduces contamination by glyph pixels. */
     private fun estimateBackground(bitmap: Bitmap, rect: Rect): Int {
         val samples = ArrayList<Int>(24)
         val stepX = max(1, rect.width() / 6)

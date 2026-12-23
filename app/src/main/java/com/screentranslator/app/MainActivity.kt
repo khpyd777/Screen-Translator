@@ -266,7 +266,7 @@ private fun TranslatorHome(activity: MainActivity) {
                         SectionTitle("在线翻译", "ONLINE TRANSLATION")
                         Spacer(Modifier.height(10.dp))
                         Text(
-                            "仅使用网络翻译服务，支持英文→中文与日文→中文。识别到新文字后并行请求，并按阅读顺序合并为连续译文块。",
+                            "仅使用网络翻译服务，支持英文→中文与日文→中文。识别到新文字后并行请求，每个识别段落独立显示为中文译文块。",
                             color = Muted,
                             fontSize = 11.sp,
                             lineHeight = 17.sp
