@@ -123,6 +123,7 @@ class ScreenTranslateService : Service() {
     private var lastRecognizedSignature: String? = null
     private var activeTranslationSignature: String? = null
     private var emptyCandidateRounds = 0
+    private var emptyCandidateRecheck: Runnable? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -869,15 +870,39 @@ class ScreenTranslateService : Service() {
             lastRecognizedSignature = null
             // A single missed OCR frame must not blank the translated page.
             if (emptyCandidateRounds >= 2) {
+                emptyCandidateRecheck?.let { mainHandler.removeCallbacks(it) }
+                emptyCandidateRecheck = null
                 clearTranslationOverlay()
                 updateHeaderStatus("连续两次未识别到原文，已清除旧译文")
             } else {
-                updateHeaderStatus("本帧未稳定识别到文字，暂时保留现有译文")
+                updateHeaderStatus("本帧未稳定识别到文字，正在复核；暂时保留现有译文")
+                emptyCandidateRecheck?.let { mainHandler.removeCallbacks(it) }
+                val recheck = Runnable {
+                    emptyCandidateRecheck = null
+                    if (paused.get() || processing.get()) return@Runnable
+                    val activeFrame = frame ?: return@Runnable
+                    val activeReader = reader ?: return@Runnable
+                    val location = IntArray(2)
+                    activeFrame.output.getLocationOnScreen(location)
+                    val retryRegion = CaptureRegion(
+                        location[0], location[1], activeFrame.output.width, activeFrame.output.height
+                    )
+                    val retryImage = try { activeReader.acquireLatestImage() } catch (error: Exception) {
+                        Log.w("ScreenTranslator", "Unable to acquire OCR confirmation frame", error)
+                        null
+                    } ?: return@Runnable
+                    lastPixelHash = Long.MIN_VALUE
+                    processImage(retryImage, retryRegion)
+                }
+                emptyCandidateRecheck = recheck
+                mainHandler.postDelayed(recheck, 220L)
             }
             finishProcessing(crop, generation)
             return
         }
         emptyCandidateRounds = 0
+        emptyCandidateRecheck?.let { mainHandler.removeCallbacks(it) }
+        emptyCandidateRecheck = null
 
         // The signature tracks language, text and coarse block geometry, not raw pixel animation.
         val signature = candidates.joinToString(separator = "|") { item ->
@@ -1224,6 +1249,8 @@ class ScreenTranslateService : Service() {
         paused.set(true)
         pendingCaptureRunnable?.let { mainHandler.removeCallbacks(it) }
         pendingCaptureRunnable = null
+        emptyCandidateRecheck?.let { mainHandler.removeCallbacks(it) }
+        emptyCandidateRecheck = null
         processingGeneration.incrementAndGet()
         translationGeneration.incrementAndGet()
         processing.set(false)
