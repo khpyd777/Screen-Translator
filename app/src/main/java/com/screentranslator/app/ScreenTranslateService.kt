@@ -106,6 +106,7 @@ class ScreenTranslateService : Service() {
     private val translationGeneration = java.util.concurrent.atomic.AtomicLong(0L)
     @Volatile private var processingWatchdog: Runnable? = null
     private var pendingCaptureRunnable: Runnable? = null
+    private var captureRetryRunnable: Runnable? = null
     @Volatile private var activeTranslationJob: Job? = null
     private var translationRetryAttempt = 0
     private var translationRetryRunnable: Runnable? = null
@@ -277,6 +278,8 @@ class ScreenTranslateService : Service() {
         }
         if (visibleImage == null) {
             capturePending = false
+            Log.w("ScreenTranslator", "ImageReader returned no frame for change detection")
+            scheduleCaptureRetry("屏幕截图暂不可用")
             return
         }
 
@@ -303,7 +306,11 @@ class ScreenTranslateService : Service() {
                 pendingCaptureRunnable?.let { mainHandler.removeCallbacks(it) }
                 val captureAfterSettling = Runnable {
                     pendingCaptureRunnable = null
-                    if (paused.get() || processing.get()) return@Runnable
+                    if (paused.get()) return@Runnable
+                    if (processing.get()) {
+                        scheduleCaptureRetry("截图确认时识别任务仍在运行")
+                        return@Runnable
+                    }
                     val activeFrame = frame ?: return@Runnable
                     val activeLocation = IntArray(2)
                     activeFrame.output.getLocationOnScreen(activeLocation)
@@ -318,7 +325,8 @@ class ScreenTranslateService : Service() {
                         null
                     }
                     if (cleanImage == null) {
-                        updateHeaderStatus("截图帧暂不可用，等待下一次变化")
+                        Log.w("ScreenTranslator", "No settled ImageReader frame; reopening capture gates")
+                        scheduleCaptureRetry("正式截图帧获取失败")
                         return@Runnable
                     }
                     processImage(cleanImage, settledRegion)
@@ -493,6 +501,24 @@ class ScreenTranslateService : Service() {
         translationRetryRunnable = retry
         mainHandler.postDelayed(retry, delayMs)
         updateHeaderStatus("$reason；${delayMs / 1000L} 秒后自动重试")
+    }
+
+    /** Re-open frame and crop hash gates after a transient capture failure. */
+    private fun scheduleCaptureRetry(reason: String) {
+        if (paused.get() || projection == null) return
+        captureRetryRunnable?.let { mainHandler.removeCallbacks(it) }
+        val retry = Runnable {
+            captureRetryRunnable = null
+            if (!paused.get() && projection != null) {
+                lastVisibleFrameHash = Long.MIN_VALUE
+                lastPixelHash = Long.MIN_VALUE
+                lastCaptureAt = 0L
+                Log.i("ScreenTranslator", "Capture retry gates reopened after: $reason")
+            }
+        }
+        captureRetryRunnable = retry
+        mainHandler.postDelayed(retry, 900L)
+        updateHeaderStatus("$reason；稍后自动重试")
     }
 
     private fun clearTranslationRetry() {
@@ -688,9 +714,11 @@ class ScreenTranslateService : Service() {
 
             val cropped = crop
             if (cropped == null || cropped.width < 80 || cropped.height < 60) {
+                val dimensions = cropped?.let { "${it.width}x${it.height}" } ?: "null"
+                Log.w("ScreenTranslator", "Captured crop is unusable: $dimensions")
                 cropped?.recycle()
                 finishProcessing(cropped, generation)
-                updateHeaderStatus("截图区域太小，请放大自由框")
+                scheduleCaptureRetry("截图区域无效，请检查自由框位置或大小")
                 return@launch
             }
 
@@ -933,7 +961,11 @@ class ScreenTranslateService : Service() {
                     val retryImage = try { activeReader.acquireLatestImage() } catch (error: Exception) {
                         Log.w("ScreenTranslator", "Unable to acquire OCR confirmation frame", error)
                         null
-                    } ?: return@Runnable
+                    }
+                    if (retryImage == null) {
+                        scheduleCaptureRetry("OCR 复核截图获取失败")
+                        return@Runnable
+                    }
                     lastPixelHash = Long.MIN_VALUE
                     processImage(retryImage, retryRegion)
                 }
@@ -1284,6 +1316,8 @@ class ScreenTranslateService : Service() {
         paused.set(true)
         pendingCaptureRunnable?.let { mainHandler.removeCallbacks(it) }
         pendingCaptureRunnable = null
+        captureRetryRunnable?.let { mainHandler.removeCallbacks(it) }
+        captureRetryRunnable = null
         emptyCandidateRecheck?.let { mainHandler.removeCallbacks(it) }
         emptyCandidateRecheck = null
         clearTranslationRetry()
