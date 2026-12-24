@@ -438,16 +438,12 @@ class ScreenTranslateService : Service() {
         currentFrame.rootParams.width = screenWidth
         currentFrame.rootParams.height = screenHeight
         moveHandleParams?.let { handleParams ->
-            handleParams.x = params.x + dp(1)
-            handleParams.y = params.y + dp(1)
-            headerOverlay?.translationX = 0f
-            headerOverlay?.translationY = 0f
+            handleParams.x = params.x
+            handleParams.y = params.y
         }
         resizeHandleParams?.let { handleParams ->
-            handleParams.x = params.x + params.width - handleParams.width - dp(1)
-            handleParams.y = params.y + params.height - handleParams.height - dp(1)
-            resizeOverlay?.translationX = 0f
-            resizeOverlay?.translationY = 0f
+            handleParams.x = params.x + params.width - handleParams.width
+            handleParams.y = params.y + params.height - handleParams.height
         }
 
         try {
@@ -820,6 +816,30 @@ class ScreenTranslateService : Service() {
         (view as? CornerGripView)?.setGripPressed(pressed, touchX, touchY)
     }
 
+    private fun updateGripWindowPositions(
+        frameLeft: Int,
+        frameTop: Int,
+        frameWidth: Int,
+        frameHeight: Int,
+        moveHandle: View,
+        moveParams: WindowManager.LayoutParams,
+        resizeHandle: View,
+        resizeParams: WindowManager.LayoutParams
+    ) {
+        moveParams.x = frameLeft
+        moveParams.y = frameTop
+        resizeParams.x = frameLeft + frameWidth - resizeParams.width
+        resizeParams.y = frameTop + frameHeight - resizeParams.height
+        try {
+            // Move the WindowManager windows, not just their child pixels. This keeps
+            // the hit targets in exactly the same position as the visible glass triangles.
+            wm.updateViewLayout(moveHandle, moveParams)
+            wm.updateViewLayout(resizeHandle, resizeParams)
+        } catch (error: Exception) {
+            Log.w("ScreenTranslator", "Unable to track corner control windows", error)
+        }
+    }
+
     private fun syncGripWindowsToSurface(
         surface: View,
         moveHandle: View,
@@ -830,16 +850,10 @@ class ScreenTranslateService : Service() {
         if (surface.width <= 0 || surface.height <= 0) return
         val location = IntArray(2)
         surface.getLocationOnScreen(location)
-        moveParams.x = location[0]
-        moveParams.y = location[1]
-        resizeParams.x = location[0] + surface.width - resizeParams.width
-        resizeParams.y = location[1] + surface.height - resizeParams.height
-        try {
-            wm.updateViewLayout(moveHandle, moveParams)
-            wm.updateViewLayout(resizeHandle, resizeParams)
-        } catch (error: Exception) {
-            Log.w("ScreenTranslator", "Unable to align corner controls", error)
-        }
+        updateGripWindowPositions(
+            location[0], location[1], surface.width, surface.height,
+            moveHandle, moveParams, resizeHandle, resizeParams
+        )
     }
 
     private fun armFrameCompareWatchdog(generation: Long) {
@@ -1027,10 +1041,13 @@ class ScreenTranslateService : Service() {
                         // A single hardware-transformed child and the two small handle views move.
                         body.translationX = appliedDx.toFloat()
                         body.translationY = appliedDy.toFloat()
-                        header.translationX = appliedDx.toFloat()
-                        header.translationY = appliedDy.toFloat()
-                        resizeHandle.translationX = appliedDx.toFloat()
-                        resizeHandle.translationY = appliedDy.toFloat()
+                        // Move the actual touch windows with the frame on every MOVE event.
+                        // View.translation only moves pixels inside a fixed overlay window and
+                        // leaves its touchable region behind.
+                        updateGripWindowPositions(
+                            nextX, nextY, bodyParams.width, bodyParams.height,
+                            header, headerParams, resizeHandle, resizeParams
+                        )
                     }
                     true
                 }
@@ -1121,8 +1138,12 @@ class ScreenTranslateService : Service() {
                         // Scale the cached surface in hardware; do not relayout dozens of labels per MOVE.
                         body.scaleX = previewW.toFloat() / startW.coerceAtLeast(1)
                         body.scaleY = previewH.toFloat() / startH.coerceAtLeast(1)
-                        handle.translationX = (previewW - startW).toFloat()
-                        handle.translationY = (previewH - startH).toFloat()
+                        // Reposition the resize window itself so its visible and touch bounds
+                        // stay attached to the previewed bottom-right frame corner.
+                        updateGripWindowPositions(
+                            bodyParams.x, bodyParams.y, previewW, previewH,
+                            header, headerParams, handle, resizeParams
+                        )
                     }
                     true
                 }
@@ -2299,12 +2320,15 @@ private class CornerGripView(
 
     fun containsGripTouch(x: Float, y: Float): Boolean {
         if (width <= 0 || height <= 0) return true
-        val side = min(width, height) * 0.72f
+        val inset = dp(1.5f)
+        val side = (min(width, height) * 0.72f).coerceAtMost(min(width, height) - inset * 2f)
         val tolerance = dp(8f)
         return if (topLeft) {
-            x >= -tolerance && y >= -tolerance && x + y <= side + tolerance
+            x >= inset - tolerance &&
+                y >= inset - tolerance &&
+                (x - inset) + (y - inset) <= side + tolerance
         } else {
-            (width - x) + (height - y) <= side + tolerance
+            (width - inset - x) + (height - inset - y) <= side + tolerance
         }
     }
 
@@ -2334,8 +2358,9 @@ private class CornerGripView(
         val w = width.toFloat()
         val h = height.toFloat()
         val scale = 1f - pressProgress * 0.035f
-        val pivotX = if (topLeft) 0f else w
-        val pivotY = if (topLeft) 0f else h
+        val cornerAnchor = dp(1.5f)
+        val pivotX = if (topLeft) cornerAnchor else w - cornerAnchor
+        val pivotY = if (topLeft) cornerAnchor else h - cornerAnchor
         val startX = if (topLeft) 0f else w
         val startY = if (topLeft) 0f else h
         val endX = if (topLeft) w else 0f
@@ -2410,7 +2435,10 @@ private class CornerGripView(
     }
 
     private fun createRoundedTrianglePath(w: Float, h: Float): Path {
-        val inset = dp(1.25f)
+        // Match the frame outline's 1.5dp stroke centreline and 12dp corner radius.
+        // The corner-control apex arc is therefore the same arc as the frame border.
+        val inset = dp(1.5f)
+        val frameCornerRadius = dp(12f)
         val cornerRadius = dp(4.5f)
         val left = inset
         val top = inset
@@ -2430,7 +2458,7 @@ private class CornerGripView(
                 PointF(right, bottom - side)
             )
         }
-        val radii = floatArrayOf(cornerRadius * 1.15f, cornerRadius, cornerRadius)
+        val radii = floatArrayOf(frameCornerRadius, cornerRadius, cornerRadius)
 
         fun pointToward(point: PointF, target: PointF, distance: Float): PointF {
             val dx = target.x - point.x
@@ -2453,7 +2481,18 @@ private class CornerGripView(
                 quadTo(vertices[index].x, vertices[index].y, after[index].x, after[index].y)
             }
             lineTo(before[0].x, before[0].y)
-            quadTo(vertices[0].x, vertices[0].y, after[0].x, after[0].y)
+            val apexBounds = if (topLeft) {
+                RectF(left, top, left + frameCornerRadius * 2f, top + frameCornerRadius * 2f)
+            } else {
+                RectF(
+                    right - frameCornerRadius * 2f,
+                    bottom - frameCornerRadius * 2f,
+                    right,
+                    bottom
+                )
+            }
+            // Use the same quarter-circle as FrameDecorationView.drawRoundRect().
+            arcTo(apexBounds, if (topLeft) 180f else 0f, 90f, false)
             close()
         }
     }
