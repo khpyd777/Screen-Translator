@@ -85,8 +85,8 @@ class ScreenTranslateService : Service() {
         private const val CLEAN_CAPTURE_WATCHDOG_MS = 2_000L
         private const val FRAME_COMPARE_WATCHDOG_MS = 4_000L
         private const val MAX_PARALLEL_TRANSLATIONS = 4
-        private const val MAX_BLOCKS_PER_FRAME = 12
-        private const val MAX_JAPANESE_SENTENCES_PER_FRAME = 24
+        private const val MAX_BLOCKS_PER_FRAME = 32
+        private const val MAX_JAPANESE_SENTENCES_PER_FRAME = 32
         private const val PROCESSING_WATCHDOG_MS = 12_000L
     }
 
@@ -1253,35 +1253,35 @@ class ScreenTranslateService : Service() {
         }
         val rawCandidates = results.flatMap { (result, fromJapaneseRecognizer) ->
             result.textBlocks.flatMap { block ->
-                if (selectedJapaneseSource) {
-                    // Japanese is split line-by-line first, then by sentence-ending
-                    // punctuation inside each line. Each fragment keeps its own OCR bounds.
-                    block.lines.flatMap { line ->
-                        japaneseLineCandidates(line, fromJapaneseRecognizer)
-                    }
-                } else {
-                    // English recognition and paragraph grouping remain unchanged.
-                    val bounds = block.boundingBox ?: return@flatMap emptyList()
-                    val lineTexts = block.lines.map { it.text.trim() }.filter { it.isNotBlank() }
-                    if (lineTexts.isEmpty()) return@flatMap emptyList()
-                    val value = lineTexts.joinToString(" ").trim()
-                    val meaningfulChars = value.count { it.isLetterOrDigit() }
-                    val digitCount = value.count { it.isDigit() }
-                    if (value.length < 2 || meaningfulChars < 2 ||
-                        (digitCount >= 7 && digitCount.toFloat() / meaningfulChars.coerceAtLeast(1) > 0.82f) ||
-                        bounds.width() < dp(16) || bounds.height() < dp(8)
-                    ) {
-                        emptyList()
-                    } else {
+                paragraphLineGroups(block.lines).flatMap { paragraphLines ->
+                    val paragraphText = paragraphLines.joinToString(
+                        separator = if (selectedJapaneseSource) "" else " "
+                    ) { it.text.trim() }.trim()
+                    val paragraphBounds = unionLineBounds(paragraphLines)
+                        ?: return@flatMap emptyList()
+                    val keepAsParagraph = isLongParagraph(paragraphLines, selectedJapaneseSource)
+                    val wrappedShortSentence = isSingleWrappedSentence(
+                        paragraphLines,
+                        selectedJapaneseSource
+                    )
+                    if (keepAsParagraph || wrappedShortSentence) {
                         listOf(
                             BlockItem(
-                                bounds = Rect(bounds),
-                                text = value,
-                                lineCount = lineTexts.size,
-                                japaneseSource = false,
+                                bounds = paragraphBounds,
+                                text = paragraphText,
+                                lineCount = paragraphLines.size,
+                                japaneseSource = selectedJapaneseSource,
                                 fromJapaneseRecognizer = fromJapaneseRecognizer
                             )
                         )
+                    } else {
+                        paragraphLines.flatMap { line ->
+                            if (selectedJapaneseSource) {
+                                japaneseLineCandidates(line, fromJapaneseRecognizer)
+                            } else {
+                                englishLineCandidates(line, fromJapaneseRecognizer)
+                            }
+                        }
                     }
                 }
             }
@@ -1498,6 +1498,188 @@ class ScreenTranslateService : Service() {
     }
 
     /**
+     * Group nearby OCR lines into visual paragraphs. A noticeably larger vertical
+     * gap starts a new paragraph, while normal wrapped lines remain together.
+     */
+    private fun paragraphLineGroups(lines: List<Text.Line>): List<List<Text.Line>> {
+        val ordered = lines
+            .filter { it.text.isNotBlank() && it.boundingBox != null }
+            .sortedWith(compareBy<Text.Line> { it.boundingBox!!.top }.thenBy { it.boundingBox!!.left })
+        if (ordered.isEmpty()) return emptyList()
+
+        val groups = mutableListOf<MutableList<Text.Line>>()
+        var current = mutableListOf(ordered.first())
+        for (line in ordered.drop(1)) {
+            val previousBounds = current.last().boundingBox ?: continue
+            val currentBounds = line.boundingBox ?: continue
+            val referenceHeight = max(previousBounds.height(), currentBounds.height()).coerceAtLeast(1)
+            val paragraphGap = max(dp(8), (referenceHeight * 0.78f).toInt())
+            if (currentBounds.top - previousBounds.bottom > paragraphGap) {
+                groups += current
+                current = mutableListOf()
+            }
+            current += line
+        }
+        if (current.isNotEmpty()) groups += current
+        return groups
+    }
+
+    private fun unionLineBounds(lines: List<Text.Line>): Rect? {
+        val boxes = lines.mapNotNull { it.boundingBox }
+        if (boxes.isEmpty()) return null
+        return Rect(boxes.first()).apply { boxes.drop(1).forEach { union(it) } }
+    }
+
+    /**
+     * Long, naturally wrapped prose is kept as one translation unit. A list of
+     * short word-like rows is deliberately excluded so each entry stays separate.
+     */
+    private fun isLongParagraph(lines: List<Text.Line>, japanese: Boolean): Boolean {
+        val text = lines.joinToString(if (japanese) "" else " ") { it.text.trim() }
+        val meaningful = text.count {
+            it.isLetterOrDigit() || isJapaneseKana(it) || it.code in 0x4E00..0x9FFF
+        }
+        val looksLikeWordList = lines.size > 1 && lines.all { line ->
+            val value = line.text.trim()
+            val count = value.count {
+                it.isLetterOrDigit() || isJapaneseKana(it) || it.code in 0x4E00..0x9FFF
+            }
+            val wordCount = value.split(Regex("\\s+")).count { it.isNotBlank() }
+            count in 1..18 && wordCount <= 3 &&
+                value.none { if (japanese) isJapaneseSentenceTerminator(it) else isEnglishSentenceTerminator(it) }
+        }
+        val minimum = if (japanese) 36 else 52
+        return !looksLikeWordList &&
+            ((lines.size >= 2 && meaningful >= minimum) || meaningful >= 90)
+    }
+
+    /**
+     * A short sentence that merely wraps onto two OCR lines remains one sentence.
+     * Multiple short sentences in the same OCR region are translated separately.
+     */
+    private fun isSingleWrappedSentence(lines: List<Text.Line>, japanese: Boolean): Boolean {
+        if (lines.size < 2) return false
+        val text = lines.joinToString(if (japanese) "" else " ") { it.text.trim() }
+        val terminatorCount = text.count {
+            if (japanese) isJapaneseSentenceTerminator(it) else isEnglishSentenceTerminator(it)
+        }
+        val lastCharacter = lines.last().text.trim().lastOrNull() ?: return false
+        val endsWithTerminator = if (japanese) {
+            isJapaneseSentenceTerminator(lastCharacter)
+        } else {
+            isEnglishSentenceTerminator(lastCharacter)
+        }
+        return terminatorCount == 1 && endsWithTerminator
+    }
+
+    private fun isEnglishSentenceTerminator(char: Char): Boolean =
+        char == '.' || char == '!' || char == '?'
+
+    /**
+     * English short rows are separated by sentence punctuation. Visually spaced
+     * vocabulary items are split by their OCR element bounds rather than joined.
+     */
+    private fun englishLineCandidates(
+        line: Text.Line,
+        fromJapaneseRecognizer: Boolean
+    ): List<BlockItem> {
+        val lineBounds = line.boundingBox ?: return emptyList()
+        val lineText = line.text.trim()
+        if (lineText.isBlank()) return emptyList()
+
+        val elements = line.elements.filter {
+            it.text.isNotBlank() && it.boundingBox != null
+        }
+        val hasSentenceEnd = lineText.any(::isEnglishSentenceTerminator)
+        if (!hasSentenceEnd && elements.size in 2..16 &&
+            hasWideElementSpacing(elements, line.angle)
+        ) {
+            val words = elements.mapNotNull { element ->
+                val value = element.text.trim()
+                val bounds = element.boundingBox ?: return@mapNotNull null
+                val meaningful = value.count { it.isLetterOrDigit() }
+                val digitCount = value.count { it.isDigit() }
+                if (meaningful < 1 ||
+                    (digitCount >= 7 && digitCount.toFloat() / meaningful.coerceAtLeast(1) > 0.82f) ||
+                    bounds.width() < dp(4) || bounds.height() < dp(6)
+                ) null else BlockItem(
+                    bounds = Rect(bounds),
+                    text = value,
+                    lineCount = 1,
+                    japaneseSource = false,
+                    fromJapaneseRecognizer = fromJapaneseRecognizer
+                )
+            }
+            if (words.size > 1) return words
+        }
+
+        val fragments = splitEnglishTextByPunctuation(lineText)
+        return fragments.mapNotNull { (value, start, end) ->
+            val bounds = if (fragments.size == 1) {
+                Rect(lineBounds)
+            } else {
+                estimateTextBounds(lineBounds, start, end, lineText.length, line.angle)
+            }
+            val meaningful = value.count { it.isLetterOrDigit() }
+            val digitCount = value.count { it.isDigit() }
+            if (meaningful < 1 ||
+                (digitCount >= 7 && digitCount.toFloat() / meaningful.coerceAtLeast(1) > 0.82f) ||
+                bounds.width() < dp(4) || bounds.height() < dp(6)
+            ) null else BlockItem(
+                bounds = bounds,
+                text = value,
+                lineCount = 1,
+                japaneseSource = false,
+                fromJapaneseRecognizer = fromJapaneseRecognizer
+            )
+        }
+    }
+
+    private fun splitEnglishTextByPunctuation(text: String): List<Triple<String, Int, Int>> {
+        val result = mutableListOf<Triple<String, Int, Int>>()
+        var start = 0
+        text.forEachIndexed { index, char ->
+            if (isEnglishSentenceTerminator(char)) {
+                val end = index + 1
+                val part = text.substring(start, end).trim()
+                if (part.isNotBlank()) result += Triple(part, start, end)
+                start = end
+            }
+        }
+        if (start < text.length) {
+            val part = text.substring(start).trim()
+            if (part.isNotBlank()) result += Triple(part, start, text.length)
+        }
+        if (result.isEmpty() && text.isNotBlank()) result += Triple(text, 0, text.length)
+        return result
+    }
+
+    /**
+     * Detect larger visual spaces between OCR elements. Ordinary word spaces stay
+     * inside a sentence; large gaps indicate individually laid-out vocabulary.
+     */
+    private fun hasWideElementSpacing(elements: List<Text.Element>, lineAngle: Float): Boolean {
+        val vertical = kotlin.math.abs(kotlin.math.sin(Math.toRadians(lineAngle.toDouble()))) > 0.7
+        val ordered = elements.mapNotNull { element ->
+            element.boundingBox?.let { element to it }
+        }.sortedBy { if (vertical) it.second.top else it.second.left }
+        if (ordered.size < 2) return false
+
+        for (index in 1 until ordered.size) {
+            val previous = ordered[index - 1].second
+            val current = ordered[index].second
+            val gap = if (vertical) current.top - previous.bottom else current.left - previous.right
+            val reference = if (vertical) {
+                max(previous.width(), current.width())
+            } else {
+                max(previous.height(), current.height())
+            }.coerceAtLeast(1)
+            if (gap > max(dp(4), (reference * 0.68f).toInt())) return true
+        }
+        return false
+    }
+
+    /**
      * Split one Japanese OCR line into sentence-sized translation units.
      * ML Kit supplies Symbol bounding boxes, allowing sentence fragments on the
      * same visual line to be positioned independently instead of overlapping.
@@ -1510,6 +1692,31 @@ class ScreenTranslateService : Service() {
         val lineText = line.text.trim()
         if (lineText.isBlank()) return emptyList()
 
+        val elements = line.elements.filter { it.text.isNotBlank() && it.boundingBox != null }
+        if (lineText.none(::isJapaneseSentenceTerminator) &&
+            elements.size in 2..16 && hasWideElementSpacing(elements, line.angle)
+        ) {
+            val words = elements.mapNotNull { element ->
+                val value = element.text.trim()
+                val bounds = element.boundingBox ?: return@mapNotNull null
+                val meaningfulChars = value.count {
+                    it.isLetterOrDigit() || isJapaneseKana(it) || it.code in 0x4E00..0x9FFF
+                }
+                val digitCount = value.count { it.isDigit() }
+                if (meaningfulChars < 1 ||
+                    (digitCount >= 7 && digitCount.toFloat() / meaningfulChars.coerceAtLeast(1) > 0.82f) ||
+                    bounds.width() < dp(4) || bounds.height() < dp(6)
+                ) null else BlockItem(
+                    bounds = Rect(bounds),
+                    text = value,
+                    lineCount = 1,
+                    japaneseSource = true,
+                    fromJapaneseRecognizer = fromJapaneseRecognizer
+                )
+            }
+            if (words.size > 1) return words
+        }
+
         val symbols = line.elements.flatMap { element -> element.symbols }
         val allSymbolsHaveBounds = symbols.isNotEmpty() && symbols.all {
             !it.text.isNullOrBlank() && it.boundingBox != null
@@ -1519,7 +1726,7 @@ class ScreenTranslateService : Service() {
             splitJapaneseSymbols(symbols, line.angle)
         } else {
             splitJapaneseTextByPunctuation(lineText).map { (text, start, end) ->
-                text to estimateJapaneseTextBounds(lineBounds, start, end, lineText.length, line.angle)
+                text to estimateTextBounds(lineBounds, start, end, lineText.length, line.angle)
             }
         }
 
@@ -1610,7 +1817,7 @@ class ScreenTranslateService : Service() {
         char == '。' || char == '！' || char == '？' ||
             char == '!' || char == '?' || char == '．'
 
-    private fun estimateJapaneseTextBounds(
+    private fun estimateTextBounds(
         lineBounds: Rect,
         start: Int,
         end: Int,
