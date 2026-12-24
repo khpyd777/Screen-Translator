@@ -40,6 +40,7 @@ import android.view.Gravity
 import android.view.animation.DecelerateInterpolator
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.TextView
@@ -107,6 +108,10 @@ import io.github.neoruaa.glasmio.glass.GlassEmphasis
 import io.github.neoruaa.glasmio.glass.GlassPressHighlight
 import io.github.neoruaa.glasmio.glass.GlassSurface
 import io.github.neoruaa.glasmio.glass.render.backdrops.emptyBackdrop
+
+private const val GRIP_TRIANGLE_FRACTION = 0.56f
+private const val GRIP_INNER_CORNER_RADIUS_DP = 6f
+private const val GRIP_OUTER_CORNER_RADIUS_MULTIPLIER = 1.8f
 
 class ScreenTranslateService : Service() {
     companion object {
@@ -1062,6 +1067,7 @@ class ScreenTranslateService : Service() {
         var dragging = false
         var appliedDx = 0
         var appliedDy = 0
+        val touchSlop = ViewConfiguration.get(this).scaledTouchSlop
 
         handle.setOnTouchListener { _, event ->
             if (event.actionMasked == MotionEvent.ACTION_DOWN && !handle.containsGripTouch(event.x, event.y)) {
@@ -1083,7 +1089,7 @@ class ScreenTranslateService : Service() {
                 MotionEvent.ACTION_MOVE -> {
                     val dx = (event.rawX - downX).toInt()
                     val dy = (event.rawY - downY).toInt()
-                    if (!dragging && (abs(dx) > dp(5) || abs(dy) > dp(5))) {
+                    if (!dragging && (abs(dx) > touchSlop || abs(dy) > touchSlop)) {
                         dragging = true
                         beginGeometryAdjustment()
                     }
@@ -1098,20 +1104,18 @@ class ScreenTranslateService : Service() {
                         // A single hardware-transformed child and the two small handle views move.
                         body.translationX = appliedDx.toFloat()
                         body.translationY = appliedDy.toFloat()
-                        // Move the actual touch windows with the frame on every MOVE event.
-                        // View.translation only moves pixels inside a fixed overlay window and
-                        // leaves its touchable region behind.
-                        updateGripWindowPositions(
-                            body, bodyParams.width, bodyParams.height,
-                            header, headerParams, resizeHandle, resizeParams
-                        )
+                        // Keep the active WindowManager touch window stationary during this
+                        // gesture. The visible Glasmio grip follows the translated surface;
+                        // both touch windows are re-anchored after UP/CANCEL so this window
+                        // cannot cancel the MotionEvent stream it is currently handling.
                     }
                     true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    val wasDragging = dragging
                     animateSlimePress(handle, false)
                     glassInteractionActive = false
-                    if (dragging) {
+                    if (wasDragging) {
                         dragging = false
                         bodyParams.x = (startBodyX + appliedDx).coerceIn(0, (screenWidth - bodyParams.width).coerceAtLeast(0))
                         val minY = dp(44).coerceAtMost((screenHeight - bodyParams.height).coerceAtLeast(0))
@@ -1132,6 +1136,8 @@ class ScreenTranslateService : Service() {
                             syncGripWindowsToSurface(body, header, headerParams, resizeHandle, resizeParams)
                             finishGeometryAdjustment()
                         }
+                    } else if (event.actionMasked == MotionEvent.ACTION_UP) {
+                        handle.performClick()
                     }
                     true
                 }
@@ -1155,6 +1161,7 @@ class ScreenTranslateService : Service() {
         var previewW = 0
         var previewH = 0
         var dragging = false
+        val touchSlop = ViewConfiguration.get(this).scaledTouchSlop
 
         handle.setOnTouchListener { _, event ->
             if (event.actionMasked == MotionEvent.ACTION_DOWN && !handle.containsGripTouch(event.x, event.y)) {
@@ -1180,7 +1187,7 @@ class ScreenTranslateService : Service() {
                 MotionEvent.ACTION_MOVE -> {
                     val dx = (event.rawX - downX).toInt()
                     val dy = (event.rawY - downY).toInt()
-                    if (!dragging && (abs(dx) > dp(3) || abs(dy) > dp(3))) {
+                    if (!dragging && (abs(dx) > touchSlop || abs(dy) > touchSlop)) {
                         dragging = true
                         beginGeometryAdjustment()
                     }
@@ -1195,19 +1202,17 @@ class ScreenTranslateService : Service() {
                         // Scale the cached surface in hardware; do not relayout dozens of labels per MOVE.
                         body.scaleX = previewW.toFloat() / startW.coerceAtLeast(1)
                         body.scaleY = previewH.toFloat() / startH.coerceAtLeast(1)
-                        // Reposition the resize window itself so its visible and touch bounds
-                        // stay attached to the previewed bottom-right frame corner.
-                        updateGripWindowPositions(
-                            body, previewW, previewH,
-                            header, headerParams, handle, resizeParams
-                        )
+                        // Keep the active resize touch window stationary until the gesture
+                        // ends. The visible grip is already transformed with the frame;
+                        // re-anchor both transparent touch windows after UP/CANCEL.
                     }
                     true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    val wasDragging = dragging
                     animateSlimePress(handle, false)
                     glassInteractionActive = false
-                    if (dragging) {
+                    if (wasDragging) {
                         dragging = false
                         bodyParams.width = previewW
                         bodyParams.height = previewH
@@ -1227,6 +1232,8 @@ class ScreenTranslateService : Service() {
                             syncGripWindowsToSurface(body, header, headerParams, handle, resizeParams)
                             finishGeometryAdjustment()
                         }
+                    } else if (event.actionMasked == MotionEvent.ACTION_UP) {
+                        handle.performClick()
                     }
                     true
                 }
@@ -2350,7 +2357,7 @@ private class CornerGripView(
 
     init {
         contentDescription = if (topLeft) "拖动移动翻译框" else "拖动调整翻译框大小"
-        isClickable = false
+        isClickable = true
         isFocusable = false
         setBackgroundColor(Color.TRANSPARENT)
         setLayerType(View.LAYER_TYPE_NONE, null)
@@ -2358,10 +2365,15 @@ private class CornerGripView(
 
     private fun dp(value: Float): Float = value * density
 
+    override fun performClick(): Boolean {
+        super.performClick()
+        return true
+    }
+
     fun containsGripTouch(x: Float, y: Float): Boolean {
         if (width <= 0 || height <= 0) return true
         val inset = dp(0.35f)
-        val side = min(width, height) * 0.72f
+        val side = min(width, height) * GRIP_TRIANGLE_FRACTION
         val tolerance = dp(8f)
         return if (topLeft) {
             x >= inset - tolerance &&
@@ -2547,11 +2559,11 @@ private class RoundedCornerTriangleShape(private val topLeft: Boolean) : Shape {
         density: Density
     ): Outline {
         val edgeInset = with(density) { 0.35.dp.toPx() }
-        val cornerRadius = with(density) { 4.5.dp.toPx() }
+        val cornerRadius = with(density) { GRIP_INNER_CORNER_RADIUS_DP.dp.toPx() }
         return Outline.Generic(
             roundedCornerTrianglePath(
                 bounds = size,
-                side = min(size.width, size.height) * 0.72f,
+                side = min(size.width, size.height) * GRIP_TRIANGLE_FRACTION,
                 edgeInset = edgeInset,
                 topLeft = topLeft,
                 cornerRadius = cornerRadius
@@ -2581,7 +2593,11 @@ private fun roundedCornerTrianglePath(
             Offset(right, bottom - limitedSide)
         )
     }
-    val radii = floatArrayOf(cornerRadius * 1.15f, cornerRadius, cornerRadius)
+    val radii = floatArrayOf(
+        cornerRadius * GRIP_OUTER_CORNER_RADIUS_MULTIPLIER,
+        cornerRadius,
+        cornerRadius
+    )
 
     fun pointToward(point: Offset, target: Offset, distance: Float): Offset {
         val dx = target.x - point.x

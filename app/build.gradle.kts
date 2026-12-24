@@ -14,7 +14,7 @@ android {
         version = release(37) { minorApiLevel = 1 }
     }
     defaultConfig {
-        applicationId = "com.screentranslator.app.glasmio"
+        applicationId = "com.screentranslator.app"
         minSdk = 34
         targetSdk = 35
         versionCode = 300

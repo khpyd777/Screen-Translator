@@ -1,4 +1,13 @@
-## v3.0.0 Glasmio 特别版（versionCode 300）
+## v3.0.0 Glasmio 主版本（versionCode 300）
+
+- 将 Glasmio 特别版的悬浮框方案提升为主要版本，正式 applicationId 恢复为 `com.screentranslator.app`，可覆盖升级原正式版；版本号为 3.0.0，versionCode 为 300。
+- 保留 Glasmio GlassSurface 与 GlassPressHighlight 作为左上移动键和右下缩放键的材质与按压反馈；外框仍使用原生 Canvas 单线绘制。
+- 缩短三角形沿边长度，并加大贴框外角圆弧；可见三角形与透明触摸命中区域使用同一比例。
+- 移动和缩放改用 Android 系统触摸阈值；手势期间不再移动正在接收触摸事件的 WindowManager 控件窗口，手势结束后再按外框实际屏幕坐标同步两个触摸窗口。
+- 普通轻点会执行标准 performClick；拖动仍由原生透明触摸窗口处理。
+- 不修改 OCR、语言识别、英文／日文→简体中文翻译、译文布局、长期 Release 签名配置。
+
+## v3.0.0 Glasmio 特别版分支初始记录（versionCode 300）
 
 - 从正式版 v2.7.2 的 main 提交 `47f89e6a0b5e79cf50f02942c036c89203cd89b4` 单独复制到分支 `special/glasmio-3.0.0`；不修改或覆盖 main。
 - 左上移动键和右下缩放键恢复使用 Glasmio GlassSurface、圆角三角裁切及 GlassPressHighlight 按压反馈。
