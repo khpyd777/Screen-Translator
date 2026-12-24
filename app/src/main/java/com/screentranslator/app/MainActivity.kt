@@ -51,7 +51,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
-import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -88,10 +87,15 @@ import androidx.compose.ui.graphics.StrokeCap
 import com.kyant.capsule.ContinuousRoundedRectangle
 import io.github.neoruaa.glasmio.core.*
 import io.github.neoruaa.glasmio.glass.*
+import io.github.neoruaa.glasmio.icons.SfIcon
 import io.github.neoruaa.glasmio.ui.*
 
-private val Ink = Color(0xFFF7FBFF)
-private val Muted = Color(0xFFD5E6F5)
+@Composable
+private fun ink(): Color = MaterialTheme.colorScheme.onSurface
+
+@Composable
+private fun muted(): Color = MaterialTheme.colorScheme.onSurfaceVariant
+
 private val Aqua = Color(0xFF6FE8F1)
 private val Sky = Color(0xFF83C8FF)
 private val LocalGlassTransparency = staticCompositionLocalOf { 0.85f }
@@ -112,6 +116,9 @@ private fun TranslatorHome(activity: MainActivity) {
     var selectedJapaneseSource by remember {
         mutableStateOf(prefs.getBoolean("source_is_japanese", false))
     }
+    var isDarkAppearance by remember {
+        mutableStateOf(prefs.getBoolean("dark_appearance", true))
+    }
     var translationBackgroundOpacity by remember {
         mutableFloatStateOf(prefs.getFloat("translation_background_opacity", 0.70f))
     }
@@ -119,6 +126,17 @@ private fun TranslatorHome(activity: MainActivity) {
         mutableFloatStateOf(prefs.getFloat("liquid_glass_transparency", 0.85f))
     }
     var status by remember { mutableStateOf("准备就绪 · 在线翻译") }
+
+    LaunchedEffect(isDarkAppearance) {
+        val systemBarColor = if (isDarkAppearance) android.graphics.Color.BLACK else android.graphics.Color.WHITE
+        activity.window.statusBarColor = systemBarColor
+        activity.window.navigationBarColor = systemBarColor
+        activity.window.decorView.systemUiVisibility = if (isDarkAppearance) {
+            0
+        } else {
+            View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+        }
+    }
 
     // Remove the legacy private NLLB cache after moving to the online-only release.
     LaunchedEffect(Unit) {
@@ -151,14 +169,8 @@ private fun TranslatorHome(activity: MainActivity) {
     }
 
     GlasmioTheme(
-        isDark = true,
-        colorScheme = darkColorScheme(
-            primary = Aqua,
-            secondary = Sky,
-            background = Color(0xFF183A63),
-            surface = Color(0xFF234B74),
-            onSurface = Ink
-        ),
+        isDark = isDarkAppearance,
+        colorScheme = glasmioColorScheme(isDarkAppearance),
         appearance = GlassAppearance(
             glassDiffusion = (1f - glassTransparency).coerceIn(0f, 1f),
         ),
@@ -170,60 +182,8 @@ private fun TranslatorHome(activity: MainActivity) {
                 Box(
                     Modifier
                         .fillMaxSize()
-                        .background(
-                            Brush.linearGradient(
-                                listOf(Color(0xFF15345C), Color(0xFF367BB5), Color(0xFF1B416B))
-                            )
-                        )
-                ) {
-            Canvas(Modifier.fillMaxSize()) {
-                val glow1 = Offset(size.width * 0.88f, size.height * 0.10f)
-                val glow2 = Offset(size.width * 0.08f, size.height * 0.72f)
-                val glow3 = Offset(size.width * 0.78f, size.height * 0.56f)
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        listOf(Color(0xAA77D8FF), Color(0x4471BFF2), Color.Transparent),
-                        center = glow1,
-                        radius = size.minDimension * 0.72f
-                    ),
-                    center = glow1,
-                    radius = size.minDimension * 0.72f
+                        .background(if (isDarkAppearance) Color.Black else Color.White)
                 )
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        listOf(Color(0x668DEBFA), Color(0x2278D8EF), Color.Transparent),
-                        center = glow2,
-                        radius = size.minDimension * 0.66f
-                    ),
-                    center = glow2,
-                    radius = size.minDimension * 0.66f
-                )
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        listOf(Color(0x5587AFFF), Color.Transparent),
-                        center = glow3,
-                        radius = size.minDimension * 0.48f
-                    ),
-                    center = glow3,
-                    radius = size.minDimension * 0.48f
-                )
-                val lightShaft = Path().apply {
-                    moveTo(size.width * 0.70f, 0f)
-                    lineTo(size.width * 0.84f, 0f)
-                    lineTo(size.width * 0.30f, size.height)
-                    lineTo(size.width * 0.18f, size.height)
-                    close()
-                }
-                drawPath(
-                    lightShaft,
-                    Brush.linearGradient(
-                        listOf(Color.Transparent, Color.White.copy(alpha = 0.12f), Color.Transparent),
-                        start = Offset(size.width * 0.72f, 0f),
-                        end = Offset(size.width * 0.25f, size.height)
-                    )
-                )
-            }
-                }
             },
             overlayContent = {
             Column(
@@ -240,15 +200,33 @@ private fun TranslatorHome(activity: MainActivity) {
                     Column(Modifier.weight(1f)) {
                         Text(
                             "SCREEN TRANSLATOR  /  LIQUID GLASS",
-                            color = Ink,
+                            color = ink(),
                             fontSize = 8.sp,
                             letterSpacing = 1.35.sp,
                             fontWeight = FontWeight.Bold
                         )
                         Spacer(Modifier.height(7.dp))
-                        Text("屏幕译流", color = Ink, fontSize = 29.sp, fontWeight = FontWeight.Bold)
+                        Text("屏幕译流", color = ink(), fontSize = 29.sp, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.height(4.dp))
-                        Text("英文 / 日文在线翻译 · 清透液态玻璃界面。", color = Muted, fontSize = 11.sp)
+                        Text("英文 / 日文在线翻译 · 清透液态玻璃界面。", color = muted(), fontSize = 11.sp)
+                    }
+                    GlassSurface(
+                        modifier = Modifier.size(44.dp),
+                        shape = ContinuousRoundedRectangle(22.dp),
+                        emphasis = GlassEmphasis.Regular,
+                        onClick = {
+                            isDarkAppearance = !isDarkAppearance
+                            prefs.edit().putBoolean("dark_appearance", isDarkAppearance).apply()
+                        },
+                    ) {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            SfIcon(
+                                if (isDarkAppearance) "sun.max" else "moon",
+                                if (isDarkAppearance) "切换浅色模式" else "切换深色模式",
+                                tint = ink(),
+                                size = 22.dp,
+                            )
+                        }
                     }
                 }
 
@@ -264,11 +242,11 @@ private fun TranslatorHome(activity: MainActivity) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             LiveDot()
                             Spacer(Modifier.width(7.dp))
-                            Text("画面轻量检测目标：每秒约 25 次", color = Muted, fontSize = 10.sp)
+                            Text("画面轻量检测目标：每秒约 25 次", color = muted(), fontSize = 10.sp)
                         }
                         Text(
                             "只有 OCR 确认识别文字发生变化，才会启动翻译；画面动画不重复翻译。",
-                            color = Muted,
+                            color = muted(),
                             fontSize = 10.sp,
                             lineHeight = 15.sp
                         )
@@ -281,7 +259,7 @@ private fun TranslatorHome(activity: MainActivity) {
                         Spacer(Modifier.height(10.dp))
                         Text(
                             "仅使用网络翻译服务，支持英文→中文与日文→中文。识别到新文字后并行请求，每个识别段落独立显示为中文译文块。",
-                            color = Muted,
+                            color = muted(),
                             fontSize = 11.sp,
                             lineHeight = 17.sp
                         )
@@ -295,7 +273,7 @@ private fun TranslatorHome(activity: MainActivity) {
                             Spacer(Modifier.weight(1f))
                             Text(
                                 (translationBackgroundOpacity * 100).toInt().toString() + "%",
-                                color = Ink,
+                                color = ink(),
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Bold
                             )
@@ -314,7 +292,7 @@ private fun TranslatorHome(activity: MainActivity) {
                             },
                             valueRange = 0f..1f
                         )
-                        Text("调整译文下方白色底层的不透明度；默认 70%，不影响悬浮框边框。", color = Muted, fontSize = 10.sp)
+                        Text("调整译文下方白色底层的不透明度；默认 70%，不影响悬浮框边框。", color = muted(), fontSize = 10.sp)
                     }
                 }
 
@@ -325,7 +303,7 @@ private fun TranslatorHome(activity: MainActivity) {
                             Spacer(Modifier.weight(1f))
                             Text(
                                 (glassTransparency * 100).toInt().toString() + "%",
-                                color = Ink,
+                                color = ink(),
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Bold
                             )
@@ -341,7 +319,7 @@ private fun TranslatorHome(activity: MainActivity) {
                         )
                         Text(
                             "数值越高，玻璃底色越透明；边缘反射、折射和镜面高光始终保留。",
-                            color = Muted,
+                            color = muted(),
                             fontSize = 10.sp,
                             lineHeight = 15.sp
                         )
@@ -379,7 +357,7 @@ private fun TranslatorHome(activity: MainActivity) {
                         Spacer(Modifier.height(5.dp))
                         Text(
                             "开始后只识别所选语言，不再自动判断英文或日文。",
-                            color = Ink,
+                            color = ink(),
                             fontSize = 10.sp,
                             lineHeight = 15.sp
                         )
@@ -410,11 +388,11 @@ private fun TranslatorHome(activity: MainActivity) {
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Default.PlayArrow, null, tint = Ink, modifier = Modifier.size(22.dp))
+                        Icon(Icons.Default.PlayArrow, null, tint = ink(), modifier = Modifier.size(22.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text("开始实时翻译", color = Ink, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                        Text("开始实时翻译", color = ink(), fontWeight = FontWeight.Bold, fontSize = 15.sp)
                         Spacer(Modifier.width(8.dp))
-                        Text("· " + (if (selectedJapaneseSource) "日文变化触发" else "英文变化触发"), color = Ink, fontSize = 10.sp)
+                        Text("· " + (if (selectedJapaneseSource) "日文变化触发" else "英文变化触发"), color = ink(), fontSize = 10.sp)
                     }
                 }
 
@@ -451,10 +429,10 @@ private fun TranslatorHome(activity: MainActivity) {
                     Icon(Icons.Default.CheckCircle, null, tint = Aqua, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(8.dp))
                     Column(Modifier.weight(1f)) {
-                        Text("当前状态", color = Ink, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                        Text("当前状态", color = ink(), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                         Text(
                             status,
-                            color = Muted,
+                            color = muted(),
                             fontSize = 10.sp,
                             lineHeight = 14.sp,
                             maxLines = 2,
@@ -464,9 +442,9 @@ private fun TranslatorHome(activity: MainActivity) {
                 }
 
                 Text(
-                    "SCREEN TRANSLATOR  ·  LIQUID GLASS  ·  V1.2.0",
+                    "SCREEN TRANSLATOR  ·  LIQUID GLASS  ·  V1.2.1",
                     modifier = Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 12.dp),
-                    color = Muted.copy(alpha = 0.65f),
+                    color = muted().copy(alpha = 0.65f),
                     fontSize = 8.sp,
                     letterSpacing = 1.05.sp
                 )
@@ -498,11 +476,11 @@ private fun LiquidGlassPanel(
 @Composable
 private fun SectionTitle(title: String, caption: String) {
     Column {
-        Text(title, color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+        Text(title, color = ink(), fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(3.dp))
         Text(
             caption,
-            color = Ink,
+            color = ink(),
             fontSize = 8.sp,
             letterSpacing = 1.2.sp,
             fontWeight = FontWeight.Bold
@@ -560,9 +538,9 @@ private fun LanguageChip(code: String, label: String, modifier: Modifier = Modif
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center
         ) {
-            Text(code, color = Ink, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            Text(code, color = ink(), fontSize = 10.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.width(7.dp))
-            Text(label, color = Ink, fontSize = 10.sp, fontWeight = FontWeight.Medium)
+            Text(label, color = ink(), fontSize = 10.sp, fontWeight = FontWeight.Medium)
         }
     }
 }
@@ -603,9 +581,9 @@ private fun LiquidModeButton(
             }
             Spacer(Modifier.width(7.dp))
             Column {
-                Text(title, color = Ink, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                Text(title, color = ink(), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(3.dp))
-                Text(detail, color = Muted, fontSize = 9.sp)
+                Text(detail, color = muted(), fontSize = 9.sp)
             }
         }
     }
@@ -631,7 +609,7 @@ private fun LiquidUtilityButton(
         ) {
             Icon(icon, null, tint = if (danger) Color(0xFFD86E7B) else Sky, modifier = Modifier.size(15.dp))
             Spacer(Modifier.width(4.dp))
-            Text(label, color = Ink, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+            Text(label, color = ink(), fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
         }
     }
 }
