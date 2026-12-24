@@ -9,16 +9,6 @@ import android.content.Context
 import android.content.Intent
 import android.text.Layout
 import android.graphics.Bitmap
-import android.graphics.BitmapShader
-import android.graphics.Matrix
-import android.graphics.RuntimeShader
-import android.graphics.RadialGradient
-import android.graphics.LinearGradient
-import android.graphics.Canvas
-import android.graphics.Paint
-import android.graphics.Path
-import android.graphics.RectF
-import android.graphics.Shader
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Rect
@@ -45,6 +35,44 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.TextView
+import androidx.compose.foundation.Canvas as ComposeCanvas
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size as ComposeSize
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Color as ComposeColor
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Path as ComposePath
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.setViewTreeLifecycleOwner
+import io.github.neoruaa.glasmio.core.GlasmioTheme
+import io.github.neoruaa.glasmio.glass.GlassEmphasis
+import io.github.neoruaa.glasmio.glass.GlassSurface
+import io.github.neoruaa.glasmio.glass.NavigationGlassMaterial
+import io.github.neoruaa.glasmio.glass.render.backdrops.rememberCanvasBackdrop
+import kotlin.math.roundToInt
 import com.google.android.gms.tasks.Tasks
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.Text
@@ -147,6 +175,7 @@ class ScreenTranslateService : Service() {
     private var lastVisibleFrameHash = Long.MIN_VALUE
     private val translationTextViews = mutableMapOf<String, TextView>()
     @Volatile private var latestGlassBackdrop: Bitmap? = null
+    private var frameComposeLifecycleOwner: OverlayComposeLifecycleOwner? = null
     // Freeze OCR sampling while the user moves/resizes the capture window.
     private var geometryAdjusting = false
     private var lastRecognizedSignature: String? = null
@@ -453,13 +482,7 @@ class ScreenTranslateService : Service() {
             wm.updateViewLayout(currentFrame.root, currentFrame.rootParams)
             moveHandleParams?.let { headerOverlay?.let { view -> wm.updateViewLayout(view, it) } }
             resizeHandleParams?.let { resizeOverlay?.let { view -> wm.updateViewLayout(view, it) } }
-            latestGlassBackdrop?.let { backdrop ->
-                currentFrame.outline.setBackdrop(backdrop)
-                val sampleWidth = (currentFrame.output.width).coerceAtLeast(1)
-                val sampleHeight = (currentFrame.output.height).coerceAtLeast(1)
-                (headerOverlay as? CornerGripView)?.setBackdrop(backdrop, sampleWidth, sampleHeight)
-                (resizeOverlay as? CornerGripView)?.setBackdrop(backdrop, sampleWidth, sampleHeight)
-            }
+            latestGlassBackdrop?.let(currentFrame.outline::setBackdrop)
         } catch (error: Exception) {
             Log.e("ScreenTranslator", "Unable to reposition overlay after display rotation", error)
         }
@@ -667,10 +690,11 @@ class ScreenTranslateService : Service() {
         }
         surface.addView(output, outputBounds)
 
-        val frameOutline = GlassFrameOutlineView(this).apply {
-            isClickable = false
-            isFocusable = false
-        }
+        val frameOutline = GlasmioFrameView(
+            context = this,
+            darkAppearance = getSharedPreferences("translator_setup", Context.MODE_PRIVATE)
+                .getBoolean("dark_appearance", true)
+        )
         surface.addView(frameOutline, FrameLayout.LayoutParams(-1, -1))
 
         val availableWidth = (screenWidth - dp(32)).coerceAtLeast(1)
@@ -710,6 +734,9 @@ class ScreenTranslateService : Service() {
             topMargin = frameTop
         }
         root.addView(surface, surfaceParams)
+        val composeLifecycleOwner = OverlayComposeLifecycleOwner()
+        root.setViewTreeLifecycleOwner(composeLifecycleOwner)
+        frameComposeLifecycleOwner = composeLifecycleOwner
 
         // The full-screen transparent window never changes size during a gesture.
         // Only the child surface is translated/scaled; its labels are not remeasured per frame.
@@ -772,11 +799,7 @@ class ScreenTranslateService : Service() {
             wm.addView(moveHandle, headerParams)
             wm.addView(resize, resizeParams)
             updateHeaderStatus("识别系统已启动；圆角三角形手柄可移动和缩放")
-            latestGlassBackdrop?.let { backdrop ->
-                frameOutline.setBackdrop(backdrop)
-                moveHandle.setBackdrop(backdrop, (initialWidth - outputInset * 2).coerceAtLeast(1), (initialHeight - outputInset * 2).coerceAtLeast(1))
-                resize.setBackdrop(backdrop, (initialWidth - outputInset * 2).coerceAtLeast(1), (initialHeight - outputInset * 2).coerceAtLeast(1))
-            }
+            latestGlassBackdrop?.let(frameOutline::setBackdrop)
         } catch (error: Exception) {
             Log.e("ScreenTranslator", "Unable to add overlay windows", error)
             try { wm.removeView(root) } catch (_: Exception) { }
@@ -991,10 +1014,6 @@ class ScreenTranslateService : Service() {
             val previous = latestGlassBackdrop
             latestGlassBackdrop = snapshot
             activeFrame.outline.setBackdrop(snapshot)
-            val sampleWidth = activeFrame.output.width.coerceAtLeast(1)
-            val sampleHeight = activeFrame.output.height.coerceAtLeast(1)
-            (headerOverlay as? CornerGripView)?.setBackdrop(snapshot, sampleWidth, sampleHeight)
-            (resizeOverlay as? CornerGripView)?.setBackdrop(snapshot, sampleWidth, sampleHeight)
             previous?.let { old ->
                 if (old !== snapshot && !old.isRecycled) {
                     // Let the hardware renderer finish any frame that still references the old shader input.
@@ -1180,13 +1199,6 @@ class ScreenTranslateService : Service() {
                         header.translationX = 0f
                         header.translationY = 0f
                         body.postOnAnimation {
-                            latestGlassBackdrop?.let { backdrop ->
-                                (resizeOverlay as? CornerGripView)?.setBackdrop(
-                                    backdrop,
-                                    body.width - dp(6),
-                                    body.height - dp(6)
-                                )
-                            }
                             finishGeometryAdjustment()
                         }
                     }
@@ -2287,6 +2299,8 @@ class ScreenTranslateService : Service() {
         overlay = null
         headerOverlay = null
         resizeOverlay = null
+        frameComposeLifecycleOwner?.destroy()
+        frameComposeLifecycleOwner = null
         latestGlassBackdrop?.let { if (!it.isRecycled) it.recycle() }
         latestGlassBackdrop = null
         super.onDestroy()
@@ -2304,258 +2318,182 @@ class ScreenTranslateService : Service() {
 }
 
 /**
- * Rounded triangular liquid-glass corner grip. The path stays entirely inside its
- * 36dp window and its two straight sides visually continue the frame's corner edges.
+ * The visible frame and corner grips are rendered by Glasmio 0.1.7 GlassSurface.
+ * This view occupies the same child slot as the former frame outline; it does not
+ * change the existing WindowManager windows or the native drag/resize touch targets.
  */
-private class CornerGripView(
+private class GlasmioFrameView(
     context: Context,
-    private val topLeft: Boolean
-) : View(context) {
-    private val density = resources.displayMetrics.density
-    private val path = Path()
-    private val destination = RectF()
-    private val source = Rect()
-    private val samplePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-    private val tintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0x2ED9F5FF
-        style = Paint.Style.FILL
-    }
-    private val edgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = 1.15f * density
-        strokeJoin = Paint.Join.ROUND
-        strokeCap = Paint.Cap.ROUND
-        color = 0xD9F3FCFF.toInt()
-    }
-    private val innerHighlightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = 0.55f * density
-        strokeJoin = Paint.Join.ROUND
-        strokeCap = Paint.Cap.ROUND
-        color = 0x72FFFFFF
-    }
-    private var backdrop: Bitmap? = null
-    private var backdropFrameWidth = 1
-    private var backdropFrameHeight = 1
+    darkAppearance: Boolean
+) : ComposeView(context) {
+    private val backdropImage = mutableStateOf<ImageBitmap?>(null)
 
+    init {
+        setBackgroundColor(Color.TRANSPARENT)
+        setLayerType(View.LAYER_TYPE_HARDWARE, null)
+        setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
+        setContent {
+            GlasmioTheme(isDark = darkAppearance) {
+                val image = backdropImage.value
+                BoxWithConstraints(
+                    Modifier
+                        .fillMaxSize()
+                        .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                ) {
+                    val density = LocalDensity.current
+                    val frameWidthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
+                    val frameHeightPx = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
+                    val gripSizePx = with(density) { 36.dp.toPx() }
+                    val gripInsetPx = with(density) { 1.dp.toPx() }
+
+                    val frameBackdrop = rememberCanvasBackdrop {
+                        image?.let { bitmap ->
+                            drawImage(bitmap, dstSize = IntSize(
+                                size.width.roundToInt().coerceAtLeast(1),
+                                size.height.roundToInt().coerceAtLeast(1)
+                            ))
+                        }
+                    }
+                    val topLeftBackdrop = rememberCanvasBackdrop {
+                        image?.let { bitmap ->
+                            val sourceWidth = (bitmap.width * gripSizePx / frameWidthPx).roundToInt().coerceIn(1, bitmap.width)
+                            val sourceHeight = (bitmap.height * gripSizePx / frameHeightPx).roundToInt().coerceIn(1, bitmap.height)
+                            val sourceLeft = (bitmap.width * gripInsetPx / frameWidthPx).roundToInt().coerceIn(0, bitmap.width - sourceWidth)
+                            val sourceTop = (bitmap.height * gripInsetPx / frameHeightPx).roundToInt().coerceIn(0, bitmap.height - sourceHeight)
+                            drawImage(
+                                bitmap,
+                                srcOffset = IntOffset(sourceLeft, sourceTop),
+                                srcSize = IntSize(sourceWidth, sourceHeight),
+                                dstSize = IntSize(size.width.roundToInt().coerceAtLeast(1), size.height.roundToInt().coerceAtLeast(1))
+                            )
+                        }
+                    }
+                    val bottomRightBackdrop = rememberCanvasBackdrop {
+                        image?.let { bitmap ->
+                            val sourceWidth = (bitmap.width * gripSizePx / frameWidthPx).roundToInt().coerceIn(1, bitmap.width)
+                            val sourceHeight = (bitmap.height * gripSizePx / frameHeightPx).roundToInt().coerceIn(1, bitmap.height)
+                            val sourceLeft = (bitmap.width - sourceWidth - (bitmap.width * gripInsetPx / frameWidthPx).roundToInt())
+                                .coerceIn(0, bitmap.width - sourceWidth)
+                            val sourceTop = (bitmap.height - sourceHeight - (bitmap.height * gripInsetPx / frameHeightPx).roundToInt())
+                                .coerceIn(0, bitmap.height - sourceHeight)
+                            drawImage(
+                                bitmap,
+                                srcOffset = IntOffset(sourceLeft, sourceTop),
+                                srcSize = IntSize(sourceWidth, sourceHeight),
+                                dstSize = IntSize(size.width.roundToInt().coerceAtLeast(1), size.height.roundToInt().coerceAtLeast(1))
+                            )
+                        }
+                    }
+
+                    GlassSurface(
+                        modifier = Modifier.fillMaxSize(),
+                        backdrop = frameBackdrop,
+                        shape = RoundedCornerShape(15.dp),
+                        emphasis = GlassEmphasis.Regular,
+                        material = NavigationGlassMaterial.Clear,
+                        frostRadius = 0.dp,
+                        preserveBackdropColors = true,
+                    ) {}
+
+                    // The outside 11dp band remains visible; the centre is transparent.
+                    ComposeCanvas(Modifier.fillMaxSize()) {
+                        val inset = 11.dp.toPx()
+                        val innerRadius = (15.dp.toPx() - inset).coerceAtLeast(1f)
+                        drawRoundRect(
+                            color = ComposeColor.Transparent,
+                            topLeft = Offset(inset, inset),
+                            size = ComposeSize(
+                                (size.width - inset * 2f).coerceAtLeast(0f),
+                                (size.height - inset * 2f).coerceAtLeast(0f)
+                            ),
+                            cornerRadius = CornerRadius(innerRadius, innerRadius),
+                            blendMode = BlendMode.Clear,
+                        )
+                    }
+
+                    // Visual triangles match the existing 36dp native touch windows.
+                    GlassSurface(
+                        modifier = Modifier.align(Alignment.TopStart).size(36.dp),
+                        backdrop = topLeftBackdrop,
+                        shape = RoundedTriangleGripShape(topLeft = true),
+                        emphasis = GlassEmphasis.Regular,
+                        material = NavigationGlassMaterial.Clear,
+                        frostRadius = 0.dp,
+                        preserveBackdropColors = true,
+                    ) {}
+                    GlassSurface(
+                        modifier = Modifier.align(Alignment.BottomEnd).size(36.dp),
+                        backdrop = bottomRightBackdrop,
+                        shape = RoundedTriangleGripShape(topLeft = false),
+                        emphasis = GlassEmphasis.Regular,
+                        material = NavigationGlassMaterial.Clear,
+                        frostRadius = 0.dp,
+                        preserveBackdropColors = true,
+                    ) {}
+                }
+            }
+        }
+    }
+
+    fun setBackdrop(bitmap: Bitmap?) {
+        backdropImage.value = bitmap?.takeUnless { it.isRecycled }?.asImageBitmap()
+    }
+}
+
+/** Rounded triangle geometry only; Glasmio renders the glass material and optical edges. */
+private class RoundedTriangleGripShape(private val topLeft: Boolean) : Shape {
+    override fun createOutline(size: ComposeSize, layoutDirection: LayoutDirection, density: Density): Outline {
+        val inset = 1.25f * density.density
+        val left = inset
+        val top = inset
+        val right = size.width - inset
+        val bottom = size.height - inset
+        val corner = 5.5f * density.density
+        val frameCorner = 15f * density.density
+        val path = ComposePath()
+        if (topLeft) {
+            path.moveTo(left + frameCorner, top)
+            path.lineTo(right - corner, top)
+            path.quadraticTo(right, top, right, top + corner)
+            path.lineTo(left + corner, bottom - corner)
+            path.quadraticTo(left, bottom, left, bottom - corner)
+            path.lineTo(left, top + frameCorner)
+            path.quadraticTo(left, top, left + frameCorner, top)
+        } else {
+            path.moveTo(right, top + corner)
+            path.lineTo(right, bottom - frameCorner)
+            path.quadraticTo(right, bottom, right - frameCorner, bottom)
+            path.lineTo(left + corner, bottom)
+            path.quadraticTo(left, bottom, left, bottom - corner)
+            path.lineTo(right - corner, top + corner)
+            path.quadraticTo(right, top, right, top + corner)
+        }
+        path.close()
+        return Outline.Generic(path)
+    }
+}
+
+/** Lifecycle owner exists only for the Compose child inside the pre-existing overlay root. */
+private class OverlayComposeLifecycleOwner : LifecycleOwner {
+    private val registry = LifecycleRegistry(this)
+    override val lifecycle: Lifecycle get() = registry
+    init {
+        registry.currentState = Lifecycle.State.CREATED
+        registry.currentState = Lifecycle.State.STARTED
+    }
+    fun destroy() {
+        registry.currentState = Lifecycle.State.DESTROYED
+    }
+}
+
+/** Native touch target only; its visual triangle is drawn inside GlasmioFrameView. */
+private class CornerGripView(context: Context, private val topLeft: Boolean) : View(context) {
     init {
         contentDescription = if (topLeft) "拖动移动翻译框" else "拖动调整翻译框大小"
         isClickable = false
         isFocusable = false
+        setBackgroundColor(Color.TRANSPARENT)
         setLayerType(View.LAYER_TYPE_HARDWARE, null)
-    }
-
-    fun setBackdrop(bitmap: Bitmap?, frameWidth: Int, frameHeight: Int) {
-        backdrop = bitmap
-        backdropFrameWidth = frameWidth.coerceAtLeast(1)
-        backdropFrameHeight = frameHeight.coerceAtLeast(1)
-        invalidate()
-    }
-
-    private fun buildGripPath(w: Float, h: Float) {
-        val inset = 1.25f * density
-        val left = inset
-        val top = inset
-        val right = w - inset
-        val bottom = h - inset
-        val corner = 5.5f * density
-        path.reset()
-
-        if (topLeft) {
-            path.moveTo(left + corner, top)
-            path.lineTo(right - corner, top)
-            path.quadTo(right, top, right, top + corner)
-            path.lineTo(left + corner, bottom - corner)
-            path.quadTo(left, bottom, left, bottom - corner)
-            path.lineTo(left, top + corner)
-            path.quadTo(left, top, left + corner, top)
-        } else {
-            path.moveTo(right, top + corner)
-            path.lineTo(right, bottom - corner)
-            path.quadTo(right, bottom, right - corner, bottom)
-            path.lineTo(left + corner, bottom)
-            path.quadTo(left, bottom, left, bottom - corner)
-            path.lineTo(right - corner, top + corner)
-            path.quadTo(right, top, right, top + corner)
-        }
-        path.close()
-    }
-
-    override fun onDraw(canvas: Canvas) {
-        super.onDraw(canvas)
-        if (width <= 0 || height <= 0) return
-        val w = width.toFloat()
-        val h = height.toFloat()
-        buildGripPath(w, h)
-        destination.set(0f, 0f, w, h)
-
-        val bitmap = backdrop
-        if (bitmap != null && !bitmap.isRecycled) {
-            val sampleWidth = (w / backdropFrameWidth * bitmap.width).toInt().coerceIn(1, bitmap.width)
-            val sampleHeight = (h / backdropFrameHeight * bitmap.height).toInt().coerceIn(1, bitmap.height)
-            val sourceLeft = if (topLeft) 0 else (bitmap.width - sampleWidth).coerceAtLeast(0)
-            val sourceTop = if (topLeft) 0 else (bitmap.height - sampleHeight).coerceAtLeast(0)
-            source.set(
-                sourceLeft,
-                sourceTop,
-                (sourceLeft + sampleWidth).coerceAtMost(bitmap.width),
-                (sourceTop + sampleHeight).coerceAtMost(bitmap.height)
-            )
-            canvas.save()
-            canvas.clipPath(path)
-            canvas.drawBitmap(bitmap, source, destination, samplePaint)
-            canvas.restore()
-        } else {
-            tintPaint.shader = LinearGradient(
-                0f, 0f, w, h,
-                intArrayOf(0x78FFFFFF, 0x38C7F0FF, 0x68FFFFFF),
-                null,
-                Shader.TileMode.CLAMP
-            )
-            canvas.drawPath(path, tintPaint)
-            tintPaint.shader = null
-        }
-
-        canvas.drawPath(path, tintPaint)
-        canvas.drawPath(path, edgePaint)
-        canvas.drawPath(path, innerHighlightPaint)
-    }
-}
-
-/**
- * C-style liquid-glass frame rim. It samples the most recent MediaProjection crop
- * and uses a small AGSL normal offset at the rounded edge. The interior remains
- * transparent, so the original game/app stays visible.
- */
-private class GlassFrameOutlineView(context: Context) : View(context) {
-    private val density = resources.displayMetrics.density
-    private val bounds = RectF()
-    private val shaderPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-    private val fallbackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = 10f * density
-        shader = LinearGradient(
-            0f, 0f, 0f, 56f * density,
-            intArrayOf(0xAFFFFFFF.toInt(), 0x35B9EDFF, 0x70E8FBFF),
-            null,
-            Shader.TileMode.CLAMP
-        )
-    }
-    private val outerRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = 1.1f * density
-        color = 0xBFFFFFFF.toInt()
-    }
-    private val innerRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = 0.7f * density
-        color = 0x50D9F7FF
-    }
-    private val matrix = Matrix()
-    private var backdrop: Bitmap? = null
-    private var backdropShader: BitmapShader? = null
-    private val runtimeShader: RuntimeShader? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        try {
-            RuntimeShader(FRAME_GLASS_SHADER)
-        } catch (error: Exception) {
-            Log.w("ScreenTranslator", "AGSL frame shader unavailable; using glass highlight fallback", error)
-            null
-        }
-    } else null
-
-    init {
-        isClickable = false
-        isFocusable = false
-        setLayerType(View.LAYER_TYPE_HARDWARE, null)
-    }
-
-    fun setBackdrop(bitmap: Bitmap?) {
-        backdrop = bitmap
-        backdropShader = if (bitmap != null && !bitmap.isRecycled) {
-            BitmapShader(bitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
-        } else null
-        invalidate()
-    }
-
-    override fun onDraw(canvas: Canvas) {
-        super.onDraw(canvas)
-        if (width <= 0 || height <= 0) return
-        val inset = 1.25f * density
-        bounds.set(inset, inset, width - inset, height - inset)
-        val radius = 15f * density
-        val shader = runtimeShader
-        val source = backdropShader
-
-        if (shader != null && source != null && backdrop?.isRecycled == false) {
-            matrix.setScale(width.toFloat() / backdrop!!.width, height.toFloat() / backdrop!!.height)
-            source.setLocalMatrix(matrix)
-            try {
-                shader.setInputShader("backdrop", source)
-                shader.setFloatUniform("size", width.toFloat(), height.toFloat())
-                shader.setFloatUniform("radius", radius)
-                shader.setFloatUniform("rimWidth", 10f * density)
-                shader.setFloatUniform("refraction", 4.2f * density)
-                shader.setFloatUniform("opacity", 0.88f)
-                shaderPaint.shader = shader
-                canvas.drawRoundRect(bounds, radius, radius, shaderPaint)
-                shaderPaint.shader = null
-            } catch (error: Exception) {
-                shaderPaint.shader = null
-                Log.w("ScreenTranslator", "AGSL frame draw failed; using glass highlight fallback", error)
-                canvas.drawRoundRect(bounds, radius, radius, fallbackPaint)
-            }
-        } else {
-            canvas.drawRoundRect(bounds, radius, radius, fallbackPaint)
-        }
-
-        canvas.drawRoundRect(bounds, radius, radius, outerRimPaint)
-        val inner = RectF(bounds).apply { inset(9f * density, 9f * density) }
-        canvas.drawRoundRect(inner, (radius - 7f * density).coerceAtLeast(4f * density),
-            (radius - 7f * density).coerceAtLeast(4f * density), innerRimPaint)
-    }
-
-    companion object {
-        // Independent shader implementation: rounded-rectangle SDF, local refraction,
-        // subtle cool dispersion tint and a narrow highlight band around the edge.
-        private const val FRAME_GLASS_SHADER = """
-            uniform shader backdrop;
-            uniform float2 size;
-            uniform float radius;
-            uniform float rimWidth;
-            uniform float refraction;
-            uniform float opacity;
-
-            half4 main(float2 p) {
-                float2 center = size * 0.5;
-                float2 local = p - center;
-                float2 halfExtent = size * 0.5;
-                float2 q = abs(local) - (halfExtent - radius);
-                float2 outside = max(q, float2(0.0));
-                float distance = length(outside) + min(max(q.x, q.y), 0.0) - radius;
-
-                float2 normal;
-                if (length(outside) > 0.001) {
-                    normal = normalize(outside) * sign(local);
-                } else if (q.x > q.y) {
-                    normal = float2(sign(local.x), 0.0);
-                } else {
-                    normal = float2(0.0, sign(local.y));
-                }
-
-                float2 samplePoint = clamp(p + normal * refraction, float2(0.0), size);
-                half4 sampled = backdrop.eval(samplePoint);
-                float band = smoothstep(-rimWidth - 1.5, -rimWidth + 1.0, distance) *
-                    (1.0 - smoothstep(-0.8, 1.8, distance));
-                float edgeLight = exp(-pow((distance + 1.6) * 0.42, 2.0));
-                float rimReflection = exp(-pow((distance + rimWidth * 0.18) * 0.22, 2.0));
-                float facing = clamp(0.5 + 0.25 * (normal.y - normal.x), 0.0, 1.0);
-                float3 coolTint = float3(0.78, 0.92, 1.0);
-                float3 refracted = mix(float3(sampled.rgb), coolTint, 0.18 + facing * 0.12);
-                refracted = mix(refracted, float3(1.0), edgeLight * 0.34 + rimReflection * 0.18);
-                float alpha = band * opacity * (0.58 + edgeLight * 0.2 + rimReflection * 0.12);
-                return half4(half3(refracted * alpha), half(alpha));
-            }
-        """
     }
 }
 
@@ -2564,7 +2502,7 @@ private data class TranslationFrame(
     val output: FrameLayout,
     val params: WindowManager.LayoutParams,
     val surface: FrameLayout,
-    val outline: GlassFrameOutlineView,
+    val outline: GlasmioFrameView,
     val rootParams: WindowManager.LayoutParams
 )
 
