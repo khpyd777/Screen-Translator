@@ -9,6 +9,9 @@ import android.content.Context
 import android.content.Intent
 import android.text.Layout
 import android.graphics.Bitmap
+import android.graphics.BitmapShader
+import android.graphics.Matrix
+import android.graphics.RuntimeShader
 import android.graphics.RadialGradient
 import android.graphics.LinearGradient
 import android.graphics.Canvas
@@ -143,6 +146,7 @@ class ScreenTranslateService : Service() {
     @Volatile private var lastPixelHash = Long.MIN_VALUE
     private var lastVisibleFrameHash = Long.MIN_VALUE
     private val translationTextViews = mutableMapOf<String, TextView>()
+    @Volatile private var latestGlassBackdrop: Bitmap? = null
     // Freeze OCR sampling while the user moves/resizes the capture window.
     private var geometryAdjusting = false
     private var lastRecognizedSignature: String? = null
@@ -419,19 +423,42 @@ class ScreenTranslateService : Service() {
             params.y = params.y.coerceIn(topInset, maxY)
         }
 
+        currentFrame.surfaceParams.width = params.width
+        currentFrame.surfaceParams.height = params.height
+        currentFrame.surfaceParams.leftMargin = params.x
+        currentFrame.surfaceParams.topMargin = params.y
+        currentFrame.surface.translationX = 0f
+        currentFrame.surface.translationY = 0f
+        currentFrame.surface.scaleX = 1f
+        currentFrame.surface.scaleY = 1f
+        currentFrame.surface.layoutParams = currentFrame.surfaceParams
+
+        currentFrame.rootParams.width = screenWidth
+        currentFrame.rootParams.height = screenHeight
         moveHandleParams?.let { handleParams ->
-            handleParams.x = params.x
-            handleParams.y = params.y
+            handleParams.x = params.x + dp(3)
+            handleParams.y = params.y + dp(3)
+            headerOverlay?.translationX = 0f
+            headerOverlay?.translationY = 0f
         }
         resizeHandleParams?.let { handleParams ->
-            handleParams.x = (params.x + params.width - handleParams.width - dp(2)).coerceAtLeast(0)
-            handleParams.y = (params.y + params.height - handleParams.height - dp(2)).coerceAtLeast(0)
+            handleParams.x = params.x + params.width - handleParams.width - dp(3)
+            handleParams.y = params.y + params.height - handleParams.height - dp(3)
+            resizeOverlay?.translationX = 0f
+            resizeOverlay?.translationY = 0f
         }
 
         try {
-            wm.updateViewLayout(currentFrame.root, params)
+            wm.updateViewLayout(currentFrame.root, currentFrame.rootParams)
             moveHandleParams?.let { headerOverlay?.let { view -> wm.updateViewLayout(view, it) } }
             resizeHandleParams?.let { resizeOverlay?.let { view -> wm.updateViewLayout(view, it) } }
+            latestGlassBackdrop?.let { backdrop ->
+                currentFrame.outline.setBackdrop(backdrop)
+                val sampleWidth = (currentFrame.output.width).coerceAtLeast(1)
+                val sampleHeight = (currentFrame.output.height).coerceAtLeast(1)
+                (headerOverlay as? CornerGripView)?.setBackdrop(backdrop, sampleWidth, sampleHeight)
+                (resizeOverlay as? CornerGripView)?.setBackdrop(backdrop, sampleWidth, sampleHeight)
+            }
         } catch (error: Exception) {
             Log.e("ScreenTranslator", "Unable to reposition overlay after display rotation", error)
         }
@@ -617,25 +644,33 @@ class ScreenTranslateService : Service() {
             clipChildren = false
             clipToPadding = false
         }
+        val surface = FrameLayout(this).apply {
+            setBackgroundColor(Color.TRANSPARENT)
+            clipChildren = false
+            clipToPadding = false
+            setLayerType(View.LAYER_TYPE_HARDWARE, null)
+            pivotX = 0f
+            pivotY = 0f
+        }
         val output = FrameLayout(this).apply {
             setBackgroundColor(Color.TRANSPARENT)
             clipChildren = false
             clipToPadding = false
         }
+        val outputInset = dp(3)
         val outputBounds = FrameLayout.LayoutParams(-1, -1).apply {
-            topMargin = dp(3)
-            bottomMargin = dp(3)
-            leftMargin = dp(3)
-            rightMargin = dp(3)
+            topMargin = outputInset
+            bottomMargin = outputInset
+            leftMargin = outputInset
+            rightMargin = outputInset
         }
+        surface.addView(output, outputBounds)
 
-        // One animated glass line only; no nested borders or duplicate rims.
-        root.addView(output, outputBounds)
         val frameOutline = GlassFrameOutlineView(this).apply {
             isClickable = false
             isFocusable = false
         }
-        root.addView(frameOutline, FrameLayout.LayoutParams(-1, -1))
+        surface.addView(frameOutline, FrameLayout.LayoutParams(-1, -1))
 
         val availableWidth = (screenWidth - dp(32)).coerceAtLeast(1)
         val availableHeight = (screenHeight - dp(68)).coerceAtLeast(1)
@@ -655,7 +690,8 @@ class ScreenTranslateService : Service() {
         } else {
             (screenHeight * 0.18f).toInt().coerceIn(topLimit, bottomLimit)
         }
-        val bodyParams = WindowManager.LayoutParams(
+
+        val frameParams = WindowManager.LayoutParams(
             initialWidth, initialHeight,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
@@ -668,8 +704,31 @@ class ScreenTranslateService : Service() {
             y = frameTop
             this.alpha = alpha.coerceIn(0.45f, 0.95f)
         }
+        val surfaceParams = FrameLayout.LayoutParams(initialWidth, initialHeight).apply {
+            leftMargin = initialX
+            topMargin = frameTop
+        }
+        root.addView(surface, surfaceParams)
+
+        // The full-screen transparent window never changes size during a gesture.
+        // Only the child surface is translated/scaled; its labels are not remeasured per frame.
+        val rootParams = WindowManager.LayoutParams(
+            screenWidth,
+            screenHeight,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.LEFT
+            x = 0
+            y = 0
+            this.alpha = frameParams.alpha
+        }
 
         val gripSize = dp(36)
+        val gripInset = dp(3)
         val moveHandle = CornerGripView(this, topLeft = true)
         val headerParams = WindowManager.LayoutParams(
             gripSize, gripSize,
@@ -678,9 +737,9 @@ class ScreenTranslateService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.LEFT
-            x = initialX
-            y = frameTop
-            this.alpha = 0.82f
+            x = initialX + gripInset
+            y = frameTop + gripInset
+            this.alpha = 0.92f
         }
 
         val resize = CornerGripView(this, topLeft = false)
@@ -691,24 +750,30 @@ class ScreenTranslateService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.LEFT
-            x = initialX + initialWidth - gripSize
-            y = frameTop + initialHeight - gripSize
-            this.alpha = 0.82f
+            x = initialX + initialWidth - gripSize - gripInset
+            y = frameTop + initialHeight - gripSize - gripInset
+            this.alpha = 0.92f
         }
 
         moveHandleParams = headerParams
         resizeHandleParams = resizeParams
-        installMoveDrag(moveHandle, root, bodyParams, moveHandle, headerParams, resize, resizeParams)
-        installResizeDrag(resize, root, bodyParams, moveHandle, headerParams, resizeParams)
+        installMoveDrag(moveHandle, surface, frameParams, moveHandle, headerParams, resize, resizeParams)
+        installResizeDrag(resize, surface, frameParams, moveHandle, headerParams, resizeParams)
         overlay = root
         headerOverlay = moveHandle
         resizeOverlay = resize
-        frame = TranslationFrame(root, output, bodyParams)
+        frame = TranslationFrame(root, output, frameParams, surface, surfaceParams, frameOutline, rootParams)
+
         try {
-            wm.addView(root, bodyParams)
+            wm.addView(root, rootParams)
             wm.addView(moveHandle, headerParams)
             wm.addView(resize, resizeParams)
-            updateHeaderStatus("识别系统已启动；移动手柄可拖动，右下角可缩放")
+            updateHeaderStatus("识别系统已启动；圆角三角形手柄可移动和缩放")
+            latestGlassBackdrop?.let { backdrop ->
+                frameOutline.setBackdrop(backdrop)
+                moveHandle.setBackdrop(backdrop, (initialWidth - outputInset * 2).coerceAtLeast(1), (initialHeight - outputInset * 2).coerceAtLeast(1))
+                resize.setBackdrop(backdrop, (initialWidth - outputInset * 2).coerceAtLeast(1), (initialHeight - outputInset * 2).coerceAtLeast(1))
+            }
         } catch (error: Exception) {
             Log.e("ScreenTranslator", "Unable to add overlay windows", error)
             try { wm.removeView(root) } catch (_: Exception) { }
@@ -899,6 +964,40 @@ class ScreenTranslateService : Service() {
         Log.i("ScreenTranslator", "Geometry adjustment finished; fresh frame comparison enabled")
     }
 
+    private fun refreshGlassBackdrop(source: Bitmap) {
+        val maximumDimension = 960
+        val scale = min(1f, maximumDimension.toFloat() / max(source.width, source.height).coerceAtLeast(1))
+        val targetWidth = (source.width * scale).toInt().coerceAtLeast(1)
+        val targetHeight = (source.height * scale).toInt().coerceAtLeast(1)
+        val snapshot = try {
+            if (targetWidth == source.width && targetHeight == source.height) {
+                source.copy(Bitmap.Config.ARGB_8888, false)
+            } else {
+                Bitmap.createScaledBitmap(source, targetWidth, targetHeight, true)
+            }
+        } catch (error: Exception) {
+            Log.w("ScreenTranslator", "Unable to prepare the liquid-glass backdrop", error)
+            return
+        }
+        mainHandler.post {
+            val activeFrame = frame
+            if (activeFrame == null) {
+                snapshot.recycle()
+                return@post
+            }
+            val previous = latestGlassBackdrop
+            latestGlassBackdrop = snapshot
+            activeFrame.outline.setBackdrop(snapshot)
+            val sampleWidth = activeFrame.output.width.coerceAtLeast(1)
+            val sampleHeight = activeFrame.output.height.coerceAtLeast(1)
+            (headerOverlay as? CornerGripView)?.setBackdrop(snapshot, sampleWidth, sampleHeight)
+            (resizeOverlay as? CornerGripView)?.setBackdrop(snapshot, sampleWidth, sampleHeight)
+            previous?.let { old ->
+                if (old !== snapshot && !old.isRecycled) old.recycle()
+            }
+        }
+    }
+
     private fun installMoveDrag(
         handle: View,
         body: View,
@@ -913,19 +1012,8 @@ class ScreenTranslateService : Service() {
         var startBodyX = 0
         var startBodyY = 0
         var dragging = false
-        var layoutUpdatePosted = false
-
-        // Coalesce the three window updates to one display frame, using the latest coordinates.
-        fun scheduleLayoutUpdate() {
-            if (layoutUpdatePosted) return
-            layoutUpdatePosted = true
-            body.postOnAnimation {
-                layoutUpdatePosted = false
-                try { wm.updateViewLayout(body, bodyParams) } catch (_: Exception) { }
-                try { wm.updateViewLayout(header, headerParams) } catch (_: Exception) { }
-                try { wm.updateViewLayout(resizeHandle, resizeParams) } catch (_: Exception) { }
-            }
-        }
+        var appliedDx = 0
+        var appliedDy = 0
 
         handle.setOnTouchListener { _, event ->
             when (event.action) {
@@ -935,6 +1023,8 @@ class ScreenTranslateService : Service() {
                     startBodyX = bodyParams.x
                     startBodyY = bodyParams.y
                     dragging = false
+                    appliedDx = 0
+                    appliedDy = 0
                     animateSlimePress(handle, true)
                     true
                 }
@@ -944,20 +1034,23 @@ class ScreenTranslateService : Service() {
                     if (!dragging && (abs(dx) > dp(5) || abs(dy) > dp(5))) {
                         dragging = true
                         beginGeometryAdjustment()
-                        // Release the squashed button as soon as the gesture becomes a drag.
                         animateSlimePress(handle, false)
                     }
                     if (dragging) {
                         val maxX = (screenWidth - bodyParams.width).coerceAtLeast(0)
                         val minY = dp(44).coerceAtMost((screenHeight - bodyParams.height).coerceAtLeast(0))
                         val maxY = (screenHeight - bodyParams.height - dp(24)).coerceAtLeast(minY)
-                        bodyParams.x = (startBodyX + dx).coerceIn(0, maxX)
-                        bodyParams.y = (startBodyY + dy).coerceIn(minY, maxY)
-                        headerParams.x = bodyParams.x
-                        headerParams.y = bodyParams.y
-                        resizeParams.x = bodyParams.x + bodyParams.width - resizeParams.width
-                        resizeParams.y = bodyParams.y + bodyParams.height - resizeParams.height
-                        scheduleLayoutUpdate()
+                        val nextX = (startBodyX + dx).coerceIn(0, maxX)
+                        val nextY = (startBodyY + dy).coerceIn(minY, maxY)
+                        appliedDx = nextX - startBodyX
+                        appliedDy = nextY - startBodyY
+                        // A single hardware-transformed child and the two small handle views move.
+                        body.translationX = appliedDx.toFloat()
+                        body.translationY = appliedDy.toFloat()
+                        header.translationX = appliedDx.toFloat()
+                        header.translationY = appliedDy.toFloat()
+                        resizeHandle.translationX = appliedDx.toFloat()
+                        resizeHandle.translationY = appliedDy.toFloat()
                     }
                     true
                 }
@@ -965,7 +1058,29 @@ class ScreenTranslateService : Service() {
                     animateSlimePress(handle, false)
                     if (dragging) {
                         dragging = false
-                        scheduleLayoutUpdate()
+                        bodyParams.x = (startBodyX + appliedDx).coerceIn(0, (screenWidth - bodyParams.width).coerceAtLeast(0))
+                        val minY = dp(44).coerceAtMost((screenHeight - bodyParams.height).coerceAtLeast(0))
+                        val maxY = (screenHeight - bodyParams.height - dp(24)).coerceAtLeast(minY)
+                        bodyParams.y = (startBodyY + appliedDy).coerceIn(minY, maxY)
+                        val layout = body.layoutParams as FrameLayout.LayoutParams
+                        layout.leftMargin = bodyParams.x
+                        layout.topMargin = bodyParams.y
+                        body.layoutParams = layout
+                        body.translationX = 0f
+                        body.translationY = 0f
+                        header.translationX = 0f
+                        header.translationY = 0f
+                        resizeHandle.translationX = 0f
+                        resizeHandle.translationY = 0f
+
+                        headerParams.x = bodyParams.x + dp(3)
+                        headerParams.y = bodyParams.y + dp(3)
+                        resizeParams.x = bodyParams.x + bodyParams.width - resizeParams.width - dp(3)
+                        resizeParams.y = bodyParams.y + bodyParams.height - resizeParams.height - dp(3)
+                        try {
+                            wm.updateViewLayout(header, headerParams)
+                            wm.updateViewLayout(resizeHandle, resizeParams)
+                        } catch (_: Exception) { }
                         body.postOnAnimation { finishGeometryAdjustment() }
                     }
                     true
@@ -987,19 +1102,9 @@ class ScreenTranslateService : Service() {
         var downY = 0f
         var startW = 0
         var startH = 0
+        var previewW = 0
+        var previewH = 0
         var dragging = false
-        var layoutUpdatePosted = false
-
-        fun scheduleLayoutUpdate() {
-            if (layoutUpdatePosted) return
-            layoutUpdatePosted = true
-            body.postOnAnimation {
-                layoutUpdatePosted = false
-                try { wm.updateViewLayout(body, bodyParams) } catch (_: Exception) { }
-                try { wm.updateViewLayout(header, headerParams) } catch (_: Exception) { }
-                try { wm.updateViewLayout(handle, resizeParams) } catch (_: Exception) { }
-            }
-        }
 
         handle.setOnTouchListener { _, event ->
             when (event.action) {
@@ -1008,7 +1113,13 @@ class ScreenTranslateService : Service() {
                     downY = event.rawY
                     startW = bodyParams.width
                     startH = bodyParams.height
+                    previewW = startW
+                    previewH = startH
                     dragging = false
+                    body.pivotX = 0f
+                    body.pivotY = 0f
+                    body.scaleX = 1f
+                    body.scaleY = 1f
                     animateSlimePress(handle, true)
                     true
                 }
@@ -1023,15 +1134,16 @@ class ScreenTranslateService : Service() {
                     if (dragging) {
                         val availableWidth = (screenWidth - bodyParams.x).coerceAtLeast(1)
                         val minWidth = dp(190).coerceAtMost(availableWidth)
-                        bodyParams.width = (startW + dx).coerceIn(minWidth, availableWidth)
+                        previewW = (startW + dx).coerceIn(minWidth, availableWidth)
                         val availableHeight = (screenHeight - bodyParams.y - dp(24)).coerceAtLeast(1)
                         val minHeight = dp(150).coerceAtMost(availableHeight)
-                        bodyParams.height = (startH + dy).coerceIn(minHeight, availableHeight)
-                        headerParams.x = bodyParams.x + dp(2)
-                        headerParams.y = bodyParams.y + dp(2)
-                        resizeParams.x = bodyParams.x + bodyParams.width - resizeParams.width - dp(2)
-                        resizeParams.y = bodyParams.y + bodyParams.height - resizeParams.height - dp(2)
-                        scheduleLayoutUpdate()
+                        previewH = (startH + dy).coerceIn(minHeight, availableHeight)
+
+                        // Scale the cached surface in hardware; do not relayout dozens of labels per MOVE.
+                        body.scaleX = previewW.toFloat() / startW.coerceAtLeast(1)
+                        body.scaleY = previewH.toFloat() / startH.coerceAtLeast(1)
+                        handle.translationX = (previewW - startW).toFloat()
+                        handle.translationY = (previewH - startH).toFloat()
                     }
                     true
                 }
@@ -1039,8 +1151,36 @@ class ScreenTranslateService : Service() {
                     animateSlimePress(handle, false)
                     if (dragging) {
                         dragging = false
-                        scheduleLayoutUpdate()
-                        body.postOnAnimation { finishGeometryAdjustment() }
+                        bodyParams.width = previewW
+                        bodyParams.height = previewH
+                        val layout = body.layoutParams as FrameLayout.LayoutParams
+                        layout.width = previewW
+                        layout.height = previewH
+                        body.layoutParams = layout
+                        body.scaleX = 1f
+                        body.scaleY = 1f
+                        handle.translationX = 0f
+                        handle.translationY = 0f
+
+                        val inset = dp(3)
+                        resizeParams.x = bodyParams.x + previewW - resizeParams.width - inset
+                        resizeParams.y = bodyParams.y + previewH - resizeParams.height - inset
+                        try {
+                            wm.updateViewLayout(handle, resizeParams)
+                        } catch (_: Exception) { }
+                        // Header stays attached to the unchanged top-left corner.
+                        header.translationX = 0f
+                        header.translationY = 0f
+                        body.postOnAnimation {
+                            latestGlassBackdrop?.let { backdrop ->
+                                (resizeOverlay as? CornerGripView)?.setBackdrop(
+                                    backdrop,
+                                    body.width - dp(6),
+                                    body.height - dp(6)
+                                )
+                            }
+                            finishGeometryAdjustment()
+                        }
                     }
                     true
                 }
@@ -1089,6 +1229,7 @@ class ScreenTranslateService : Service() {
                 return@launch
             }
 
+            refreshGlassBackdrop(cropped)
             Log.i("ScreenTranslator", "Captured OCR crop=${cropped.width}x${cropped.height} region=$region")
             val pixelHash = quickFrameHash(cropped)
             if (pixelHash == lastPixelHash) {
@@ -2138,6 +2279,8 @@ class ScreenTranslateService : Service() {
         overlay = null
         headerOverlay = null
         resizeOverlay = null
+        latestGlassBackdrop?.let { if (!it.isRecycled) it.recycle() }
+        latestGlassBackdrop = null
         super.onDestroy()
     }
 
@@ -2153,8 +2296,8 @@ class ScreenTranslateService : Service() {
 }
 
 /**
- * Reflective liquid-glass corner grip. Its outside arc is drawn on the exact same
- * rounded-corner geometry as the translation-frame outline.
+ * Rounded triangular liquid-glass corner grip. The path stays entirely inside its
+ * 36dp window and its two straight sides visually continue the frame's corner edges.
  */
 private class CornerGripView(
     context: Context,
@@ -2162,56 +2305,70 @@ private class CornerGripView(
 ) : View(context) {
     private val density = resources.displayMetrics.density
     private val path = Path()
-    private val frameInset = 3f * density
-    private val cornerRadius = 14f * density
-    private val bevel = 6.5f * density
-
-    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val destination = RectF()
+    private val source = Rect()
+    private val samplePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val tintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0x2ED9F5FF
         style = Paint.Style.FILL
     }
     private val edgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 1.05f * density
+        strokeWidth = 1.15f * density
         strokeJoin = Paint.Join.ROUND
         strokeCap = Paint.Cap.ROUND
-        color = 0xC9E8F2F5.toInt()
+        color = 0xD9F3FCFF.toInt()
     }
+    private val innerHighlightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 0.55f * density
+        strokeJoin = Paint.Join.ROUND
+        strokeCap = Paint.Cap.ROUND
+        color = 0x72FFFFFF
+    }
+    private var backdrop: Bitmap? = null
+    private var backdropFrameWidth = 1
+    private var backdropFrameHeight = 1
 
     init {
         contentDescription = if (topLeft) "拖动移动翻译框" else "拖动调整翻译框大小"
         isClickable = false
         isFocusable = false
+        setLayerType(View.LAYER_TYPE_HARDWARE, null)
+    }
+
+    fun setBackdrop(bitmap: Bitmap?, frameWidth: Int, frameHeight: Int) {
+        backdrop = bitmap
+        backdropFrameWidth = frameWidth.coerceAtLeast(1)
+        backdropFrameHeight = frameHeight.coerceAtLeast(1)
+        invalidate()
     }
 
     private fun buildGripPath(w: Float, h: Float) {
-        val left = frameInset
-        val top = frameInset
-        val right = w - frameInset
-        val bottom = h - frameInset
+        val inset = 1.25f * density
+        val left = inset
+        val top = inset
+        val right = w - inset
+        val bottom = h - inset
+        val corner = 5.5f * density
         path.reset()
 
         if (topLeft) {
-            path.moveTo(left + cornerRadius, top)
-            path.lineTo(right - bevel, top)
-            path.quadTo(right, top, right, top + bevel)
-            path.lineTo(left + bevel, bottom - bevel)
-            path.quadTo(left, bottom, left, bottom - bevel)
-            path.lineTo(left, top + cornerRadius)
-            path.arcTo(
-                RectF(left, top, left + cornerRadius * 2f, top + cornerRadius * 2f),
-                180f, 90f, false
-            )
+            path.moveTo(left + corner, top)
+            path.lineTo(right - corner, top)
+            path.quadTo(right, top, right, top + corner)
+            path.lineTo(left + corner, bottom - corner)
+            path.quadTo(left, bottom, left, bottom - corner)
+            path.lineTo(left, top + corner)
+            path.quadTo(left, top, left + corner, top)
         } else {
-            path.moveTo(right, top + cornerRadius)
-            path.lineTo(right, bottom - cornerRadius)
-            path.arcTo(
-                RectF(right - cornerRadius * 2f, bottom - cornerRadius * 2f, right, bottom),
-                0f, 90f, false
-            )
-            path.lineTo(left + cornerRadius, bottom)
-            path.quadTo(left, bottom, left, bottom - bevel)
-            path.lineTo(right - bevel, top + bevel)
-            path.quadTo(right, top, right, top + cornerRadius)
+            path.moveTo(right, top + corner)
+            path.lineTo(right, bottom - corner)
+            path.quadTo(right, bottom, right - corner, bottom)
+            path.lineTo(left + corner, bottom)
+            path.quadTo(left, bottom, left, bottom - corner)
+            path.lineTo(right - corner, top + corner)
+            path.quadTo(right, top, right, top + corner)
         }
         path.close()
     }
@@ -2222,51 +2379,186 @@ private class CornerGripView(
         val w = width.toFloat()
         val h = height.toFloat()
         buildGripPath(w, h)
+        destination.set(0f, 0f, w, h)
 
-        fillPaint.shader = LinearGradient(
-            0f, 0f, w, h,
-            intArrayOf(0x58FFFFFF, 0x2788D9E4, 0x20FFFFFF),
-            null,
-            Shader.TileMode.CLAMP
-        )
-        canvas.drawPath(path, fillPaint)
-        fillPaint.shader = null
+        val bitmap = backdrop
+        if (bitmap != null && !bitmap.isRecycled) {
+            val sampleWidth = (w / backdropFrameWidth * bitmap.width).toInt().coerceIn(1, bitmap.width)
+            val sampleHeight = (h / backdropFrameHeight * bitmap.height).toInt().coerceIn(1, bitmap.height)
+            val sourceLeft = if (topLeft) 0 else (bitmap.width - sampleWidth).coerceAtLeast(0)
+            val sourceTop = if (topLeft) 0 else (bitmap.height - sampleHeight).coerceAtLeast(0)
+            source.set(
+                sourceLeft,
+                sourceTop,
+                (sourceLeft + sampleWidth).coerceAtMost(bitmap.width),
+                (sourceTop + sampleHeight).coerceAtMost(bitmap.height)
+            )
+            canvas.save()
+            canvas.clipPath(path)
+            canvas.drawBitmap(bitmap, source, destination, samplePaint)
+            canvas.restore()
+        } else {
+            tintPaint.shader = LinearGradient(
+                0f, 0f, w, h,
+                intArrayOf(0x78FFFFFF, 0x38C7F0FF, 0x68FFFFFF),
+                null,
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawPath(path, tintPaint)
+            tintPaint.shader = null
+        }
+
+        canvas.drawPath(path, tintPaint)
         canvas.drawPath(path, edgePaint)
+        canvas.drawPath(path, innerHighlightPaint)
     }
 }
 
-/** A single restrained edge line: no neon halo, duplicate inner rim or blur. */
+/**
+ * C-style liquid-glass frame rim. It samples the most recent MediaProjection crop
+ * and uses a small AGSL normal offset at the rounded edge. The interior remains
+ * transparent, so the original game/app stays visible.
+ */
 private class GlassFrameOutlineView(context: Context) : View(context) {
     private val density = resources.displayMetrics.density
     private val bounds = RectF()
-    private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val shaderPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val fallbackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 1.25f * density
-        strokeCap = Paint.Cap.ROUND
-        strokeJoin = Paint.Join.ROUND
-        color = 0xC8E1EDF1.toInt()
+        strokeWidth = 10f * density
+        shader = LinearGradient(
+            0f, 0f, 0f, 56f * density,
+            intArrayOf(0xAFFFFFFF.toInt(), 0x35B9EDFF, 0x70E8FBFF),
+            null,
+            Shader.TileMode.CLAMP
+        )
     }
+    private val outerRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 1.1f * density
+        color = 0xBFFFFFFF.toInt()
+    }
+    private val innerRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 0.7f * density
+        color = 0x50D9F7FF
+    }
+    private val matrix = Matrix()
+    private var backdrop: Bitmap? = null
+    private var backdropShader: BitmapShader? = null
+    private val runtimeShader: RuntimeShader? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        try {
+            RuntimeShader(FRAME_GLASS_SHADER)
+        } catch (error: Exception) {
+            Log.w("ScreenTranslator", "AGSL frame shader unavailable; using glass highlight fallback", error)
+            null
+        }
+    } else null
 
     init {
         isClickable = false
         isFocusable = false
+        setLayerType(View.LAYER_TYPE_HARDWARE, null)
+    }
+
+    fun setBackdrop(bitmap: Bitmap?) {
+        backdrop = bitmap
+        backdropShader = if (bitmap != null && !bitmap.isRecycled) {
+            BitmapShader(bitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+        } else null
+        invalidate()
     }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         if (width <= 0 || height <= 0) return
-        val inset = 3f * density
+        val inset = 1.25f * density
         bounds.set(inset, inset, width - inset, height - inset)
-        val radius = 14f * density
-        canvas.drawRoundRect(bounds, radius, radius, rimPaint)
+        val radius = 15f * density
+        val shader = runtimeShader
+        val source = backdropShader
+
+        if (shader != null && source != null && backdrop?.isRecycled == false) {
+            matrix.setScale(width.toFloat() / backdrop!!.width, height.toFloat() / backdrop!!.height)
+            source.setLocalMatrix(matrix)
+            try {
+                shader.setInputShader("backdrop", source)
+                shader.setFloatUniform("size", width.toFloat(), height.toFloat())
+                shader.setFloatUniform("radius", radius)
+                shader.setFloatUniform("rimWidth", 10f * density)
+                shader.setFloatUniform("refraction", 4.2f * density)
+                shader.setFloatUniform("opacity", 0.88f)
+                shaderPaint.shader = shader
+                canvas.drawRoundRect(bounds, radius, radius, shaderPaint)
+                shaderPaint.shader = null
+            } catch (error: Exception) {
+                shaderPaint.shader = null
+                Log.w("ScreenTranslator", "AGSL frame draw failed; using glass highlight fallback", error)
+                canvas.drawRoundRect(bounds, radius, radius, fallbackPaint)
+            }
+        } else {
+            canvas.drawRoundRect(bounds, radius, radius, fallbackPaint)
+        }
+
+        canvas.drawRoundRect(bounds, radius, radius, outerRimPaint)
+        val inner = RectF(bounds).apply { inset(9f * density, 9f * density) }
+        canvas.drawRoundRect(inner, (radius - 7f * density).coerceAtLeast(4f * density),
+            (radius - 7f * density).coerceAtLeast(4f * density), innerRimPaint)
+    }
+
+    companion object {
+        // Independent shader implementation: rounded-rectangle SDF, local refraction,
+        // subtle cool dispersion tint and a narrow highlight band around the edge.
+        private const val FRAME_GLASS_SHADER = """
+            uniform shader backdrop;
+            uniform float2 size;
+            uniform float radius;
+            uniform float rimWidth;
+            uniform float refraction;
+            uniform float opacity;
+
+            half4 main(float2 p) {
+                float2 center = size * 0.5;
+                float2 local = p - center;
+                float2 halfExtent = size * 0.5;
+                float2 q = abs(local) - (halfExtent - radius);
+                float2 outside = max(q, float2(0.0));
+                float distance = length(outside) + min(max(q.x, q.y), 0.0) - radius;
+
+                float2 normal;
+                if (length(outside) > 0.001) {
+                    normal = normalize(outside) * sign(local);
+                } else if (q.x > q.y) {
+                    normal = float2(sign(local.x), 0.0);
+                } else {
+                    normal = float2(0.0, sign(local.y));
+                }
+
+                float2 samplePoint = clamp(p + normal * refraction, float2(0.0), size);
+                half4 sampled = backdrop.eval(samplePoint);
+                float band = smoothstep(-rimWidth - 1.5, -rimWidth + 1.0, distance) *
+                    (1.0 - smoothstep(-0.8, 1.8, distance));
+                float edgeLight = exp(-pow((distance + 1.6) * 0.42, 2.0));
+                float rimReflection = exp(-pow((distance + rimWidth * 0.18) * 0.22, 2.0));
+                float facing = clamp(0.5 + 0.25 * (normal.y - normal.x), 0.0, 1.0);
+                float3 coolTint = float3(0.78, 0.92, 1.0);
+                float3 refracted = mix(float3(sampled.rgb), coolTint, 0.18 + facing * 0.12);
+                refracted = mix(refracted, float3(1.0), edgeLight * 0.34 + rimReflection * 0.18);
+                float alpha = band * opacity * (0.58 + edgeLight * 0.2 + rimReflection * 0.12);
+                return half4(half3(refracted * alpha), half(alpha));
+            }
+        """
     }
 }
-
 
 data class TranslationFrame(
     val root: FrameLayout,
     val output: FrameLayout,
-    val params: WindowManager.LayoutParams
+    val params: WindowManager.LayoutParams,
+    val surface: FrameLayout,
+    val surfaceParams: FrameLayout.LayoutParams,
+    val outline: GlassFrameOutlineView,
+    val rootParams: WindowManager.LayoutParams
 )
 
 
