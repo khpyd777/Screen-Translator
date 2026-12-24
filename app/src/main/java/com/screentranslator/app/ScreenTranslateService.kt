@@ -437,14 +437,14 @@ class ScreenTranslateService : Service() {
         currentFrame.rootParams.width = screenWidth
         currentFrame.rootParams.height = screenHeight
         moveHandleParams?.let { handleParams ->
-            handleParams.x = params.x + dp(3)
-            handleParams.y = params.y + dp(3)
+            handleParams.x = params.x + dp(1)
+            handleParams.y = params.y + dp(1)
             headerOverlay?.translationX = 0f
             headerOverlay?.translationY = 0f
         }
         resizeHandleParams?.let { handleParams ->
-            handleParams.x = params.x + params.width - handleParams.width - dp(3)
-            handleParams.y = params.y + params.height - handleParams.height - dp(3)
+            handleParams.x = params.x + params.width - handleParams.width - dp(1)
+            handleParams.y = params.y + params.height - handleParams.height - dp(1)
             resizeOverlay?.translationX = 0f
             resizeOverlay?.translationY = 0f
         }
@@ -731,7 +731,7 @@ class ScreenTranslateService : Service() {
         }
 
         val gripSize = dp(36)
-        val gripInset = dp(3)
+        val gripInset = dp(1)
         val moveHandle = CornerGripView(this, topLeft = true)
         val headerParams = WindowManager.LayoutParams(
             gripSize, gripSize,
@@ -1081,10 +1081,10 @@ class ScreenTranslateService : Service() {
                         resizeHandle.translationX = 0f
                         resizeHandle.translationY = 0f
 
-                        headerParams.x = bodyParams.x + dp(3)
-                        headerParams.y = bodyParams.y + dp(3)
-                        resizeParams.x = bodyParams.x + bodyParams.width - resizeParams.width - dp(3)
-                        resizeParams.y = bodyParams.y + bodyParams.height - resizeParams.height - dp(3)
+                        headerParams.x = bodyParams.x + dp(1)
+                        headerParams.y = bodyParams.y + dp(1)
+                        resizeParams.x = bodyParams.x + bodyParams.width - resizeParams.width - dp(1)
+                        resizeParams.y = bodyParams.y + bodyParams.height - resizeParams.height - dp(1)
                         try {
                             wm.updateViewLayout(header, headerParams)
                             wm.updateViewLayout(resizeHandle, resizeParams)
@@ -1170,7 +1170,7 @@ class ScreenTranslateService : Service() {
                         handle.translationX = 0f
                         handle.translationY = 0f
 
-                        val inset = dp(3)
+                        val inset = dp(1)
                         resizeParams.x = bodyParams.x + previewW - resizeParams.width - inset
                         resizeParams.y = bodyParams.y + previewH - resizeParams.height - inset
                         try {
