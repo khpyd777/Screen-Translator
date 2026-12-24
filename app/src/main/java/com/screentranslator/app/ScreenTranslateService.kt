@@ -1252,13 +1252,13 @@ class ScreenTranslateService : Service() {
             return
         }
         val rawCandidates = results.flatMap { (result, fromJapaneseRecognizer) ->
-            result.textBlocks.flatMap { block ->
-                paragraphLineGroups(block.lines).flatMap { paragraphLines ->
+            result.textBlocks.flatMap blockLoop@{ block ->
+                paragraphLineGroups(block.lines).flatMap paragraphLoop@{ paragraphLines ->
                     val paragraphText = paragraphLines.joinToString(
                         separator = if (selectedJapaneseSource) "" else " "
                     ) { it.text.trim() }.trim()
                     val paragraphBounds = unionLineBounds(paragraphLines)
-                        ?: return@flatMap emptyList()
+                        ?: return@paragraphLoop emptyList()
                     val keepAsParagraph = isLongParagraph(paragraphLines, selectedJapaneseSource)
                     val wrappedShortSentence = isSingleWrappedSentence(
                         paragraphLines,
