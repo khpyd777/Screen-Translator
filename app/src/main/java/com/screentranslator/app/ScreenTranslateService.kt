@@ -17,6 +17,7 @@ import android.graphics.Path
 import android.graphics.PointF
 import android.graphics.RadialGradient
 import android.graphics.RectF
+import android.graphics.Region
 import android.graphics.Shader
 import android.graphics.Color
 import android.graphics.PixelFormat
@@ -70,6 +71,7 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.abs
 import kotlin.math.sqrt
+import kotlin.math.ceil
 
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -113,9 +115,11 @@ import io.github.neoruaa.glasmio.glass.render.backdrops.emptyBackdrop
 private const val FRAME_STROKE_WIDTH_DP = 1f
 private const val FRAME_BORDER_INSET_DP = 1.5f
 private const val FRAME_CORNER_RADIUS_DP = 12f
+private const val GRIP_VISUAL_SIZE_DP = 64f
 private const val GRIP_TRIANGLE_FRACTION = 0.42f
 private const val GRIP_OUTER_CORNER_RADIUS_DP = FRAME_CORNER_RADIUS_DP
 private const val GRIP_INNER_CORNER_RADIUS_DP = 4f
+private const val LANDSCAPE_FRAME_HEIGHT_FRACTION = 0.76f
 
 class ScreenTranslateService : Service() {
     companion object {
@@ -450,22 +454,50 @@ class ScreenTranslateService : Service() {
         scheduleGeometryAdjustmentFinish()
     }
 
-    private fun updateOverlayForScreenGeometry(orientationChanged: Boolean) {
-        val currentFrame = frame ?: return
-        val params = currentFrame.params
+    private fun calculateFrameGeometry(): FrameGeometry {
+        val landscape = screenWidth > screenHeight
         val safeWidth = (screenWidth - dp(32)).coerceAtLeast(1)
         val topInset = dp(44).coerceAtMost((screenHeight - 1).coerceAtLeast(0))
         val bottomInset = dp(24).coerceAtMost((screenHeight - 1).coerceAtLeast(0))
         val safeHeight = (screenHeight - topInset - bottomInset).coerceAtLeast(1)
         val minWidth = dp(190).coerceAtMost(safeWidth)
         val minHeight = dp(150).coerceAtMost(safeHeight)
+        val width = (screenWidth * 0.84f).toInt().coerceIn(minWidth, safeWidth)
+        val requestedHeight = if (landscape) {
+            (safeHeight * LANDSCAPE_FRAME_HEIGHT_FRACTION).toInt()
+        } else {
+            (screenHeight * 0.46f).toInt()
+        }
+        val height = requestedHeight.coerceIn(minHeight, safeHeight)
+        val x = if (landscape) {
+            ((screenWidth - width) / 2).coerceIn(0, (screenWidth - width).coerceAtLeast(0))
+        } else {
+            dp(20).coerceAtMost((screenWidth - width).coerceAtLeast(0))
+        }
+        val maxY = (screenHeight - height - bottomInset).coerceAtLeast(topInset)
+        val y = if (landscape) {
+            ((screenHeight - height) / 2).coerceIn(topInset, maxY)
+        } else {
+            (screenHeight * 0.18f).toInt().coerceIn(topInset, maxY)
+        }
+        return FrameGeometry(width, height, x, y)
+    }
 
+    private fun updateOverlayForScreenGeometry(orientationChanged: Boolean) {
+        val currentFrame = frame ?: return
+        val params = currentFrame.params
+        val topInset = dp(44).coerceAtMost((screenHeight - 1).coerceAtLeast(0))
+        val bottomInset = dp(24).coerceAtMost((screenHeight - 1).coerceAtLeast(0))
+        val safeWidth = (screenWidth - dp(32)).coerceAtLeast(1)
+        val safeHeight = (screenHeight - topInset - bottomInset).coerceAtLeast(1)
+        val minWidth = dp(190).coerceAtMost(safeWidth)
+        val minHeight = dp(150).coerceAtMost(safeHeight)
         if (orientationChanged) {
-            params.width = (screenWidth * 0.84f).toInt().coerceIn(minWidth, safeWidth)
-            params.height = (screenHeight * 0.46f).toInt().coerceIn(minHeight, safeHeight)
-            params.x = ((screenWidth - params.width) / 2).coerceIn(0, (screenWidth - params.width).coerceAtLeast(0))
-            val maxY = (screenHeight - params.height - bottomInset).coerceAtLeast(topInset)
-            params.y = ((screenHeight - params.height) / 2).coerceIn(topInset, maxY)
+            val geometry = calculateFrameGeometry()
+            params.width = geometry.width
+            params.height = geometry.height
+            params.x = geometry.x
+            params.y = geometry.y
         } else {
             params.width = params.width.coerceIn(minWidth, safeWidth)
             params.height = params.height.coerceIn(minHeight, safeHeight)
@@ -473,10 +505,8 @@ class ScreenTranslateService : Service() {
             val maxY = (screenHeight - params.height - bottomInset).coerceAtLeast(topInset)
             params.y = params.y.coerceIn(topInset, maxY)
         }
-
         applyFrameLayerGeometry(currentFrame.contentSurface, params.width, params.height, params.x, params.y)
         applyFrameLayerGeometry(currentFrame.controlSurface, params.width, params.height, params.x, params.y)
-
         currentFrame.rootParams.width = screenWidth
         currentFrame.rootParams.height = screenHeight
         try {
@@ -723,24 +753,11 @@ class ScreenTranslateService : Service() {
         glasmioGripOverlay = glassGripOverlay
         controlSurface.addView(glassGripOverlay.view, FrameLayout.LayoutParams(-1, -1))
 
-        val availableWidth = (screenWidth - dp(32)).coerceAtLeast(1)
-        val availableHeight = (screenHeight - dp(68)).coerceAtLeast(1)
-        val initialWidth = (screenWidth * 0.84f).toInt()
-            .coerceIn(dp(190).coerceAtMost(availableWidth), availableWidth)
-        val initialHeight = (screenHeight * 0.46f).toInt()
-            .coerceIn(dp(150).coerceAtMost(availableHeight), availableHeight)
-        val initialX = if (screenWidth > screenHeight) {
-            ((screenWidth - initialWidth) / 2).coerceAtLeast(0)
-        } else {
-            dp(20).coerceAtMost((screenWidth - initialWidth).coerceAtLeast(0))
-        }
-        val topLimit = dp(44).coerceAtMost((screenHeight - initialHeight).coerceAtLeast(0))
-        val bottomLimit = (screenHeight - initialHeight - dp(24)).coerceAtLeast(topLimit)
-        val frameTop = if (screenWidth > screenHeight) {
-            ((screenHeight - initialHeight) / 2).coerceIn(topLimit, bottomLimit)
-        } else {
-            (screenHeight * 0.18f).toInt().coerceIn(topLimit, bottomLimit)
-        }
+        val initialGeometry = calculateFrameGeometry()
+        val initialWidth = initialGeometry.width
+        val initialHeight = initialGeometry.height
+        val initialX = initialGeometry.x
+        val frameTop = initialGeometry.y
 
         val frameParams = WindowManager.LayoutParams(
             initialWidth, initialHeight,
@@ -782,8 +799,11 @@ class ScreenTranslateService : Service() {
             this.alpha = min(frameParams.alpha, safeOverlayPassThroughAlpha())
         }
 
-        // Compact 48dp touch targets around the visible corner triangles.
-        val gripSize = dp(48)
+        // The visible tile is 64dp, but its actual triangle occupies only 42%.
+        // Keep each input window limited to that triangle's bounding square.
+        val gripSize = ceil(
+            (GRIP_VISUAL_SIZE_DP * GRIP_TRIANGLE_FRACTION + FRAME_BORDER_INSET_DP) * density
+        ).toInt().coerceAtLeast(1)
         val gripInset = 0
         val moveHandle = CornerGripView(this, topLeft = true)
         val headerParams = WindowManager.LayoutParams(
@@ -797,8 +817,7 @@ class ScreenTranslateService : Service() {
             gravity = Gravity.TOP or Gravity.LEFT
             x = initialX + gripInset
             y = frameTop + gripInset
-            // Input-only window: the visible glass triangle is drawn in the frame window.
-            // Keep this window fully transparent so it adds no obscuring opacity.
+            // Input-only window tightly aligned to its matching visible corner triangle.
             this.alpha = 0.92f
         }
 
@@ -814,8 +833,7 @@ class ScreenTranslateService : Service() {
             gravity = Gravity.TOP or Gravity.LEFT
             x = initialX + initialWidth - gripSize - gripInset
             y = frameTop + initialHeight - gripSize - gripInset
-            // Input-only window: the visible glass triangle is drawn in the frame window.
-            // Keep this window fully transparent so it adds no obscuring opacity.
+            // Input-only window tightly aligned to its matching visible corner triangle.
             this.alpha = 0.92f
         }
 
@@ -1179,11 +1197,8 @@ class ScreenTranslateService : Service() {
                     appliedDx = 0
                     appliedDy = 0
                     glassInteractionActive = true
-                    animateSlimePress(
-                        handle, true,
-                        event.x / handle.width.coerceAtLeast(1),
-                        event.y / handle.height.coerceAtLeast(1)
-                    )
+                    val visualTouch = handle.visualTouchPosition(event.x, event.y)
+                    animateSlimePress(handle, true, visualTouch.first, visualTouch.second)
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
@@ -1275,11 +1290,8 @@ class ScreenTranslateService : Service() {
                     contentSurface.scaleX = 1f
                     contentSurface.scaleY = 1f
                     glassInteractionActive = true
-                    animateSlimePress(
-                        handle, true,
-                        event.x / handle.width.coerceAtLeast(1),
-                        event.y / handle.height.coerceAtLeast(1)
-                    )
+                    val visualTouch = handle.visualTouchPosition(event.x, event.y)
+                    animateSlimePress(handle, true, visualTouch.first, visualTouch.second)
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
@@ -2443,21 +2455,84 @@ private class CornerGripView(
     context: Context,
     private val topLeft: Boolean
 ) : View(context) {
+    private val density = resources.displayMetrics.density
+    private val hitPath = Path()
+    private val hitRegion = Region()
+    private val clipRegion = Region()
+
     init {
         contentDescription = if (topLeft) "拖动移动翻译框" else "拖动调整翻译框大小"
-        // Gesture handling belongs to the border controller. This is its 48dp input endpoint.
         isClickable = false
         isFocusable = false
         setBackgroundColor(Color.TRANSPARENT)
         setLayerType(View.LAYER_TYPE_NONE, null)
     }
 
+    /** Use the same rounded-triangle path as the visible Glasmio button. */
     fun containsGripTouch(x: Float, y: Float): Boolean {
-        // Use the complete compact touch target, including the transparent margin around
-        // the visible triangle, so touches near rounded edges remain reliable.
-        return x >= 0f && y >= 0f && x <= width.toFloat() && y <= height.toFloat()
+        if (width <= 0 || height <= 0) return false
+        val inset = FRAME_BORDER_INSET_DP * density
+        val side = GRIP_VISUAL_SIZE_DP * density * GRIP_TRIANGLE_FRACTION
+        val outerRadius = GRIP_OUTER_CORNER_RADIUS_DP * density
+        val innerRadius = GRIP_INNER_CORNER_RADIUS_DP * density
+        val vertices = if (topLeft) {
+            arrayOf(
+                PointF(inset, inset),
+                PointF(inset + side, inset),
+                PointF(inset, inset + side)
+            )
+        } else {
+            val right = width - inset
+            val bottom = height - inset
+            arrayOf(
+                PointF(right, bottom),
+                PointF(right - side, bottom),
+                PointF(right, bottom - side)
+            )
+        }
+        val radii = floatArrayOf(outerRadius, innerRadius, innerRadius)
+
+        fun pointToward(point: PointF, target: PointF, distance: Float): PointF {
+            val dx = target.x - point.x
+            val dy = target.y - point.y
+            val length = sqrt(dx * dx + dy * dy).coerceAtLeast(1f)
+            val fraction = (distance / length).coerceIn(0f, 0.45f)
+            return PointF(point.x + dx * fraction, point.y + dy * fraction)
+        }
+
+        val before = Array(3) { index ->
+            pointToward(vertices[index], vertices[(index + 2) % 3], radii[index])
+        }
+        val after = Array(3) { index ->
+            pointToward(vertices[index], vertices[(index + 1) % 3], radii[index])
+        }
+        hitPath.reset()
+        hitPath.moveTo(after[0].x, after[0].y)
+        for (index in 1 until 3) {
+            hitPath.lineTo(before[index].x, before[index].y)
+            hitPath.quadTo(vertices[index].x, vertices[index].y, after[index].x, after[index].y)
+        }
+        hitPath.lineTo(before[0].x, before[0].y)
+        hitPath.quadTo(vertices[0].x, vertices[0].y, after[0].x, after[0].y)
+        hitPath.close()
+
+        clipRegion.set(0, 0, width, height)
+        hitRegion.setPath(hitPath, clipRegion)
+        return hitRegion.contains(x.toInt(), y.toInt())
+    }
+
+    /** Convert the small touch-window point into the original 64dp visual tile coordinates. */
+    fun visualTouchPosition(x: Float, y: Float): Pair<Float, Float> {
+        val visualSize = GRIP_VISUAL_SIZE_DP * density
+        val visualOffset = if (topLeft) 0f else (visualSize - width).coerceAtLeast(0f)
+        return Pair(
+            ((x + visualOffset) / visualSize).coerceIn(0f, 1f),
+            ((y + visualOffset) / visualSize).coerceIn(0f, 1f)
+        )
     }
 }
+
+
 
 /** A single, fully in-bounds frame stroke; the transparent centre reveals the translation layer. */
 private class FrameDecorationView(context: Context) : View(context) {
@@ -2546,7 +2621,7 @@ private class GlasmioGripOverlay(context: Context) {
 
                         Box(
                             Modifier.align(Alignment.TopStart)
-                                .size(64.dp)
+                                .size(GRIP_VISUAL_SIZE_DP.dp)
                                 .graphicsLayer {
                                     val scale = 1f - moveProgress * 0.045f
                                     scaleX = scale
@@ -2575,7 +2650,7 @@ private class GlasmioGripOverlay(context: Context) {
 
                         Box(
                             Modifier.align(Alignment.BottomEnd)
-                                .size(64.dp)
+                                .size(GRIP_VISUAL_SIZE_DP.dp)
                                 .graphicsLayer {
                                     val scale = 1f - resizeProgress * 0.045f
                                     scaleX = scale
@@ -2725,6 +2800,13 @@ private class OverlayComposeOwner : LifecycleOwner, SavedStateRegistryOwner {
         lifecycleRegistry.currentState = Lifecycle.State.DESTROYED
     }
 }
+
+private data class FrameGeometry(
+    val width: Int,
+    val height: Int,
+    val x: Int,
+    val y: Int
+)
 
 private data class TranslationFrame(
     val root: FrameLayout,
