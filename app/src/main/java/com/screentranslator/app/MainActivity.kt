@@ -19,6 +19,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -125,6 +126,24 @@ private fun TranslatorHome(activity: MainActivity) {
     var glassTransparency by remember {
         mutableFloatStateOf(prefs.getFloat("liquid_glass_transparency", 0.85f))
     }
+    var translationOpacitySliderDragging by remember { mutableStateOf(false) }
+    var glassTransparencySliderDragging by remember { mutableStateOf(false) }
+    val displayedTranslationBackgroundOpacity by animateFloatAsState(
+        targetValue = translationBackgroundOpacity,
+        animationSpec = if (translationOpacitySliderDragging) snap() else spring(
+            dampingRatio = 0.9f,
+            stiffness = 360f
+        ),
+        label = "translation-opacity-track-settle"
+    )
+    val displayedGlassTransparency by animateFloatAsState(
+        targetValue = glassTransparency,
+        animationSpec = if (glassTransparencySliderDragging) snap() else spring(
+            dampingRatio = 0.9f,
+            stiffness = 360f
+        ),
+        label = "glass-transparency-track-settle"
+    )
     var status by remember { mutableStateOf("准备就绪 · 在线翻译") }
 
     LaunchedEffect(isDarkAppearance) {
@@ -272,7 +291,7 @@ private fun TranslatorHome(activity: MainActivity) {
                             SectionTitle("译文白底覆盖透明度", "TRANSLATION BACKGROUND OPACITY")
                             Spacer(Modifier.weight(1f))
                             Text(
-                                (translationBackgroundOpacity * 100).toInt().toString() + "%",
+                                (displayedTranslationBackgroundOpacity * 100).toInt().toString() + "%",
                                 color = ink(),
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Bold
@@ -280,7 +299,7 @@ private fun TranslatorHome(activity: MainActivity) {
                         }
                         GlasmioSlider(
                             backdrop = LocalGlassBackdrop.current,
-                            value = translationBackgroundOpacity,
+                            value = displayedTranslationBackgroundOpacity,
                             onValueChange = {
                                 translationBackgroundOpacity = it
                                 prefs.edit().putFloat("translation_background_opacity", it).apply()
@@ -290,7 +309,8 @@ private fun TranslatorHome(activity: MainActivity) {
                                         .putExtra(ScreenTranslateService.EXTRA_TRANSLATION_BACKGROUND_OPACITY, it)
                                 )
                             },
-                            valueRange = 0f..1f
+                            valueRange = 0f..1f,
+                            onDragStateChange = { translationOpacitySliderDragging = it }
                         )
                         Text("调整译文下方白色底层的不透明度；默认 70%，不影响悬浮框边框。", color = muted(), fontSize = 10.sp)
                     }
@@ -302,7 +322,7 @@ private fun TranslatorHome(activity: MainActivity) {
                             SectionTitle("液态玻璃透明度", "LIQUID GLASS TRANSPARENCY")
                             Spacer(Modifier.weight(1f))
                             Text(
-                                (glassTransparency * 100).toInt().toString() + "%",
+                                (displayedGlassTransparency * 100).toInt().toString() + "%",
                                 color = ink(),
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Bold
@@ -310,12 +330,13 @@ private fun TranslatorHome(activity: MainActivity) {
                         }
                         GlasmioSlider(
                             backdrop = LocalGlassBackdrop.current,
-                            value = glassTransparency,
+                            value = displayedGlassTransparency,
                             onValueChange = {
                                 glassTransparency = it
                                 prefs.edit().putFloat("liquid_glass_transparency", it).apply()
                             },
-                            valueRange = 0f..1f
+                            valueRange = 0f..1f,
+                            onDragStateChange = { glassTransparencySliderDragging = it }
                         )
                         Text(
                             "数值越高，玻璃底色越透明；边缘反射、折射和镜面高光始终保留。",
@@ -442,7 +463,7 @@ private fun TranslatorHome(activity: MainActivity) {
                 }
 
                 Text(
-                    "SCREEN TRANSLATOR  ·  LIQUID GLASS  ·  V2.5.0",
+                    "SCREEN TRANSLATOR  ·  LIQUID GLASS  ·  V2.6.0",
                     modifier = Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 12.dp),
                     color = muted().copy(alpha = 0.65f),
                     fontSize = 8.sp,

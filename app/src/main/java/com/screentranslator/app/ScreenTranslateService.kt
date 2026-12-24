@@ -29,7 +29,6 @@ import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.animation.LinearInterpolator
-import android.view.animation.OvershootInterpolator
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
@@ -68,20 +67,23 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.padding
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.compose.ui.graphics.Path as ComposePath
-import androidx.compose.ui.graphics.asComposeRenderEffect
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.ComposeView
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
@@ -91,6 +93,12 @@ import androidx.savedstate.SavedStateRegistry
 import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
+import io.github.neoruaa.glasmio.core.LocalGlasmioDisplayCutoutFixEnabled
+import io.github.neoruaa.glasmio.core.GlasmioTheme
+import io.github.neoruaa.glasmio.glass.GlassEmphasis
+import io.github.neoruaa.glasmio.glass.GlassPressHighlight
+import io.github.neoruaa.glasmio.glass.GlassSurface
+import io.github.neoruaa.glasmio.glass.render.backdrops.emptyBackdrop
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.geometry.Offset
@@ -700,13 +708,7 @@ class ScreenTranslateService : Service() {
         // Its transparent centre reveals the unchanged translation layer underneath.
         // Extra transparent drawing margin lets the glow extend beyond the frame without
         // moving its crisp perimeter inward or changing the translation/output bounds.
-        val rimGlowExtent = dp(5)
-        val outlineBounds = FrameLayout.LayoutParams(-1, -1).apply {
-            leftMargin = -rimGlowExtent
-            topMargin = -rimGlowExtent
-            rightMargin = -rimGlowExtent
-            bottomMargin = -rimGlowExtent
-        }
+        val outlineBounds = FrameLayout.LayoutParams(-1, -1)
         surface.addView(frameOutline.view, outlineBounds)
 
         val availableWidth = (screenWidth - dp(32)).coerceAtLeast(1)
@@ -772,7 +774,9 @@ class ScreenTranslateService : Service() {
         val headerParams = WindowManager.LayoutParams(
             gripSize, gripSize,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.LEFT
@@ -785,7 +789,9 @@ class ScreenTranslateService : Service() {
         val resizeParams = WindowManager.LayoutParams(
             gripSize, gripSize,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.LEFT
@@ -844,29 +850,20 @@ class ScreenTranslateService : Service() {
         if (Looper.myLooper() == Looper.getMainLooper()) update.run() else mainHandler.post(update)
     }
 
-    private fun animateSlimePress(view: View, pressed: Boolean) {
-        // The transparent native handle receives touch; Glasmio draws the matching visible grip.
+    private fun animateSlimePress(
+        view: View,
+        pressed: Boolean,
+        touchX: Float = 0.5f,
+        touchY: Float = 0.5f
+    ) {
+        // Keep the actual native touch target fixed; the Glasmio triangle owns its visual feedback.
         when (view) {
-            headerOverlay -> frame?.outline?.setGripPressed(topLeft = true, pressed = pressed)
-            resizeOverlay -> frame?.outline?.setGripPressed(topLeft = false, pressed = pressed)
-        }
-        view.animate().cancel()
-        if (pressed) {
-            view.animate()
-                .scaleX(0.82f)
-                .scaleY(1.16f)
-                .alpha(0.82f)
-                .setDuration(105L)
-                .setInterpolator(OvershootInterpolator(1.8f))
-                .start()
-        } else {
-            view.animate()
-                .scaleX(1f)
-                .scaleY(1f)
-                .alpha(0.92f)
-                .setDuration(280L)
-                .setInterpolator(OvershootInterpolator(2.8f))
-                .start()
+            headerOverlay -> frame?.outline?.setGripPressed(
+                topLeft = true, pressed = pressed, touchX = touchX, touchY = touchY
+            )
+            resizeOverlay -> frame?.outline?.setGripPressed(
+                topLeft = false, pressed = pressed, touchX = touchX, touchY = touchY
+            )
         }
     }
 
@@ -1031,7 +1028,7 @@ class ScreenTranslateService : Service() {
                     appliedDx = 0
                     appliedDy = 0
                     glassInteractionActive = true
-                    animateSlimePress(handle, true)
+                    animateSlimePress(handle, true, event.x / handle.width.coerceAtLeast(1), event.y / handle.height.coerceAtLeast(1))
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
@@ -1040,7 +1037,6 @@ class ScreenTranslateService : Service() {
                     if (!dragging && (abs(dx) > dp(5) || abs(dy) > dp(5))) {
                         dragging = true
                         beginGeometryAdjustment()
-                        animateSlimePress(handle, false)
                     }
                     if (dragging) {
                         val maxX = (screenWidth - bodyParams.width).coerceAtLeast(0)
@@ -1128,7 +1124,7 @@ class ScreenTranslateService : Service() {
                     body.scaleX = 1f
                     body.scaleY = 1f
                     glassInteractionActive = true
-                    animateSlimePress(handle, true)
+                    animateSlimePress(handle, true, event.x / handle.width.coerceAtLeast(1), event.y / handle.height.coerceAtLeast(1))
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
@@ -1137,7 +1133,6 @@ class ScreenTranslateService : Service() {
                     if (!dragging && (abs(dx) > dp(3) || abs(dy) > dp(3))) {
                         dragging = true
                         beginGeometryAdjustment()
-                        animateSlimePress(handle, false)
                     }
                     if (dragging) {
                         val availableWidth = (screenWidth - bodyParams.x).coerceAtLeast(1)
@@ -2303,21 +2298,23 @@ private class CornerGripView(
 ) : View(context) {
     init {
         contentDescription = if (topLeft) "拖动移动翻译框" else "拖动调整翻译框大小"
-        isClickable = false
+        isClickable = true
         isFocusable = false
         setBackgroundColor(Color.TRANSPARENT)
-        setLayerType(View.LAYER_TYPE_HARDWARE, null)
+        setLayerType(View.LAYER_TYPE_NONE, null)
     }
 }
 
 /**
- * Independent transparent decoration layer above the unchanged translation surface.
- * No screenshot is sampled or painted here. The only surfaces are one outer rim and two
- * rounded triangular controls; the centre remains completely untouched.
+ * Transparent decoration above the translation layer.
+ * The frame is one plain outer line. The two corner buttons use Glasmio GlassSurface,
+ * clipped to their own rounded-triangle shapes instead of a circular base or icon.
  */
 private class FrameDecorationView(context: Context) {
     private val moveGripPressed = mutableStateOf(false)
     private val resizeGripPressed = mutableStateOf(false)
+    private val movePressPosition = mutableStateOf(Offset(0.5f, 0.5f))
+    private val resizePressPosition = mutableStateOf(Offset(0.5f, 0.5f))
 
     val view: ComposeView = ComposeView(context).apply {
         setBackgroundColor(Color.TRANSPARENT)
@@ -2326,159 +2323,165 @@ private class FrameDecorationView(context: Context) {
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
         setContent {
-            Box(Modifier.fillMaxSize()) {
-                val glowExtent = 5.dp
+            CompositionLocalProvider(LocalGlasmioDisplayCutoutFixEnabled provides false) {
+                GlasmioTheme(isDark = true) {
+                    Box(Modifier.fillMaxSize()) {
+                        ComposeCanvas(Modifier.fillMaxSize()) { drawFrameRim() }
 
-                // The blur is drawn into an expanded view, so it is no longer cut off at
-                // the same bounds as the border. It blurs the one perimeter, not the centre.
-                ComposeCanvas(
-                    Modifier.fillMaxSize().graphicsLayer {
-                        clip = false
-                        renderEffect = android.graphics.RenderEffect.createBlurEffect(
-                            4.5f * density,
-                            4.5f * density,
-                            android.graphics.Shader.TileMode.DECAL
-                        ).asComposeRenderEffect()
+                        val moveProgress by animateFloatAsState(
+                            targetValue = if (moveGripPressed.value) 1f else 0f,
+                            animationSpec = spring(dampingRatio = 0.78f, stiffness = 420f),
+                            label = "move-triangle-press"
+                        )
+                        val moveGlow by animateFloatAsState(
+                            targetValue = if (moveGripPressed.value) 1f else 0f,
+                            animationSpec = spring(dampingRatio = 0.72f, stiffness = 520f),
+                            label = "move-triangle-glow"
+                        )
+                        val moveDissipation by animateFloatAsState(
+                            targetValue = if (moveGripPressed.value) 0f else 1f,
+                            animationSpec = spring(dampingRatio = 0.9f, stiffness = 360f),
+                            label = "move-triangle-dissipation"
+                        )
+                        val resizeProgress by animateFloatAsState(
+                            targetValue = if (resizeGripPressed.value) 1f else 0f,
+                            animationSpec = spring(dampingRatio = 0.78f, stiffness = 420f),
+                            label = "resize-triangle-press"
+                        )
+                        val resizeGlow by animateFloatAsState(
+                            targetValue = if (resizeGripPressed.value) 1f else 0f,
+                            animationSpec = spring(dampingRatio = 0.72f, stiffness = 520f),
+                            label = "resize-triangle-glow"
+                        )
+                        val resizeDissipation by animateFloatAsState(
+                            targetValue = if (resizeGripPressed.value) 0f else 1f,
+                            animationSpec = spring(dampingRatio = 0.9f, stiffness = 360f),
+                            label = "resize-triangle-dissipation"
+                        )
+
+                        val moveShape = remember { RoundedCornerTriangleShape(topLeft = true) }
+                        val resizeShape = remember { RoundedCornerTriangleShape(topLeft = false) }
+
+                        Box(
+                            Modifier.align(Alignment.TopStart)
+                                .size(64.dp)
+                                .graphicsLayer {
+                                    val scale = 1f - moveProgress * 0.045f
+                                    scaleX = scale
+                                    scaleY = scale
+                                    transformOrigin = TransformOrigin(0f, 0f)
+                                }
+                                .clip(moveShape)
+                        ) {
+                            GlassSurface(
+                                modifier = Modifier.fillMaxSize(),
+                                backdrop = emptyBackdrop(),
+                                shape = moveShape,
+                                emphasis = GlassEmphasis.Regular,
+                                navigationSurfaceColor = ComposeColor.White.copy(alpha = 0.105f),
+                                navigationSurfaceAlphaMultiplier = 1f,
+                                sampleBackdrop = false,
+                                pressHighlight = {
+                                    GlassPressHighlight(
+                                        progress = moveProgress,
+                                        position = movePressPosition.value,
+                                        glowProgress = moveGlow,
+                                        dissipationProgress = moveDissipation
+                                    )
+                                }
+                            ) {}
+                        }
+
+                        Box(
+                            Modifier.align(Alignment.BottomEnd)
+                                .size(64.dp)
+                                .graphicsLayer {
+                                    val scale = 1f - resizeProgress * 0.045f
+                                    scaleX = scale
+                                    scaleY = scale
+                                    transformOrigin = TransformOrigin(1f, 1f)
+                                }
+                                .clip(resizeShape)
+                        ) {
+                            GlassSurface(
+                                modifier = Modifier.fillMaxSize(),
+                                backdrop = emptyBackdrop(),
+                                shape = resizeShape,
+                                emphasis = GlassEmphasis.Regular,
+                                navigationSurfaceColor = ComposeColor.White.copy(alpha = 0.105f),
+                                navigationSurfaceAlphaMultiplier = 1f,
+                                sampleBackdrop = false,
+                                pressHighlight = {
+                                    GlassPressHighlight(
+                                        progress = resizeProgress,
+                                        position = resizePressPosition.value,
+                                        glowProgress = resizeGlow,
+                                        dissipationProgress = resizeDissipation
+                                    )
+                                }
+                            ) {}
+                        }
                     }
-                ) {
-                    drawFrameRim(glowExtent.toPx(), glowOnly = true)
-                }
-                ComposeCanvas(Modifier.fillMaxSize()) {
-                    drawFrameRim(glowExtent.toPx(), glowOnly = false)
-                }
-
-                val moveScale by animateFloatAsState(
-                    targetValue = if (moveGripPressed.value) 0.93f else 1f,
-                    animationSpec = spring(
-                        dampingRatio = Spring.DampingRatioMediumBouncy,
-                        stiffness = Spring.StiffnessMedium
-                    ),
-                    label = "move-triangle-press"
-                )
-                val resizeScale by animateFloatAsState(
-                    targetValue = if (resizeGripPressed.value) 0.93f else 1f,
-                    animationSpec = spring(
-                        dampingRatio = Spring.DampingRatioMediumBouncy,
-                        stiffness = Spring.StiffnessMedium
-                    ),
-                    label = "resize-triangle-press"
-                )
-
-                // These Canvas shapes are the buttons themselves. No circle, capsule or icon.
-                ComposeCanvas(
-                    Modifier.align(Alignment.TopStart)
-                        .padding(start = glowExtent, top = glowExtent)
-                        .size(64.dp)
-                        .graphicsLayer {
-                            scaleX = moveScale
-                            scaleY = moveScale
-                            transformOrigin = TransformOrigin(0f, 0f)
-                        }
-                ) {
-                    drawCornerTriangle(topLeft = true)
-                }
-                ComposeCanvas(
-                    Modifier.align(Alignment.BottomEnd)
-                        .padding(end = glowExtent, bottom = glowExtent)
-                        .size(64.dp)
-                        .graphicsLayer {
-                            scaleX = resizeScale
-                            scaleY = resizeScale
-                            transformOrigin = TransformOrigin(1f, 1f)
-                        }
-                ) {
-                    drawCornerTriangle(topLeft = false)
                 }
             }
         }
     }
 
-    fun setGripPressed(topLeft: Boolean, pressed: Boolean) {
-        if (topLeft) moveGripPressed.value = pressed else resizeGripPressed.value = pressed
+    fun setGripPressed(
+        topLeft: Boolean,
+        pressed: Boolean,
+        touchX: Float = 0.5f,
+        touchY: Float = 0.5f
+    ) {
+        val point = Offset(touchX.coerceIn(0f, 1f), touchY.coerceIn(0f, 1f))
+        if (topLeft) {
+            if (pressed) movePressPosition.value = point
+            moveGripPressed.value = pressed
+        } else {
+            if (pressed) resizePressPosition.value = point
+            resizeGripPressed.value = pressed
+        }
     }
 }
 
-/** Draw a single outer perimeter. The soft halo follows the same path as the crisp edge. */
-private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawFrameRim(
-    glowExtent: Float,
-    glowOnly: Boolean
-) {
+/** One ordinary semi-transparent line at the outside edge, with no glow or inner border. */
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawFrameRim() {
+    val inset = 0.55.dp.toPx()
     val radius = 12.dp.toPx()
-    val borderSize = ComposeSize(
-        (size.width - glowExtent * 2f).coerceAtLeast(0f),
-        (size.height - glowExtent * 2f).coerceAtLeast(0f)
+    drawRoundRect(
+        color = ComposeColor.White.copy(alpha = 0.48f),
+        topLeft = Offset(inset, inset),
+        size = ComposeSize(
+            (size.width - inset * 2f).coerceAtLeast(0f),
+            (size.height - inset * 2f).coerceAtLeast(0f)
+        ),
+        cornerRadius = CornerRadius(radius, radius),
+        style = Stroke(width = 1.05.dp.toPx())
     )
-    val borderOrigin = Offset(glowExtent, glowExtent)
-    if (glowOnly) {
-        drawRoundRect(
-            color = ComposeColor(0xFF8EDFFF).copy(alpha = 0.78f),
-            topLeft = borderOrigin,
-            size = borderSize,
-            cornerRadius = CornerRadius(radius, radius),
-            style = Stroke(width = 1.3.dp.toPx())
-        )
-    } else {
-        drawRoundRect(
-            brush = Brush.linearGradient(
-                colors = listOf(
-                    ComposeColor.White.copy(alpha = 0.90f),
-                    ComposeColor(0xFF9BE8FF).copy(alpha = 0.78f),
-                    ComposeColor.White.copy(alpha = 0.86f),
-                    ComposeColor(0xFF8DDCFF).copy(alpha = 0.76f)
-                ),
-                start = borderOrigin,
-                end = Offset(size.width - glowExtent, size.height - glowExtent)
-            ),
-            topLeft = borderOrigin,
-            size = borderSize,
-            cornerRadius = CornerRadius(radius, radius),
-            style = Stroke(width = 1.1.dp.toPx())
+}
+
+/** Glasmio clips the complete control material and its press feedback to this rounded triangle. */
+private class RoundedCornerTriangleShape(private val topLeft: Boolean) : Shape {
+    override fun createOutline(
+        size: ComposeSize,
+        layoutDirection: LayoutDirection,
+        density: Density
+    ): Outline {
+        val edgeInset = with(density) { 0.35.dp.toPx() }
+        val cornerRadius = with(density) { 4.5.dp.toPx() }
+        return Outline.Generic(
+            roundedCornerTrianglePath(
+                bounds = size,
+                side = min(size.width, size.height) * 0.72f,
+                edgeInset = edgeInset,
+                topLeft = topLeft,
+                cornerRadius = cornerRadius
+            )
         )
     }
 }
 
-/** The button itself is a translucent rounded triangle, with two legs against the frame edge. */
-private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawCornerTriangle(topLeft: Boolean) {
-    val path = roundedCornerTrianglePath(
-        bounds = size,
-        side = 46.dp.toPx(),
-        edgeInset = 0.8.dp.toPx(),
-        topLeft = topLeft,
-        cornerRadius = 4.5.dp.toPx()
-    )
-    drawPath(
-        path = path,
-        brush = Brush.linearGradient(
-            colors = listOf(
-                ComposeColor.White.copy(alpha = 0.18f),
-                ComposeColor(0xFFB6EFFF).copy(alpha = 0.11f),
-                ComposeColor(0xFF79CFFF).copy(alpha = 0.07f)
-            ),
-            start = if (topLeft) Offset.Zero else Offset(size.width, size.height),
-            end = if (topLeft) Offset(size.width, size.height) else Offset.Zero
-        )
-    )
-    drawPath(
-        path = path,
-        color = ComposeColor(0xFF8EDFFF).copy(alpha = 0.30f),
-        style = Stroke(width = 3.5.dp.toPx())
-    )
-    drawPath(
-        path = path,
-        brush = Brush.linearGradient(
-            colors = listOf(
-                ComposeColor.White.copy(alpha = 0.96f),
-                ComposeColor(0xFFA8EAFF).copy(alpha = 0.82f),
-                ComposeColor.White.copy(alpha = 0.88f)
-            ),
-            start = if (topLeft) Offset.Zero else Offset(size.width, size.height),
-            end = if (topLeft) Offset(size.width, size.height) else Offset.Zero
-        ),
-        style = Stroke(width = 1.15.dp.toPx())
-    )
-}
-
-/** Rounded right triangle: two legs attach to the frame edges and the diagonal faces inward. */
+/** Two frame-edge legs and one inward-facing diagonal; all three corners have soft radii. */
 private fun roundedCornerTrianglePath(
     bounds: ComposeSize,
     side: Float,
@@ -2492,17 +2495,9 @@ private fun roundedCornerTrianglePath(
     val bottom = (bounds.height - edgeInset).coerceAtLeast(top + 1f)
     val limitedSide = side.coerceAtMost(min(right - left, bottom - top))
     val vertices = if (topLeft) {
-        listOf(
-            Offset(left, top),
-            Offset(left + limitedSide, top),
-            Offset(left, top + limitedSide)
-        )
+        listOf(Offset(left, top), Offset(left + limitedSide, top), Offset(left, top + limitedSide))
     } else {
-        listOf(
-            Offset(right, bottom),
-            Offset(right - limitedSide, bottom),
-            Offset(right, bottom - limitedSide)
-        )
+        listOf(Offset(right, bottom), Offset(right - limitedSide, bottom), Offset(right, bottom - limitedSide))
     }
     val radii = floatArrayOf(cornerRadius * 1.15f, cornerRadius, cornerRadius)
 
@@ -2520,7 +2515,6 @@ private fun roundedCornerTrianglePath(
     val after = Array(vertices.size) { index ->
         pointToward(vertices[index], vertices[(index + 1) % vertices.size], radii[index])
     }
-
     return ComposePath().apply {
         moveTo(after[0].x, after[0].y)
         for (index in 1 until vertices.size) {
