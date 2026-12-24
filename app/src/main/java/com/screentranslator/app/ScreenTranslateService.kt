@@ -978,20 +978,23 @@ class ScreenTranslateService : Service() {
         )
     }
 
-    /** Sync input-only grip windows after the frame's new bounds have completed layout. */
+    /**
+     * Wait until the new frame bounds have completed layout. The callback clears preview
+     * transforms before touch-window coordinates are measured, all before the next draw.
+     */
     private fun syncGripWindowsAfterNextLayout(
         surface: View,
         moveHandle: View,
         moveParams: WindowManager.LayoutParams,
         resizeHandle: View,
         resizeParams: WindowManager.LayoutParams,
-        afterSync: () -> Unit
+        beforeTouchSync: () -> Unit
     ) {
         val observer = surface.viewTreeObserver
         if (!observer.isAlive) {
             surface.post {
+                beforeTouchSync()
                 syncGripWindowsToSurface(surface, moveHandle, moveParams, resizeHandle, resizeParams)
-                afterSync()
             }
             return
         }
@@ -999,8 +1002,8 @@ class ScreenTranslateService : Service() {
             override fun onPreDraw(): Boolean {
                 val currentObserver = surface.viewTreeObserver
                 if (currentObserver.isAlive) currentObserver.removeOnPreDrawListener(this)
+                beforeTouchSync()
                 syncGripWindowsToSurface(surface, moveHandle, moveParams, resizeHandle, resizeParams)
-                afterSync()
                 return true
             }
         }
@@ -1149,18 +1152,36 @@ class ScreenTranslateService : Service() {
         width: Int,
         height: Int,
         x: Int,
-        y: Int
+        y: Int,
+        preservePreviewTransform: Boolean = false
     ) {
         val layout = layer.layoutParams as? FrameLayout.LayoutParams ?: return
         layout.width = width
         layout.height = height
         layout.leftMargin = x
         layout.topMargin = y
-        layer.translationX = 0f
-        layer.translationY = 0f
-        layer.scaleX = 1f
-        layer.scaleY = 1f
+        if (!preservePreviewTransform) {
+            layer.translationX = 0f
+            layer.translationY = 0f
+            layer.scaleX = 1f
+            layer.scaleY = 1f
+        }
         layer.layoutParams = layout
+    }
+
+    /**
+     * Clear drag/resize preview transforms after the committed layout has completed,
+     * but before the next frame is drawn. Both layers therefore remain visually fixed.
+     */
+    private fun finishFrameLayerCommit(controlSurface: View, contentSurface: View) {
+        controlSurface.translationX = 0f
+        controlSurface.translationY = 0f
+        controlSurface.scaleX = 1f
+        controlSurface.scaleY = 1f
+        contentSurface.translationX = 0f
+        contentSurface.translationY = 0f
+        contentSurface.scaleX = 1f
+        contentSurface.scaleY = 1f
     }
 
     private fun installMoveDrag(
@@ -1236,9 +1257,10 @@ class ScreenTranslateService : Service() {
                         val minY = dp(44).coerceAtMost((screenHeight - frameParams.height).coerceAtLeast(0))
                         val maxY = (screenHeight - frameParams.height - dp(24)).coerceAtLeast(minY)
                         frameParams.y = (startFrameY + appliedDy).coerceIn(minY, maxY)
-                        applyFrameLayerGeometry(controlSurface, frameParams.width, frameParams.height, frameParams.x, frameParams.y)
-                        applyFrameLayerGeometry(contentSurface, frameParams.width, frameParams.height, frameParams.x, frameParams.y)
+                        applyFrameLayerGeometry(controlSurface, frameParams.width, frameParams.height, frameParams.x, frameParams.y, preservePreviewTransform = true)
+                        applyFrameLayerGeometry(contentSurface, frameParams.width, frameParams.height, frameParams.x, frameParams.y, preservePreviewTransform = true)
                         syncGripWindowsAfterNextLayout(controlSurface, moveHandle, moveParams, resizeHandle, resizeParams) {
+                            finishFrameLayerCommit(controlSurface, contentSurface)
                             finishGeometryAdjustment()
                         }
                     }
@@ -1326,9 +1348,10 @@ class ScreenTranslateService : Service() {
                     if (wasDragging) {
                         frameParams.width = previewW
                         frameParams.height = previewH
-                        applyFrameLayerGeometry(controlSurface, frameParams.width, frameParams.height, frameParams.x, frameParams.y)
-                        applyFrameLayerGeometry(contentSurface, frameParams.width, frameParams.height, frameParams.x, frameParams.y)
+                        applyFrameLayerGeometry(controlSurface, frameParams.width, frameParams.height, frameParams.x, frameParams.y, preservePreviewTransform = true)
+                        applyFrameLayerGeometry(contentSurface, frameParams.width, frameParams.height, frameParams.x, frameParams.y, preservePreviewTransform = true)
                         syncGripWindowsAfterNextLayout(controlSurface, moveHandle, moveParams, handle, resizeParams) {
+                            finishFrameLayerCommit(controlSurface, contentSurface)
                             finishGeometryAdjustment()
                         }
                     } else {
