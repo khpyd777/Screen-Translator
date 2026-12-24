@@ -20,7 +20,6 @@ import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.unit.Density
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -42,10 +41,9 @@ import kotlin.math.roundToInt
 internal class GlasmioOverlayFrameView(
     context: Context,
     darkAppearance: Boolean
-) : ComposeView(context) {
+) {
     private val backdropImage = mutableStateOf<ImageBitmap?>(null)
-
-    init {
+    val view: ComposeView = ComposeView(context).apply {
         setBackgroundColor(android.graphics.Color.TRANSPARENT)
         setLayerType(View.LAYER_TYPE_HARDWARE, null)
         setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)

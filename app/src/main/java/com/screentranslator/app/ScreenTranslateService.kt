@@ -667,7 +667,7 @@ class ScreenTranslateService : Service() {
                 .getBoolean("dark_appearance", true)
         )
         // The original translation TextViews stay above this Glasmio-only material layer.
-        surface.addView(frameMaterial, FrameLayout.LayoutParams(-1, -1))
+        surface.addView(frameMaterial.view, FrameLayout.LayoutParams(-1, -1))
         surface.addView(output, outputBounds)
 
         val availableWidth = (screenWidth - dp(32)).coerceAtLeast(1)
