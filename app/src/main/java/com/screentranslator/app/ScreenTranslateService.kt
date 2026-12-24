@@ -997,7 +997,8 @@ class ScreenTranslateService : Service() {
 
     /** Resume detection once, after the final window geometry has been applied. */
     private fun finishGeometryAdjustment() {
-        if (!geometryAdjusting) return        geometryAdjusting = false
+        if (!geometryAdjusting) return
+        geometryAdjusting = false
         lastVisibleFrameHash = Long.MIN_VALUE
         lastPixelHash = Long.MIN_VALUE
         lastCaptureAt = 0L
