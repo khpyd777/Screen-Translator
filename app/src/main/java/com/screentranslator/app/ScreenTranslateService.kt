@@ -2433,7 +2433,6 @@ private class GlasmioFrameView(
             }
         }
     }
-    }
 
     fun setBackdrop(bitmap: Bitmap?) {
         backdropImage.value = bitmap?.takeUnless { it.isRecycled }?.asImageBitmap()
