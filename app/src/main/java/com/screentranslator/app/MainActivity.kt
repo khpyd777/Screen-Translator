@@ -85,6 +85,10 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.StrokeCap
+import com.kyant.capsule.ContinuousRoundedRectangle
+import io.github.neoruaa.glasmio.core.*
+import io.github.neoruaa.glasmio.glass.*
+import io.github.neoruaa.glasmio.ui.*
 
 private val Ink = Color(0xFFF7FBFF)
 private val Muted = Color(0xFFD5E6F5)
@@ -146,25 +150,35 @@ private fun TranslatorHome(activity: MainActivity) {
         }
     }
 
-    MaterialTheme(
+    GlasmioTheme(
+        isDark = true,
         colorScheme = darkColorScheme(
             primary = Aqua,
             secondary = Sky,
             background = Color(0xFF183A63),
             surface = Color(0xFF234B74),
             onSurface = Ink
-        )
+        ),
+        appearance = GlassAppearance(
+            glassDiffusion = (1f - glassTransparency).coerceIn(0f, 1f),
+        ),
     ) {
       CompositionLocalProvider(LocalGlassTransparency provides glassTransparency) {
-        Box(
-            Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.linearGradient(
-                        listOf(Color(0xFF15345C), Color(0xFF367BB5), Color(0xFF1B416B))
-                    )
+        GlasmioBackdropHost(
+            modifier = Modifier.fillMaxSize(),
+            sampledContent = {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.linearGradient(
+                                listOf(Color(0xFF15345C), Color(0xFF367BB5), Color(0xFF1B416B))
+                            )
+                        )
                 )
-        ) {
+            },
+            overlayContent = {
+                Box(Modifier.fillMaxSize()) {
             Canvas(Modifier.fillMaxSize()) {
                 val glow1 = Offset(size.width * 0.88f, size.height * 0.10f)
                 val glow2 = Offset(size.width * 0.08f, size.height * 0.72f)
@@ -286,7 +300,7 @@ private fun TranslatorHome(activity: MainActivity) {
                                 fontWeight = FontWeight.Bold
                             )
                         }
-                        Slider(
+                        GlasmioSlider(
                             value = translationBackgroundOpacity,
                             onValueChange = {
                                 translationBackgroundOpacity = it
@@ -315,7 +329,7 @@ private fun TranslatorHome(activity: MainActivity) {
                                 fontWeight = FontWeight.Bold
                             )
                         }
-                        Slider(
+                        GlasmioSlider(
                             value = glassTransparency,
                             onValueChange = {
                                 glassTransparency = it
@@ -448,7 +462,7 @@ private fun TranslatorHome(activity: MainActivity) {
                 }
 
                 Text(
-                    "SCREEN TRANSLATOR  ·  LIQUID GLASS  ·  V1.1.0",
+                    "SCREEN TRANSLATOR  ·  LIQUID GLASS  ·  V1.2.0",
                     modifier = Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 12.dp),
                     color = Muted.copy(alpha = 0.65f),
                     fontSize = 8.sp,
@@ -456,6 +470,7 @@ private fun TranslatorHome(activity: MainActivity) {
                 )
             }
         }
+        )
     }
 }
 }
@@ -464,70 +479,16 @@ private fun TranslatorHome(activity: MainActivity) {
 private fun LiquidGlassPanel(
     content: @Composable ColumnScope.() -> Unit
 ) {
-    val transparency = LocalGlassTransparency.current.coerceIn(0f, 1f)
-    val tintAlpha = (0.31f - transparency * 0.22f).coerceIn(0.08f, 0.31f)
-    val shape = RoundedCornerShape(24.dp)
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(
-                Brush.verticalGradient(
-                    listOf(
-                        Color.White.copy(alpha = tintAlpha + 0.055f),
-                        Color(0xFF9DDFFF).copy(alpha = tintAlpha * 0.78f),
-                        Color(0xFFB5E6FF).copy(alpha = tintAlpha * 0.66f)
-                    )
-                ),
-                shape
-            )
-            .border(
-                1.dp,
-                Brush.linearGradient(
-                    listOf(
-                        Color.White.copy(alpha = 0.98f),
-                        Color(0xFFB8F0FF).copy(alpha = 0.68f),
-                        Color.White.copy(alpha = 0.26f),
-                        Color(0xFFDAF7FF).copy(alpha = 0.92f)
-                    )
-                ),
-                shape
-            )
+    GlassSurface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = ContinuousRoundedRectangle(24.dp),
+        emphasis = GlassEmphasis.Regular,
     ) {
-        Canvas(Modifier.fillMaxSize()) {
-            val band = Path().apply {
-                moveTo(size.width * 0.66f, 0f)
-                lineTo(size.width * 0.82f, 0f)
-                lineTo(size.width * 0.48f, size.height)
-                lineTo(size.width * 0.36f, size.height)
-                close()
-            }
-            drawPath(
-                band,
-                Brush.linearGradient(
-                    listOf(
-                        Color.Transparent,
-                        Color.White.copy(alpha = 0.20f),
-                        Color.White.copy(alpha = 0.055f),
-                        Color.Transparent
-                    ),
-                    start = Offset(size.width * 0.78f, 0f),
-                    end = Offset(size.width * 0.40f, size.height)
-                )
-            )
-            drawRoundRect(
-                color = Color.White.copy(alpha = 0.18f),
-                topLeft = Offset(1.2.dp.toPx(), 1.2.dp.toPx()),
-                size = Size(size.width - 2.4.dp.toPx(), size.height - 2.4.dp.toPx()),
-                cornerRadius = CornerRadius(23.dp.toPx()),
-                style = Stroke(width = 0.65.dp.toPx())
-            )
-        }
         Column(
             Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 15.dp),
-            content = content
+            content = content,
         )
     }
 }
@@ -729,81 +690,23 @@ private fun LiquidUtilityButton(
 }
 
 /** Shared liquid press feedback: a soft capsule expands on contact and springs back. */
+@Suppress("UNUSED_PARAMETER")
 @Composable
 private fun LiquidActionButton(
     modifier: Modifier = Modifier,
-    shape: Shape = RoundedCornerShape(17.dp),
+    shape: Shape = ContinuousRoundedRectangle(17.dp),
     tint: Color = Sky,
     selected: Boolean = false,
     enabled: Boolean = true,
     onClick: () -> Unit,
     content: @Composable BoxScope.() -> Unit
 ) {
-    // The entire glass capsule widens and compresses while held,
-    // then springs back like a water drop when released.
-    val interactions = remember { MutableInteractionSource() }
-    val pressed by interactions.collectIsPressedAsState()
-    var tapPulse by remember { mutableStateOf(false) }
-    val motion by animateFloatAsState(
-        targetValue = when {
-            pressed -> 1f
-            tapPulse -> 0.92f
-            else -> 0f
-        },
-        animationSpec = spring(dampingRatio = 0.22f, stiffness = 360f),
-        label = "liquid-button-water-drop"
+    GlassSurface(
+        modifier = modifier,
+        shape = shape,
+        emphasis = if (selected) GlassEmphasis.Prominent else GlassEmphasis.Regular,
+        enabled = enabled,
+        onClick = onClick,
+        content = content,
     )
-    LaunchedEffect(tapPulse) {
-        if (tapPulse) {
-            delay(170L)
-            tapPulse = false
-        }
-    }
-    val transparency = LocalGlassTransparency.current
-    val tintAlpha = (0.31f - transparency * 0.22f).coerceIn(0.08f, 0.31f)
-
-    val glassBrush = Brush.verticalGradient(
-        listOf(
-            Color.White.copy(alpha = tintAlpha + 0.045f + motion * 0.055f),
-            tint.copy(alpha = tintAlpha * 0.82f + motion * 0.04f),
-            Color(0xFFBDEAFF).copy(alpha = tintAlpha * 0.70f + motion * 0.025f)
-        )
-    )
-    val rimBrush = Brush.linearGradient(
-        if (pressed || selected) {
-            listOf(
-                Color.White.copy(alpha = 1f),
-                tint.copy(alpha = 0.78f),
-                Color(0xFFDDF7FF).copy(alpha = 0.98f)
-            )
-        } else {
-            listOf(
-                Color.White.copy(alpha = 0.96f),
-                Color(0xFFB8ECFF).copy(alpha = 0.58f),
-                Color(0xFFFDFEFF).copy(alpha = 0.90f)
-            )
-        }
-    )
-
-    Box(
-        modifier
-            .graphicsLayer {
-                scaleX = 1f + motion * 0.075f
-                scaleY = 1f - motion * 0.075f
-            }
-            .clip(shape)
-            .background(glassBrush, shape)
-            .border(1.dp, rimBrush, shape)
-            .clickable(
-                interactionSource = interactions,
-                indication = null,
-                enabled = enabled,
-                onClick = {
-                    tapPulse = true
-                    onClick()
-                }
-            )
-    ) {
-        content()
-    }
 }
