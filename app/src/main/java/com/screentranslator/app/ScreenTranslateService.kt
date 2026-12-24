@@ -136,8 +136,6 @@ class ScreenTranslateService : Service() {
         private const val NOTIFICATION_ID = 19
         // Sample lightly and wait for a short stable interval before OCR.
         private const val FRAME_INTERVAL_MS = 40L
-        private const val CAPTURE_DEBOUNCE_MS = 120L
-        private const val CLEAN_CAPTURE_WATCHDOG_MS = 2_000L
         private const val FRAME_COMPARE_WATCHDOG_MS = 4_000L
         private const val MAX_PARALLEL_TRANSLATIONS = 4
         private const val MAX_BLOCKS_PER_FRAME = 32
@@ -166,12 +164,6 @@ class ScreenTranslateService : Service() {
     private val processingGeneration = java.util.concurrent.atomic.AtomicLong(0L)
     private val translationGeneration = java.util.concurrent.atomic.AtomicLong(0L)
     @Volatile private var processingWatchdog: Runnable? = null
-    private var pendingCaptureRunnable: Runnable? = null
-    private var pendingCleanCaptureRunnable: Runnable? = null
-    private var cleanCapturePending = false // Accessed only on main thread.
-    private var cleanCaptureOutput: FrameLayout? = null
-    private var cleanCapturePreviousVisibility = View.VISIBLE
-    private var cleanCaptureWatchdog: Runnable? = null // Accessed only on main thread.
     private var captureRetryRunnable: Runnable? = null
     @Volatile private var activeTranslationJob: Job? = null
     private var translationRetryAttempt = 0
@@ -200,9 +192,8 @@ class ScreenTranslateService : Service() {
     @Volatile private var lastPixelHash = Long.MIN_VALUE
     private var lastVisibleFrameHash = Long.MIN_VALUE
     private val translationTextViews = mutableMapOf<String, TextView>()
-    // Visual-only sampling remains active while OCR is intentionally paused for gestures.
-    private var glassInteractionActive = false
-    // Freeze OCR sampling while the user moves/resizes the capture window.
+    // Gesture state only protects stable labels while new OCR results arrive.
+    // Sampling, recognition and translation continue throughout the gesture.
     private var geometryAdjusting = false
     private var lastRecognizedSignature: String? = null
     private var activeTranslationSignature: String? = null
@@ -536,23 +527,11 @@ class ScreenTranslateService : Service() {
     }
 
     /**
-     * Compare the visible frame first. Unchanged frames keep the translation layer on-screen;
-     * only a settled visual change or a periodic deep check briefly hides it for clean OCR.
-     */
-    /**
-     * Recognition clock: sample lightweight pixels at about 25 Hz. A pixel change schedules
-     * OCR; translation is a separate job and never blocks this sampling/recognition loop.
+     * Sample the live frame at up to 25 Hz. OCR and translation remain active while the
+     * floating frame is moved or resized; no settling delay or visibility toggle is used.
      */
     private fun onFrameAvailable(source: ImageReader) {
         if (source !== reader) {
-            try { source.acquireLatestImage()?.close() } catch (_: Exception) { }
-            return
-        }
-        // Do not drain ImageReader while translation labels are temporarily hidden;
-        // the clean OCR frame is acquired by the scheduled capture callback.
-        if (cleanCapturePending) return
-        if (glassInteractionActive || geometryAdjusting) {
-            // The decoration is pixel-transparent; drain frames without OCR during gestures.
             try { source.acquireLatestImage()?.close() } catch (_: Exception) { }
             return
         }
@@ -571,133 +550,78 @@ class ScreenTranslateService : Service() {
         }
 
         val currentFrame = frame
-        if (currentFrame == null || currentFrame.output.width < dp(100) || currentFrame.output.height < dp(80)) {
+        if (currentFrame == null ||
+            currentFrame.output.width < dp(100) ||
+            currentFrame.output.height < dp(80)
+        ) {
             try { source.acquireLatestImage()?.close() } catch (_: Exception) { }
             return
         }
 
+        val region = captureRegionFor(currentFrame)
         capturePending = true
         val compareGeneration = ++frameCompareGeneration
         armFrameCompareWatchdog(compareGeneration)
         lastCaptureAt = now
-        val location = IntArray(2)
-        currentFrame.output.getLocationOnScreen(location)
-        val region = CaptureRegion(
-            left = location[0],
-            top = location[1],
-            width = currentFrame.output.width,
-            height = currentFrame.output.height
-        )
-        // Hash the full frame. A translation label changing over source text must not
-        // mask later changes in that same part of the screen.
 
         val visibleImage = try { source.acquireLatestImage() } catch (error: Exception) {
-            Log.e("ScreenTranslator", "Unable to inspect visible screen frame", error)
+            Log.e("ScreenTranslator", "Unable to inspect live screen frame", error)
             null
         }
         if (visibleImage == null) {
             releaseFrameComparePending(compareGeneration)
-            Log.w("ScreenTranslator", "ImageReader returned no frame for change detection")
+            Log.w("ScreenTranslator", "ImageReader returned no frame for live OCR")
             scheduleCaptureRetry("屏幕截图暂不可用")
             return
         }
 
         scope.launch(Dispatchers.Default) {
-            val visibleHash = try {
-                quickFrameHash(visibleImage, region)
-            } catch (error: Exception) {
-                Log.w("ScreenTranslator", "Fast pixel sampling failed; scheduling OCR", error)
-                null
-            } finally {
-                try { visibleImage.close() } catch (_: Exception) { }
-            }
-
-            withContext(Dispatchers.Main.immediate) {
-                if (compareGeneration != frameCompareGeneration) return@withContext
-                releaseFrameComparePending(compareGeneration)
-                val hash = visibleHash ?: run {
-                    lastVisibleFrameHash = Long.MIN_VALUE
-                    lastPixelHash = Long.MIN_VALUE
-                    return@withContext
+            var transferredToProcessor = false
+            try {
+                val visibleHash = try {
+                    quickFrameHash(visibleImage, region)
+                } catch (error: Exception) {
+                    Log.w("ScreenTranslator", "Fast pixel sampling failed; scheduling OCR", error)
+                    null
                 }
-                if (hash == lastVisibleFrameHash) return@withContext
-                lastVisibleFrameHash = hash
 
-                pendingCaptureRunnable?.let { mainHandler.removeCallbacks(it) }
-                val captureAfterSettling = Runnable {
-                    pendingCaptureRunnable = null
-                    if (paused.get()) return@Runnable
-                    if (processing.get()) {
-                        scheduleCaptureRetry("截图确认时识别任务仍在运行")
-                        return@Runnable
-                    }
-                    val activeFrame = frame ?: return@Runnable
-                    val activeLocation = IntArray(2)
-                    activeFrame.output.getLocationOnScreen(activeLocation)
-                    val settledRegion = CaptureRegion(
-                        left = activeLocation[0],
-                        top = activeLocation[1],
-                        width = activeFrame.output.width,
-                        height = activeFrame.output.height
-                    )
-                    // Our Chinese labels sit directly over the original source text.
-                    // Hide only the text layer briefly so MediaProjection captures the
-                    // unobstructed source, while keeping the frame outline visible.
-                    val output = activeFrame.output
-                    val previousVisibility = output.visibility
-                    cleanCapturePending = true
-                    cleanCaptureOutput = output
-                    cleanCapturePreviousVisibility = previousVisibility
-                    output.visibility = View.INVISIBLE
-                    output.invalidate()
-
-                    // If a screen transition or ImageReader stall prevents the clean-frame
-                    // callback from running, always restore the overlay and reopen capture.
-                    cleanCaptureWatchdog?.let { mainHandler.removeCallbacks(it) }
-                    val cleanWatchdog = Runnable {
-                        if (!cleanCapturePending || cleanCaptureOutput !== output) return@Runnable
-                        pendingCleanCaptureRunnable?.let { mainHandler.removeCallbacks(it) }
-                        pendingCleanCaptureRunnable = null
-                        output.visibility = previousVisibility
-                        output.invalidate()
-                        cleanCaptureOutput = null
-                        cleanCapturePending = false
-                        cleanCaptureWatchdog = null
+                withContext(Dispatchers.Main.immediate) {
+                    if (compareGeneration != frameCompareGeneration) return@withContext
+                    releaseFrameComparePending(compareGeneration)
+                    val hash = visibleHash ?: run {
                         lastVisibleFrameHash = Long.MIN_VALUE
                         lastPixelHash = Long.MIN_VALUE
-                        scheduleCaptureRetry("切屏期间截图等待超时")
-                        Log.w("ScreenTranslator", "Clean capture watchdog restored the OCR loop")
+                        scheduleCaptureRetry("屏幕画面检测失败")
+                        return@withContext
                     }
-                    cleanCaptureWatchdog = cleanWatchdog
-                    mainHandler.postDelayed(cleanWatchdog, CLEAN_CAPTURE_WATCHDOG_MS)
+                    if (hash == lastVisibleFrameHash) return@withContext
+                    lastVisibleFrameHash = hash
 
-                    val captureWithoutTranslation = Runnable {
-                        pendingCleanCaptureRunnable = null
-                        cleanCaptureWatchdog?.let { mainHandler.removeCallbacks(it) }
-                        cleanCaptureWatchdog = null
-                        val cleanImage = try { source.acquireLatestImage() } catch (error: Exception) {
-                            Log.e("ScreenTranslator", "Unable to acquire clean OCR frame", error)
-                            null
-                        }
-                        output.visibility = previousVisibility
-                        output.invalidate()
-                        if (cleanCaptureOutput === output) cleanCaptureOutput = null
-                        cleanCapturePending = false
-
-                        if (cleanImage == null) {
-                            Log.w("ScreenTranslator", "No clean OCR frame after hiding translation labels")
-                            scheduleCaptureRetry("正式截图帧获取失败")
-                        } else {
-                            processImage(cleanImage, settledRegion)
-                        }
-                    }
-                    pendingCleanCaptureRunnable = captureWithoutTranslation
-                    mainHandler.postDelayed(captureWithoutTranslation, 64L)
+                    // Pass the same sampled frame into OCR; there is no second capture,
+                    // 120 ms settle debounce, or 64 ms translation-hide window.
+                    transferredToProcessor = true
+                    processImage(visibleImage, region)
                 }
-                pendingCaptureRunnable = captureAfterSettling
-                mainHandler.postDelayed(captureAfterSettling, CAPTURE_DEBOUNCE_MS)
+            } finally {
+                if (!transferredToProcessor) {
+                    try { visibleImage.close() } catch (_: Exception) { }
+                }
             }
         }
+    }
+
+    /** The crop follows the live preview transform as well as the committed layout. */
+    private fun captureRegionFor(currentFrame: TranslationFrame): CaptureRegion {
+        val location = IntArray(2)
+        currentFrame.output.getLocationOnScreen(location)
+        val scaleX = abs(currentFrame.contentSurface.scaleX).coerceAtLeast(0.01f)
+        val scaleY = abs(currentFrame.contentSurface.scaleY).coerceAtLeast(0.01f)
+        return CaptureRegion(
+            left = location[0],
+            top = location[1],
+            width = ceil(currentFrame.output.width * scaleX).toInt().coerceAtLeast(1),
+            height = ceil(currentFrame.output.height * scaleY).toInt().coerceAtLeast(1)
+        )
     }
 
     private fun showFrame(alpha: Float) {
@@ -1083,19 +1007,6 @@ class ScreenTranslateService : Service() {
         updateHeaderStatus("$reason；稍后自动重试")
     }
 
-    private fun cancelPendingCleanCapture() {
-        pendingCleanCaptureRunnable?.let { mainHandler.removeCallbacks(it) }
-        pendingCleanCaptureRunnable = null
-        cleanCaptureWatchdog?.let { mainHandler.removeCallbacks(it) }
-        cleanCaptureWatchdog = null
-        cleanCaptureOutput?.let { output ->
-            output.visibility = cleanCapturePreviousVisibility
-            output.invalidate()
-        }
-        cleanCaptureOutput = null
-        cleanCapturePending = false
-    }
-
     private fun clearTranslationRetry() {
         translationRetryRunnable?.let { mainHandler.removeCallbacks(it) }
         translationRetryRunnable = null
@@ -1103,8 +1014,8 @@ class ScreenTranslateService : Service() {
     }
 
     /**
-     * Pause frame/OCR work for the duration of a move or resize gesture.
-     * Keep the last valid translation visible until the gesture is finished.
+     * Invalidate work captured before the gesture, then immediately reopen live sampling.
+     * New OCR and online translation continue while the frame is moving or resizing.
      */
     private fun beginGeometryAdjustment() {
         if (geometryAdjusting) return
@@ -1117,20 +1028,22 @@ class ScreenTranslateService : Service() {
         activeTranslationSignature = null
         lastRecognizedSignature = null
 
-        pendingCaptureRunnable?.let { mainHandler.removeCallbacks(it) }
-        pendingCaptureRunnable = null
-        cancelPendingCleanCapture()
         captureRetryRunnable?.let { mainHandler.removeCallbacks(it) }
         captureRetryRunnable = null
-
         frameCompareWatchdog?.let { mainHandler.removeCallbacks(it) }
         frameCompareWatchdog = null
         frameCompareGeneration += 1L
         capturePending = false
+
+        // Free the OCR gate for the first live frame at the new position. Old callbacks
+        // become stale through processingGeneration and cannot render into the new frame.
+        processingWatchdog?.let { mainHandler.removeCallbacks(it) }
+        processingWatchdog = null
+        processingGeneration.incrementAndGet()
+        processing.set(false)
         lastVisibleFrameHash = Long.MIN_VALUE
         lastPixelHash = Long.MIN_VALUE
         lastCaptureAt = 0L
-        // Intentionally keep the last completed translation visible during the gesture.
     }
 
     /** Resume detection once, after the final window geometry has been applied. */
@@ -1140,7 +1053,7 @@ class ScreenTranslateService : Service() {
         lastVisibleFrameHash = Long.MIN_VALUE
         lastPixelHash = Long.MIN_VALUE
         lastCaptureAt = 0L
-        Log.i("ScreenTranslator", "Geometry adjustment finished; fresh frame comparison enabled")
+        Log.i("ScreenTranslator", "Geometry adjustment finished; live frame comparison continues")
     }
 
     /**
@@ -1217,7 +1130,6 @@ class ScreenTranslateService : Service() {
                     dragging = false
                     appliedDx = 0
                     appliedDy = 0
-                    glassInteractionActive = true
                     val visualTouch = handle.visualTouchPosition(event.x, event.y)
                     animateSlimePress(handle, true, visualTouch.first, visualTouch.second)
                     true
@@ -1251,7 +1163,6 @@ class ScreenTranslateService : Service() {
                     val wasDragging = dragging
                     dragging = false
                     animateSlimePress(handle, false)
-                    glassInteractionActive = false
                     if (wasDragging) {
                         frameParams.x = (startFrameX + appliedDx).coerceIn(0, (screenWidth - frameParams.width).coerceAtLeast(0))
                         val minY = dp(44).coerceAtMost((screenHeight - frameParams.height).coerceAtLeast(0))
@@ -1311,7 +1222,6 @@ class ScreenTranslateService : Service() {
                     controlSurface.scaleY = 1f
                     contentSurface.scaleX = 1f
                     contentSurface.scaleY = 1f
-                    glassInteractionActive = true
                     val visualTouch = handle.visualTouchPosition(event.x, event.y)
                     animateSlimePress(handle, true, visualTouch.first, visualTouch.second)
                     true
@@ -1344,7 +1254,6 @@ class ScreenTranslateService : Service() {
                     val wasDragging = dragging
                     dragging = false
                     animateSlimePress(handle, false)
-                    glassInteractionActive = false
                     if (wasDragging) {
                         frameParams.width = previewW
                         frameParams.height = previewH
@@ -1416,7 +1325,7 @@ class ScreenTranslateService : Service() {
             lastPixelHash = pixelHash
             updateHeaderStatus("正在识别文字")
             withContext(Dispatchers.Main.immediate) {
-                if (processingGeneration.get() == generation) recognizeCrop(cropped, generation)
+                if (processingGeneration.get() == generation) recognizeCrop(cropped, generation, region)
                 else finishProcessing(cropped, generation)
             }
         }
@@ -1477,7 +1386,7 @@ class ScreenTranslateService : Service() {
         return hash
     }
 
-    private fun recognizeCrop(crop: Bitmap, generation: Long) {
+    private fun recognizeCrop(crop: Bitmap, generation: Long, region: CaptureRegion) {
         if (processingGeneration.get() != generation) {
             finishProcessing(crop, generation)
             return
@@ -1544,7 +1453,7 @@ class ScreenTranslateService : Service() {
                 }
                 val recognizedBlockCount = availableResults.sumOf { it.first.textBlocks.size }
                 Log.i("ScreenTranslator", "OCR completed; recognizedBlocks=$recognizedBlockCount japanese=$selectedJapaneseSource")
-                translateBlocks(crop, availableResults, generation)
+                translateBlocks(crop, availableResults, generation, region)
             } catch (error: Exception) {
                 Log.e("ScreenTranslator", "OCR result handling failed", error)
                 updateHeaderStatus("OCR 处理失败，正在重试")
@@ -1560,11 +1469,7 @@ class ScreenTranslateService : Service() {
      * OCR stage ends as soon as text/positions are resolved. Translation runs under its
      * own generation/job and cannot block the next recognition cycle.
      */
-    private fun translateBlocks(crop: Bitmap, results: List<Pair<Text, Boolean>>, generation: Long) {
-        if (geometryAdjusting) {
-            finishProcessing(crop, generation)
-            return
-        }
+    private fun translateBlocks(crop: Bitmap, results: List<Pair<Text, Boolean>>, generation: Long, region: CaptureRegion) {
         if (processingGeneration.get() != generation) {
             finishProcessing(crop, generation)
             return
@@ -1622,6 +1527,12 @@ class ScreenTranslateService : Service() {
 
         Log.i("ScreenTranslator", "OCR candidates=${candidates.size} rawBlocks=${rawCandidates.size} language=${if (selectedJapaneseSource) "ja" else "en"}")
         if (candidates.isEmpty()) {
+            if (geometryAdjusting) {
+                emptyCandidateRounds = 0
+                updateHeaderStatus("移动／缩放中 · 暂未识别到新文字，保留现有译文")
+                finishProcessing(crop, generation)
+                return
+            }
             emptyCandidateRounds++
             translationGeneration.incrementAndGet()
             activeTranslationJob?.cancel()
@@ -1668,12 +1579,20 @@ class ScreenTranslateService : Service() {
         emptyCandidateRecheck?.let { mainHandler.removeCallbacks(it) }
         emptyCandidateRecheck = null
 
-        // The signature tracks language, text and coarse block geometry, not raw pixel animation.
-        val signature = candidates.joinToString(separator = "|") { item ->
-            val cell = dp(30).coerceAtLeast(1)
-            (if (item.japaneseSource) "ja:" else "en:") +
-                (item.bounds.left / cell) + ":" + (item.bounds.top / cell) + ":" +
-                item.text
+        // During a gesture the crop origin moves continuously. Ignore crop-relative
+        // coordinates in the signature so a position change does not repeatedly cancel
+        // an in-flight translation; retain geometry-aware comparison when the frame rests.
+        val signature = if (geometryAdjusting) {
+            candidates.joinToString(separator = "|") { item ->
+                (if (item.japaneseSource) "ja:" else "en:") + item.text
+            }
+        } else {
+            candidates.joinToString(separator = "|") { item ->
+                val cell = dp(30).coerceAtLeast(1)
+                (if (item.japaneseSource) "ja:" else "en:") +
+                    (item.bounds.left / cell) + ":" + (item.bounds.top / cell) + ":" +
+                    item.text
+            }
         }
         val textChanged = signature != lastRecognizedSignature
         if (textChanged) {
@@ -1683,8 +1602,9 @@ class ScreenTranslateService : Service() {
             activeTranslationJob?.cancel()
             activeTranslationJob = null
             activeTranslationSignature = null
-            // OCR has confirmed new source text; remove the previous page translation now.
-            clearTranslationOverlay()
+            // Keep stable labels during a gesture; new results update their screen positions
+            // without blanking the entire translation layer between recognition passes.
+            if (!geometryAdjusting) clearTranslationOverlay()
             updateHeaderStatus("识别到文字变化 · 正在更新对应译文")
         }
 
@@ -1704,7 +1624,7 @@ class ScreenTranslateService : Service() {
             key !in cachedKeys
         }
 
-        if (cachedItems.isNotEmpty()) renderTranslations(crop, cachedItems)
+        if (cachedItems.isNotEmpty()) renderTranslations(crop, cachedItems, region)
 
         if (missingItems.isEmpty()) {
             updateHeaderStatus(if (textChanged) "已从本地译文缓存即时显示中文" else "文字未变 · 复用译文缓存")
@@ -1757,7 +1677,7 @@ class ScreenTranslateService : Service() {
                         // the previous stable label or waiting for the slowest paragraph.
                         val visible = (cachedItems + translatedItems)
                             .sortedWith(compareBy<BlockItem> { it.bounds.top }.thenBy { it.bounds.left })
-                        renderTranslations(crop, visible)
+                        renderTranslations(crop, visible, region)
                         updateHeaderStatus("在线翻译处理中 · 已显示 " + translatedItems.size + "/" + missingItems.size + " 段")
                     } else {
                         val reason = result.exceptionOrNull()?.message
@@ -1774,7 +1694,7 @@ class ScreenTranslateService : Service() {
                     .sortedWith(compareBy<BlockItem> { it.bounds.top }.thenBy { it.bounds.left })
                 val missingCount = (candidates.size - allTranslated.size).coerceAtLeast(0)
                 if (allTranslated.isNotEmpty()) {
-                    renderTranslations(crop, allTranslated)
+                    renderTranslations(crop, allTranslated, region)
                 }
 
                 if (missingCount == 0) {
@@ -2216,12 +2136,20 @@ class ScreenTranslateService : Service() {
         frame?.output?.invalidate()
     }
 
-    private fun renderTranslations(crop: Bitmap, items: List<BlockItem>) {
-        if (geometryAdjusting) return
-        val output = frame?.output ?: run {
-            Log.w("ScreenTranslator", "Translation render skipped: overlay output is missing")
+    private fun renderTranslations(crop: Bitmap, items: List<BlockItem>, region: CaptureRegion) {
+        val activeFrame = frame ?: run {
+            Log.w("ScreenTranslator", "Translation render skipped: overlay frame is missing")
             return
         }
+        val output = activeFrame.output
+        val surface = activeFrame.contentSurface
+        val outputLocation = IntArray(2)
+        output.getLocationOnScreen(outputLocation)
+        val scaleX = abs(surface.scaleX).coerceAtLeast(0.01f)
+        val scaleY = abs(surface.scaleY).coerceAtLeast(0.01f)
+        if (output.width <= 0 || output.height <= 0) return
+        val outputBounds = Rect(0, 0, output.width, output.height)
+
         val visibleItems = items
             .filter { it.translated.isNotBlank() && !it.translated.equals(it.text, ignoreCase = true) }
             .sortedWith(compareBy<BlockItem> { it.bounds.top }.thenBy { it.bounds.left })
@@ -2230,23 +2158,37 @@ class ScreenTranslateService : Service() {
             return
         }
 
-        // During incremental translation callers pass all cached and completed items so far.
-        // Remove labels that no longer belong to the current OCR result.
+        // During a gesture, retain existing labels until the next non-empty OCR result
+        // can replace them. Empty OCR frames are handled separately without clearing them.
         val desiredKeys = visibleItems.mapTo(mutableSetOf()) { translationViewKey(it) }
-        val obsoleteKeys = translationTextViews.keys.filter { it !in desiredKeys }
-        obsoleteKeys.forEach { key ->
-            translationTextViews.remove(key)?.let { output.removeView(it) }
+        if (!geometryAdjusting) {
+            val obsoleteKeys = translationTextViews.keys.filter { it !in desiredKeys }
+            obsoleteKeys.forEach { key ->
+                translationTextViews.remove(key)?.let { output.removeView(it) }
+            }
         }
 
         val backgroundAlpha = (translationBackgroundOpacity * 255f).toInt().coerceIn(0, 255)
         visibleItems.forEach { item ->
-            val bounds = Rect(item.bounds).apply {
+            val captureBounds = Rect(item.bounds).apply {
                 left = left.coerceIn(0, crop.width - 1)
                 top = top.coerceIn(0, crop.height - 1)
                 right = right.coerceIn(left + 1, crop.width)
                 bottom = bottom.coerceIn(top + 1, crop.height)
             }
+            // OCR coordinates are relative to the sampled screen crop. Convert them
+            // to current content-layer coordinates, including movement/resize since capture.
+            val bounds = Rect(
+                ((region.left + captureBounds.left - outputLocation[0]) / scaleX).toInt(),
+                ((region.top + captureBounds.top - outputLocation[1]) / scaleY).toInt(),
+                ((region.left + captureBounds.right - outputLocation[0]) / scaleX).toInt(),
+                ((region.top + captureBounds.bottom - outputLocation[1]) / scaleY).toInt()
+            )
             val key = translationViewKey(item)
+            if (!bounds.intersect(outputBounds)) {
+                translationTextViews.remove(key)?.let { output.removeView(it) }
+                return@forEach
+            }
             val label = translationTextViews.getOrPut(key) {
                 TextView(this).apply {
                     includeFontPadding = false
@@ -2270,16 +2212,15 @@ class ScreenTranslateService : Service() {
             label.setPadding(dp(6), dp(4), dp(6), dp(4))
 
             val sourceLineHeight = (
-                bounds.height().toFloat() / item.lineCount.coerceAtLeast(1)
+                captureBounds.height().toFloat() /
+                    item.lineCount.coerceAtLeast(1) / scaleY
             ) / density
             label.setTextSize(
                 TypedValue.COMPLEX_UNIT_SP,
                 (sourceLineHeight * 0.88f).coerceIn(9f, 18f)
             )
 
-            // Keep short labels tight to their text; only long translations use the
-            // remaining frame width as a wrapping limit.
-            val availableWidth = (crop.width - bounds.left).coerceAtLeast(dp(48))
+            val availableWidth = (output.width - bounds.left).coerceAtLeast(dp(48))
             label.maxWidth = availableWidth
             val params = (label.layoutParams as? FrameLayout.LayoutParams)
                 ?: FrameLayout.LayoutParams(
@@ -2392,14 +2333,10 @@ class ScreenTranslateService : Service() {
     override fun onDestroy() {
         paused.set(true)
         geometryAdjusting = false
-        glassInteractionActive = false
         frameCompareWatchdog?.let { mainHandler.removeCallbacks(it) }
         frameCompareWatchdog = null
         frameCompareGeneration += 1L
         capturePending = false
-        pendingCaptureRunnable?.let { mainHandler.removeCallbacks(it) }
-        pendingCaptureRunnable = null
-        cancelPendingCleanCapture()
         captureRetryRunnable?.let { mainHandler.removeCallbacks(it) }
         captureRetryRunnable = null
         emptyCandidateRecheck?.let { mainHandler.removeCallbacks(it) }
