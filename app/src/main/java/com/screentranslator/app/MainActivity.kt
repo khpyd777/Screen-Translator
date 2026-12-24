@@ -291,6 +291,11 @@ private fun TranslatorHome(activity: MainActivity) {
                             onValueChange = {
                                 translationBackgroundOpacity = it
                                 prefs.edit().putFloat("translation_background_opacity", it).apply()
+                                activity.startService(
+                                    Intent(activity, ScreenTranslateService::class.java)
+                                        .setAction(ScreenTranslateService.ACTION_UPDATE_TRANSLATION_BACKGROUND_OPACITY)
+                                        .putExtra(ScreenTranslateService.EXTRA_TRANSLATION_BACKGROUND_OPACITY, it)
+                                )
                             },
                             valueRange = 0f..1f
                         )
@@ -443,7 +448,7 @@ private fun TranslatorHome(activity: MainActivity) {
                 }
 
                 Text(
-                    "SCREEN TRANSLATOR  ·  LIQUID GLASS  ·  V1.0.0",
+                    "SCREEN TRANSLATOR  ·  LIQUID GLASS  ·  V1.1.0",
                     modifier = Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 12.dp),
                     color = Muted.copy(alpha = 0.65f),
                     fontSize = 8.sp,

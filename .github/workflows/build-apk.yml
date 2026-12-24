@@ -2,7 +2,7 @@ name: Build Android APK
 on:
   workflow_dispatch:
   push:
-    branches: [ main, master, 'fix/v1.0.3-screen-switch-recovery' ]
+    branches: [ main ]
 
 permissions:
   contents: read
@@ -13,18 +13,19 @@ jobs:
     steps:
       - name: Checkout source
         uses: actions/checkout@v4
+
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
+
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.9
 
       - name: Prepare permanent signing key
-        id: signing
         shell: bash
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -32,41 +33,27 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_PASSWORD" ]; then
-            KEYSTORE_PATH="$RUNNER_TEMP/screen-translator-release.jks"
-            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
-            echo "ANDROID_KEYSTORE_FILE=$KEYSTORE_PATH" >> "$GITHUB_ENV"
-            echo "has_signing=true" >> "$GITHUB_OUTPUT"
-            echo "Permanent Android signing key loaded."
-          else
-            echo "has_signing=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::Permanent signing secrets are not configured. This run will create a temporary debug APK that is not suitable for seamless upgrades."
+          set -euo pipefail
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ] || [ -z "$ANDROID_KEYSTORE_PASSWORD" ] || [ -z "$ANDROID_KEY_ALIAS" ] || [ -z "$ANDROID_KEY_PASSWORD" ]; then
+            echo "::error::Permanent Android signing secrets are required. Refusing to build an unsigned or temporary APK."
+            exit 1
           fi
+          KEYSTORE_PATH="$RUNNER_TEMP/screen-translator-release.jks"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+          test -s "$KEYSTORE_PATH"
+          echo "ANDROID_KEYSTORE_FILE=$KEYSTORE_PATH" >> "$GITHUB_ENV"
+          echo "Permanent Android signing key loaded."
 
       - name: Build permanently signed APK
-        if: steps.signing.outputs.has_signing == 'true'
         env:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: gradle --no-daemon assembleRelease
 
-      - name: Build temporary debug APK
-        if: steps.signing.outputs.has_signing != 'true'
-        run: gradle --no-daemon assembleDebug
-
       - name: Upload permanently signed APK
-        if: steps.signing.outputs.has_signing == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: ScreenTranslator-release-apk
           path: app/build/outputs/apk/release/app-release.apk
-          if-no-files-found: error
-
-      - name: Upload temporary debug APK
-        if: steps.signing.outputs.has_signing != 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: ScreenTranslator-debug-apk-temporary
-          path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error

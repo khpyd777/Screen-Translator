@@ -72,6 +72,7 @@ class ScreenTranslateService : Service() {
         const val ACTION_PAUSE = "screen.pause"
         const val ACTION_RESUME = "screen.resume"
         const val ACTION_STOP = "screen.stop"
+        const val ACTION_UPDATE_TRANSLATION_BACKGROUND_OPACITY = "screen.update_translation_background_opacity"
         const val EXTRA_RESULT_CODE = "resultCode"
         const val EXTRA_DATA = "projectionData"
         const val EXTRA_SOURCE_JAPANESE = "sourceJapanese"
@@ -162,6 +163,15 @@ class ScreenTranslateService : Service() {
                 lastVisibleFrameHash = Long.MIN_VALUE
                 lastPixelHash = Long.MIN_VALUE
                 lastCaptureAt = 0L
+            }
+            ACTION_UPDATE_TRANSLATION_BACKGROUND_OPACITY -> {
+                translationBackgroundOpacity = intent
+                    ?.getFloatExtra(EXTRA_TRANSLATION_BACKGROUND_OPACITY, translationBackgroundOpacity)
+                    ?.coerceIn(0f, 1f) ?: translationBackgroundOpacity
+                applyTranslationBackgroundOpacity()
+                // Slider events can arrive when the service is not active; do not leave
+                // an otherwise idle Service instance running just to store the setting.
+                if (projection == null) stopSelf(startId)
             }
             ACTION_STOP -> stopSelf()
         }
@@ -726,7 +736,7 @@ class ScreenTranslateService : Service() {
             }
             val notification = builder
                 .setSmallIcon(android.R.drawable.ic_menu_view)
-                .setContentTitle("屏幕实时翻译器正在运行")
+                .setContentTitle("屏幕翻译器正在运行")
                 .setContentText(message.take(90))
                 .setOngoing(true)
                 .build()
@@ -1666,6 +1676,22 @@ class ScreenTranslateService : Service() {
             bounds.right + ":" + bounds.bottom + ":" + item.text
     }
 
+    private fun createTranslationBackground(alpha: Int): GradientDrawable =
+        GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            setColor(Color.argb(alpha.coerceIn(0, 255), 255, 255, 255))
+            cornerRadius = dp(8).toFloat()
+        }
+
+    /** Apply the opacity slider to existing translated labels without waiting for OCR. */
+    private fun applyTranslationBackgroundOpacity() {
+        val alpha = (translationBackgroundOpacity * 255f).toInt().coerceIn(0, 255)
+        translationTextViews.values.forEach { label ->
+            label.background = createTranslationBackground(alpha)
+        }
+        frame?.output?.invalidate()
+    }
+
     private fun renderTranslations(crop: Bitmap, items: List<BlockItem>) {
         if (geometryAdjusting) return
         val output = frame?.output ?: run {
@@ -1714,11 +1740,7 @@ class ScreenTranslateService : Service() {
             }
 
             label.text = item.translated.trim()
-            label.background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                setColor(Color.argb(backgroundAlpha, 255, 255, 255))
-                cornerRadius = dp(8).toFloat()
-            }
+            label.background = createTranslationBackground(backgroundAlpha)
             label.setTextColor(Color.rgb(28, 34, 40))
             label.setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
             label.setPadding(dp(6), dp(4), dp(6), dp(4))
