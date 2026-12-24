@@ -1,5 +1,5 @@
 package com.screentranslator.app
-import androidx.lifecycle.ViewTreeLifecycleOwner
+import androidx.lifecycle.setViewTreeLifecycleOwner
 
 import android.app.Activity
 import android.app.Notification
@@ -708,7 +708,7 @@ class ScreenTranslateService : Service() {
         }
         root.addView(surface, surfaceParams)
         val composeLifecycleOwner = OverlayComposeLifecycleOwner()
-        ViewTreeLifecycleOwner.set(root, composeLifecycleOwner)
+        root.setViewTreeLifecycleOwner(composeLifecycleOwner)
         frameComposeLifecycleOwner = composeLifecycleOwner
 
         // The full-screen transparent window never changes size during a gesture.
