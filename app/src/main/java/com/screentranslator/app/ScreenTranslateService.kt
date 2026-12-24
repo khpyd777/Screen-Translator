@@ -476,14 +476,14 @@ class ScreenTranslateService : Service() {
         currentFrame.rootParams.width = screenWidth
         currentFrame.rootParams.height = screenHeight
         moveHandleParams?.let { handleParams ->
-            handleParams.x = params.x + dp(3) + dp(1)
-            handleParams.y = params.y + dp(3) + dp(1)
+            handleParams.x = params.x + dp(1)
+            handleParams.y = params.y + dp(1)
             headerOverlay?.translationX = 0f
             headerOverlay?.translationY = 0f
         }
         resizeHandleParams?.let { handleParams ->
-            handleParams.x = params.x + params.width - handleParams.width - dp(3) - dp(1)
-            handleParams.y = params.y + params.height - handleParams.height - dp(3) - dp(1)
+            handleParams.x = params.x + params.width - handleParams.width - dp(1)
+            handleParams.y = params.y + params.height - handleParams.height - dp(1)
             resizeOverlay?.translationX = 0f
             resizeOverlay?.translationY = 0f
         }
@@ -707,12 +707,8 @@ class ScreenTranslateService : Service() {
         val frameOutline = FrameDecorationView(context = this)
         // The border is a separate top layer that exactly matches the translation container.
         // Its transparent centre reveals the unchanged translation layer underneath.
-        val outlineBounds = FrameLayout.LayoutParams(-1, -1).apply {
-            topMargin = outputInset
-            bottomMargin = outputInset
-            leftMargin = outputInset
-            rightMargin = outputInset
-        }
+        // The decorative rim follows the full translation-frame surface, not the inset text layer.
+        val outlineBounds = FrameLayout.LayoutParams(-1, -1)
         surface.addView(frameOutline.view, outlineBounds)
 
         val availableWidth = (screenWidth - dp(32)).coerceAtLeast(1)
@@ -773,7 +769,7 @@ class ScreenTranslateService : Service() {
         }
 
         val gripSize = dp(64)
-        val gripInset = outputInset + dp(1)
+        val gripInset = dp(1)
         val moveHandle = CornerGripView(this, topLeft = true)
         val headerParams = WindowManager.LayoutParams(
             gripSize, gripSize,
@@ -1182,10 +1178,10 @@ class ScreenTranslateService : Service() {
                         resizeHandle.translationX = 0f
                         resizeHandle.translationY = 0f
 
-                        headerParams.x = bodyParams.x + dp(3) + dp(1)
-                        headerParams.y = bodyParams.y + dp(3) + dp(1)
-                        resizeParams.x = bodyParams.x + bodyParams.width - resizeParams.width - dp(3) - dp(1)
-                        resizeParams.y = bodyParams.y + bodyParams.height - resizeParams.height - dp(3) - dp(1)
+                        headerParams.x = bodyParams.x + dp(1)
+                        headerParams.y = bodyParams.y + dp(1)
+                        resizeParams.x = bodyParams.x + bodyParams.width - resizeParams.width - dp(1)
+                        resizeParams.y = bodyParams.y + bodyParams.height - resizeParams.height - dp(1)
                         try {
                             wm.updateViewLayout(header, headerParams)
                             wm.updateViewLayout(resizeHandle, resizeParams)
@@ -1274,7 +1270,7 @@ class ScreenTranslateService : Service() {
                         handle.translationX = 0f
                         handle.translationY = 0f
 
-                        val inset = dp(3) + dp(1)
+                        val inset = dp(1)
                         resizeParams.x = bodyParams.x + previewW - resizeParams.width - inset
                         resizeParams.y = bodyParams.y + previewH - resizeParams.height - inset
                         try {
