@@ -1,12 +1,3 @@
-## v1.3.1 (versionCode 53)
-
-- 移除项目自制的 GlassFrameOutlineView AGSL 边框实现，悬浮框边缘直接使用 Glasmio 0.1.7 的 GlassSurface 原生材质与边缘渲染管线；不复制、不改写 Glasmio 的边缘 Shader。
-- 使用 MediaProjection 已有采样位图创建 Glasmio CanvasBackdrop；采样图只作为材质源，不绘制成不透明截图覆盖底层应用。
-- 左上移动与右下缩放三角形改由相同 Glasmio GlassSurface 材质渲染，使用圆角三角形路径并收在框内；独立透明触控窗口仅保留手势命中，不再绘制自制玻璃效果。
-- 保留现有全屏透明宿主窗口、硬件缩放预览和结束时一次布局提交；缩放期间不反复重排译文。
-- 翻译输出 FrameLayout、TextView、OCR、翻译请求、译文白底、字号与定位代码均未修改。
-- Android versionName 更新为 1.3.1，versionCode 更新至 53。
-
 ## v1.3.0 (versionCode 52)
 
 - 将悬浮翻译框外观升级为 C 风格液态玻璃：利用现有 MediaProjection 帧生成低分辨率背景样本，AGSL 在圆角边缘执行局部采样偏移和折射高光；内部保持透明。
