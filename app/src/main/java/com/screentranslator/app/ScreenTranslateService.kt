@@ -121,6 +121,7 @@ class ScreenTranslateService : Service() {
         private const val NOTIFICATION_ID = 19
         // Sample lightly and wait for a short stable interval before OCR.
         private const val FRAME_INTERVAL_MS = 40L
+        private const val GLASS_BACKDROP_FRAME_INTERVAL_MS = 33L
         private const val CAPTURE_DEBOUNCE_MS = 120L
         private const val CLEAN_CAPTURE_WATCHDOG_MS = 2_000L
         private const val FRAME_COMPARE_WATCHDOG_MS = 4_000L
@@ -185,6 +186,10 @@ class ScreenTranslateService : Service() {
     private var lastVisibleFrameHash = Long.MIN_VALUE
     private val translationTextViews = mutableMapOf<String, TextView>()
     @Volatile private var latestGlassBackdrop: Bitmap? = null
+    // Visual-only sampling remains active while OCR is intentionally paused for gestures.
+    private var glassInteractionActive = false
+    private var glassBackdropCapturePending = false
+    private var lastGlassBackdropCaptureAt = 0L
     // Freeze OCR sampling while the user moves/resizes the capture window.
     private var geometryAdjusting = false
     private var lastRecognizedSignature: String? = null
@@ -523,8 +528,8 @@ class ScreenTranslateService : Service() {
         // Do not drain ImageReader while translation labels are temporarily hidden;
         // the clean OCR frame is acquired by the scheduled capture callback.
         if (cleanCapturePending) return
-        if (geometryAdjusting) {
-            try { source.acquireLatestImage()?.close() } catch (_: Exception) { }
+        if (glassInteractionActive || geometryAdjusting) {
+            refreshGlassBackdropDuringInteraction(source)
             return
         }
         if (capturePending) {
@@ -767,7 +772,7 @@ class ScreenTranslateService : Service() {
             this.alpha = min(frameParams.alpha, 0.78f)
         }
 
-        val gripSize = dp(36)
+        val gripSize = dp(64)
         val gripInset = dp(1)
         val moveHandle = CornerGripView(this, topLeft = true)
         val headerParams = WindowManager.LayoutParams(
@@ -1005,6 +1010,65 @@ class ScreenTranslateService : Service() {
         Log.i("ScreenTranslator", "Geometry adjustment finished; fresh frame comparison enabled")
     }
 
+    /**
+     * Keep the glass optics live during move/resize without running OCR or translation.
+     * MediaProjection frames are sampled independently at up to ~30 fps.
+     */
+    private fun refreshGlassBackdropDuringInteraction(source: ImageReader) {
+        val now = SystemClock.elapsedRealtime()
+        if (glassBackdropCapturePending ||
+            now - lastGlassBackdropCaptureAt < GLASS_BACKDROP_FRAME_INTERVAL_MS
+        ) {
+            try { source.acquireLatestImage()?.close() } catch (_: Exception) { }
+            return
+        }
+
+        val activeFrame = frame
+        if (activeFrame == null || activeFrame.output.width < dp(80) || activeFrame.output.height < dp(60)) {
+            try { source.acquireLatestImage()?.close() } catch (_: Exception) { }
+            return
+        }
+
+        val image = try {
+            source.acquireLatestImage()
+        } catch (error: Exception) {
+            Log.w("ScreenTranslator", "Unable to acquire a live glass frame", error)
+            null
+        } ?: return
+
+        // getLocationOnScreen includes translation. During resize the child keeps its
+        // measured size, so apply the parent surface scale to the live capture rectangle.
+        val location = IntArray(2)
+        activeFrame.output.getLocationOnScreen(location)
+        val scaleX = activeFrame.surface.scaleX.takeIf { it.isFinite() && it > 0f } ?: 1f
+        val scaleY = activeFrame.surface.scaleY.takeIf { it.isFinite() && it > 0f } ?: 1f
+        val region = CaptureRegion(
+            left = location[0],
+            top = location[1],
+            width = (activeFrame.output.width * scaleX).roundToInt().coerceAtLeast(1),
+            height = (activeFrame.output.height * scaleY).roundToInt().coerceAtLeast(1)
+        )
+
+        lastGlassBackdropCaptureAt = now
+        glassBackdropCapturePending = true
+        scope.launch(Dispatchers.Default) {
+            var crop: Bitmap? = null
+            try {
+                val captured = imageToBackdropBitmap(image, region)
+                crop = captured
+                if (captured.width >= 80 && captured.height >= 60) refreshGlassBackdrop(captured)
+            } catch (error: Exception) {
+                Log.w("ScreenTranslator", "Live glass backdrop refresh failed", error)
+            } finally {
+                try { image.close() } catch (_: Exception) { }
+                crop?.let { if (!it.isRecycled) it.recycle() }
+                withContext(Dispatchers.Main.immediate) {
+                    glassBackdropCapturePending = false
+                }
+            }
+        }
+    }
+
     private fun refreshGlassBackdrop(source: Bitmap) {
         val maximumDimension = 960
         val scale = min(1f, maximumDimension.toFloat() / max(source.width, source.height).coerceAtLeast(1))
@@ -1067,6 +1131,8 @@ class ScreenTranslateService : Service() {
                     dragging = false
                     appliedDx = 0
                     appliedDy = 0
+                    glassInteractionActive = true
+                    lastGlassBackdropCaptureAt = 0L
                     animateSlimePress(handle, true)
                     true
                 }
@@ -1098,6 +1164,7 @@ class ScreenTranslateService : Service() {
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     animateSlimePress(handle, false)
+                    glassInteractionActive = false
                     if (dragging) {
                         dragging = false
                         bodyParams.x = (startBodyX + appliedDx).coerceIn(0, (screenWidth - bodyParams.width).coerceAtLeast(0))
@@ -1162,6 +1229,8 @@ class ScreenTranslateService : Service() {
                     body.pivotY = 0f
                     body.scaleX = 1f
                     body.scaleY = 1f
+                    glassInteractionActive = true
+                    lastGlassBackdropCaptureAt = 0L
                     animateSlimePress(handle, true)
                     true
                 }
@@ -1191,6 +1260,7 @@ class ScreenTranslateService : Service() {
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     animateSlimePress(handle, false)
+                    glassInteractionActive = false
                     if (dragging) {
                         dragging = false
                         bodyParams.width = previewW
@@ -2216,6 +2286,47 @@ class ScreenTranslateService : Service() {
         }
     }
 
+    /**
+     * Compact RGBA crop path for live glass frames. OCR keeps using imageToCropBitmap()
+     * unchanged; this method copies only the active frame rectangle.
+     */
+    private fun imageToBackdropBitmap(image: Image, region: CaptureRegion): Bitmap {
+        val plane = image.planes.firstOrNull() ?: return imageToCropBitmap(image, region)
+        val pixelStride = plane.pixelStride
+        if (pixelStride != 4) return imageToCropBitmap(image, region)
+
+        val buffer = plane.buffer.duplicate()
+        val left = region.left.coerceIn(0, image.width - 1)
+        val top = region.top.coerceIn(0, image.height - 1)
+        val width = region.width.coerceIn(1, image.width - left)
+        val height = region.height.coerceIn(1, image.height - top)
+        val rowBytes = width * pixelStride
+        val packedSize = rowBytes.toLong() * height.toLong()
+        if (packedSize <= 0L || packedSize > 64L * 1024L * 1024L) {
+            return imageToCropBitmap(image, region)
+        }
+
+        val packed = ByteArray(packedSize.toInt())
+        val base = buffer.position()
+        for (row in 0 until height) {
+            val sourceOffset = base + (top + row) * plane.rowStride + left * pixelStride
+            if (sourceOffset < 0 || sourceOffset + rowBytes > buffer.limit()) {
+                return imageToCropBitmap(image, region)
+            }
+            buffer.position(sourceOffset)
+            buffer.get(packed, row * rowBytes, rowBytes)
+        }
+
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        try {
+            bitmap.copyPixelsFromBuffer(java.nio.ByteBuffer.wrap(packed))
+            return bitmap
+        } catch (error: Exception) {
+            bitmap.recycle()
+            throw error
+        }
+    }
+
     private fun imageToCropBitmap(image: Image, region: CaptureRegion): Bitmap {
         val plane = image.planes[0]
         val buffer = plane.buffer
@@ -2250,6 +2361,8 @@ class ScreenTranslateService : Service() {
     override fun onDestroy() {
         paused.set(true)
         geometryAdjusting = false
+        glassInteractionActive = false
+        glassBackdropCapturePending = false
         frameCompareWatchdog?.let { mainHandler.removeCallbacks(it) }
         frameCompareWatchdog = null
         frameCompareGeneration += 1L
@@ -2460,14 +2573,12 @@ private class GlasmioFrameView(
                             backdrop = frameBackdrop,
                             shape = androidx.compose.foundation.shape.RoundedCornerShape(15.dp),
                             emphasis = GlassEmphasis.Regular,
-                            material = NavigationGlassMaterial.RegularSmall,
-                            frostRadius = 5.dp,
-                            preserveBackdropColors = false
+                            material = NavigationGlassMaterial.Clear
                         ) {}
 
                         // Keep an even 11dp glass rim and a completely transparent centre.
                         ComposeCanvas(Modifier.fillMaxSize()) {
-                            val inset = 11.dp.toPx()
+                            val inset = 4.dp.toPx()
                             val innerRadius = (15.dp.toPx() - inset).coerceAtLeast(1f)
                             drawRoundRect(
                                 color = androidx.compose.ui.graphics.Color.Transparent,
@@ -2486,7 +2597,7 @@ private class GlasmioFrameView(
                             modifier = Modifier
                                 .align(Alignment.TopStart)
                                 .padding(1.dp)
-                                .size(36.dp)
+                                .size(64.dp)
                                 .graphicsLayer {
                                     scaleX = moveScale
                                     scaleY = moveScale
@@ -2494,15 +2605,29 @@ private class GlasmioFrameView(
                             backdrop = topLeftBackdrop,
                             shape = RoundedCornerGripShape(topLeft = true),
                             emphasis = GlassEmphasis.Regular,
-                            material = NavigationGlassMaterial.RegularSmall,
-                            frostRadius = 4.dp,
-                            preserveBackdropColors = false
-                        ) {}
+                            material = NavigationGlassMaterial.Clear
+                        ) {
+                            ComposeCanvas(Modifier.fillMaxSize()) {
+                                val path = ComposePath().apply {
+                                    moveTo(size.width * 0.37f, size.height * 0.27f)
+                                    quadraticTo(size.width * 0.33f, size.height * 0.27f,
+                                        size.width * 0.33f, size.height * 0.32f)
+                                    lineTo(size.width * 0.33f, size.height * 0.68f)
+                                    quadraticTo(size.width * 0.33f, size.height * 0.73f,
+                                        size.width * 0.39f, size.height * 0.70f)
+                                    lineTo(size.width * 0.72f, size.height * 0.54f)
+                                    quadraticTo(size.width * 0.77f, size.height * 0.50f,
+                                        size.width * 0.72f, size.height * 0.46f)
+                                    close()
+                                }
+                                drawPath(path, androidx.compose.ui.graphics.Color.White.copy(alpha = 0.96f))
+                            }
+                        }
                         GlassSurface(
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
                                 .padding(1.dp)
-                                .size(36.dp)
+                                .size(64.dp)
                                 .graphicsLayer {
                                     scaleX = resizeScale
                                     scaleY = resizeScale
@@ -2510,10 +2635,24 @@ private class GlasmioFrameView(
                             backdrop = bottomRightBackdrop,
                             shape = RoundedCornerGripShape(topLeft = false),
                             emphasis = GlassEmphasis.Regular,
-                            material = NavigationGlassMaterial.RegularSmall,
-                            frostRadius = 4.dp,
-                            preserveBackdropColors = false
-                        ) {}
+                            material = NavigationGlassMaterial.Clear
+                        ) {
+                            ComposeCanvas(Modifier.fillMaxSize()) {
+                                val path = ComposePath().apply {
+                                    moveTo(size.width * 0.27f, size.height * 0.36f)
+                                    quadraticTo(size.width * 0.27f, size.height * 0.32f,
+                                        size.width * 0.33f, size.height * 0.32f)
+                                    lineTo(size.width * 0.67f, size.height * 0.32f)
+                                    quadraticTo(size.width * 0.73f, size.height * 0.32f,
+                                        size.width * 0.73f, size.height * 0.38f)
+                                    lineTo(size.width * 0.54f, size.height * 0.72f)
+                                    quadraticTo(size.width * 0.50f, size.height * 0.78f,
+                                        size.width * 0.46f, size.height * 0.72f)
+                                    close()
+                                }
+                                drawPath(path, androidx.compose.ui.graphics.Color.White.copy(alpha = 0.96f))
+                            }
+                        }
                     }
                 }
             }
@@ -2529,19 +2668,19 @@ private class GlasmioFrameView(
     }
 }
 
-/** Rounded corner tabs; Glasmio supplies the material, refraction and glass highlights. */
+/** Large curved corner glass sectors that continue the frame's rounded contour. */
 private class RoundedCornerGripShape(private val topLeft: Boolean) : Shape {
     override fun createOutline(
         size: ComposeSize,
         layoutDirection: LayoutDirection,
         density: Density
     ): Outline {
-        val inset = 1.0f * density.density
+        val inset = 0.75f * density.density
         val left = inset
         val top = inset
         val right = (size.width - inset).coerceAtLeast(left)
         val bottom = (size.height - inset).coerceAtLeast(top)
-        val innerCorner = 6.5f * density.density
+        val innerCorner = 8f * density.density
         val frameCorner = 15f * density.density
         val width = (right - left).coerceAtLeast(1f)
         val height = (bottom - top).coerceAtLeast(1f)
@@ -2552,8 +2691,8 @@ private class RoundedCornerGripShape(private val topLeft: Boolean) : Shape {
             path.quadraticTo(right, top, right, top + innerCorner)
             path.cubicTo(
                 right,
-                top + height * 0.62f,
-                left + width * 0.62f,
+                top + height * 0.66f,
+                left + width * 0.66f,
                 bottom,
                 left + innerCorner,
                 bottom
@@ -2567,8 +2706,8 @@ private class RoundedCornerGripShape(private val topLeft: Boolean) : Shape {
             path.quadraticTo(left, bottom, left, bottom - innerCorner)
             path.cubicTo(
                 left,
-                bottom - height * 0.62f,
-                right - width * 0.62f,
+                bottom - height * 0.66f,
+                right - width * 0.66f,
                 top,
                 right,
                 top + innerCorner
