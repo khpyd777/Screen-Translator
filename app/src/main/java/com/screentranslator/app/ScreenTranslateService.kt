@@ -64,7 +64,7 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas as ComposeCanvas
-import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.padding
@@ -74,19 +74,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color as ComposeColor
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path as ComposePath
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.unit.Density
-import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
@@ -117,7 +112,6 @@ class ScreenTranslateService : Service() {
         private const val NOTIFICATION_ID = 19
         // Sample lightly and wait for a short stable interval before OCR.
         private const val FRAME_INTERVAL_MS = 40L
-        private const val GLASS_BACKDROP_FRAME_INTERVAL_MS = 33L
         private const val CAPTURE_DEBOUNCE_MS = 120L
         private const val CLEAN_CAPTURE_WATCHDOG_MS = 2_000L
         private const val FRAME_COMPARE_WATCHDOG_MS = 4_000L
@@ -181,11 +175,8 @@ class ScreenTranslateService : Service() {
     @Volatile private var lastPixelHash = Long.MIN_VALUE
     private var lastVisibleFrameHash = Long.MIN_VALUE
     private val translationTextViews = mutableMapOf<String, TextView>()
-    @Volatile private var latestGlassBackdrop: Bitmap? = null
     // Visual-only sampling remains active while OCR is intentionally paused for gestures.
     private var glassInteractionActive = false
-    private var glassBackdropCapturePending = false
-    private var lastGlassBackdropCaptureAt = 0L
     // Freeze OCR sampling while the user moves/resizes the capture window.
     private var geometryAdjusting = false
     private var lastRecognizedSignature: String? = null
@@ -492,7 +483,6 @@ class ScreenTranslateService : Service() {
             wm.updateViewLayout(currentFrame.root, currentFrame.rootParams)
             moveHandleParams?.let { headerOverlay?.let { view -> wm.updateViewLayout(view, it) } }
             resizeHandleParams?.let { resizeOverlay?.let { view -> wm.updateViewLayout(view, it) } }
-            latestGlassBackdrop?.let(currentFrame.outline::setBackdrop)
         } catch (error: Exception) {
             Log.e("ScreenTranslator", "Unable to reposition overlay after display rotation", error)
         }
@@ -525,7 +515,8 @@ class ScreenTranslateService : Service() {
         // the clean OCR frame is acquired by the scheduled capture callback.
         if (cleanCapturePending) return
         if (glassInteractionActive || geometryAdjusting) {
-            refreshGlassBackdropDuringInteraction(source)
+            // The decoration is pixel-transparent; drain frames without OCR during gestures.
+            try { source.acquireLatestImage()?.close() } catch (_: Exception) { }
             return
         }
         if (capturePending) {
@@ -707,8 +698,15 @@ class ScreenTranslateService : Service() {
         val frameOutline = FrameDecorationView(context = this)
         // The border is a separate top layer that exactly matches the translation container.
         // Its transparent centre reveals the unchanged translation layer underneath.
-        // The decorative rim follows the full translation-frame surface, not the inset text layer.
-        val outlineBounds = FrameLayout.LayoutParams(-1, -1)
+        // Extra transparent drawing margin lets the glow extend beyond the frame without
+        // moving its crisp perimeter inward or changing the translation/output bounds.
+        val rimGlowExtent = dp(5)
+        val outlineBounds = FrameLayout.LayoutParams(-1, -1).apply {
+            leftMargin = -rimGlowExtent
+            topMargin = -rimGlowExtent
+            rightMargin = -rimGlowExtent
+            bottomMargin = -rimGlowExtent
+        }
         surface.addView(frameOutline.view, outlineBounds)
 
         val availableWidth = (screenWidth - dp(32)).coerceAtLeast(1)
@@ -810,7 +808,6 @@ class ScreenTranslateService : Service() {
             wm.addView(moveHandle, headerParams)
             wm.addView(resize, resizeParams)
             updateHeaderStatus("识别系统已启动；圆角三角玻璃手柄可移动和缩放")
-            latestGlassBackdrop?.let(frameOutline::setBackdrop)
         } catch (error: Exception) {
             Log.e("ScreenTranslator", "Unable to add overlay windows", error)
             try { wm.removeView(root) } catch (_: Exception) { }
@@ -1006,100 +1003,6 @@ class ScreenTranslateService : Service() {
         Log.i("ScreenTranslator", "Geometry adjustment finished; fresh frame comparison enabled")
     }
 
-    /**
-     * Keep the glass optics live during move/resize without running OCR or translation.
-     * MediaProjection frames are sampled independently at up to ~30 fps.
-     */
-    private fun refreshGlassBackdropDuringInteraction(source: ImageReader) {
-        val now = SystemClock.elapsedRealtime()
-        if (glassBackdropCapturePending ||
-            now - lastGlassBackdropCaptureAt < GLASS_BACKDROP_FRAME_INTERVAL_MS
-        ) {
-            try { source.acquireLatestImage()?.close() } catch (_: Exception) { }
-            return
-        }
-
-        val activeFrame = frame
-        if (activeFrame == null || activeFrame.output.width < dp(80) || activeFrame.output.height < dp(60)) {
-            try { source.acquireLatestImage()?.close() } catch (_: Exception) { }
-            return
-        }
-
-        val image = try {
-            source.acquireLatestImage()
-        } catch (error: Exception) {
-            Log.w("ScreenTranslator", "Unable to acquire a live glass frame", error)
-            null
-        } ?: return
-
-        // getLocationOnScreen includes translation. During resize the child keeps its
-        // measured size, so apply the parent surface scale to the live capture rectangle.
-        val location = IntArray(2)
-        activeFrame.output.getLocationOnScreen(location)
-        val scaleX = activeFrame.surface.scaleX.takeIf { it.isFinite() && it > 0f } ?: 1f
-        val scaleY = activeFrame.surface.scaleY.takeIf { it.isFinite() && it > 0f } ?: 1f
-        val region = CaptureRegion(
-            left = location[0],
-            top = location[1],
-            width = (activeFrame.output.width * scaleX).roundToInt().coerceAtLeast(1),
-            height = (activeFrame.output.height * scaleY).roundToInt().coerceAtLeast(1)
-        )
-
-        lastGlassBackdropCaptureAt = now
-        glassBackdropCapturePending = true
-        scope.launch(Dispatchers.Default) {
-            var crop: Bitmap? = null
-            try {
-                val captured = imageToBackdropBitmap(image, region)
-                crop = captured
-                if (captured.width >= 80 && captured.height >= 60) refreshGlassBackdrop(captured)
-            } catch (error: Exception) {
-                Log.w("ScreenTranslator", "Live glass backdrop refresh failed", error)
-            } finally {
-                try { image.close() } catch (_: Exception) { }
-                crop?.let { if (!it.isRecycled) it.recycle() }
-                withContext(Dispatchers.Main.immediate) {
-                    glassBackdropCapturePending = false
-                }
-            }
-        }
-    }
-
-    private fun refreshGlassBackdrop(source: Bitmap) {
-        val maximumDimension = 960
-        val scale = min(1f, maximumDimension.toFloat() / max(source.width, source.height).coerceAtLeast(1))
-        val targetWidth = (source.width * scale).toInt().coerceAtLeast(1)
-        val targetHeight = (source.height * scale).toInt().coerceAtLeast(1)
-        val snapshot = try {
-            if (targetWidth == source.width && targetHeight == source.height) {
-                source.copy(Bitmap.Config.ARGB_8888, false)
-            } else {
-                Bitmap.createScaledBitmap(source, targetWidth, targetHeight, true)
-            }
-        } catch (error: Exception) {
-            Log.w("ScreenTranslator", "Unable to prepare the liquid-glass backdrop", error)
-            return
-        }
-        mainHandler.post {
-            val activeFrame = frame
-            if (activeFrame == null) {
-                snapshot.recycle()
-                return@post
-            }
-            val previous = latestGlassBackdrop
-            latestGlassBackdrop = snapshot
-            activeFrame.outline.setBackdrop(snapshot)
-            previous?.let { old ->
-                if (old !== snapshot && !old.isRecycled) {
-                    // Let the hardware renderer finish any frame that still references the old shader input.
-                    mainHandler.postDelayed({
-                        if (!old.isRecycled) old.recycle()
-                    }, 600L)
-                }
-            }
-        }
-    }
-
     private fun installMoveDrag(
         handle: View,
         body: View,
@@ -1128,7 +1031,6 @@ class ScreenTranslateService : Service() {
                     appliedDx = 0
                     appliedDy = 0
                     glassInteractionActive = true
-                    lastGlassBackdropCaptureAt = 0L
                     animateSlimePress(handle, true)
                     true
                 }
@@ -1226,7 +1128,6 @@ class ScreenTranslateService : Service() {
                     body.scaleX = 1f
                     body.scaleY = 1f
                     glassInteractionActive = true
-                    lastGlassBackdropCaptureAt = 0L
                     animateSlimePress(handle, true)
                     true
                 }
@@ -1330,7 +1231,6 @@ class ScreenTranslateService : Service() {
                 return@launch
             }
 
-            refreshGlassBackdrop(cropped)
             Log.i("ScreenTranslator", "Captured OCR crop=${cropped.width}x${cropped.height} region=$region")
             val pixelHash = quickFrameHash(cropped)
             if (pixelHash == lastPixelHash) {
@@ -2282,47 +2182,6 @@ class ScreenTranslateService : Service() {
         }
     }
 
-    /**
-     * Compact RGBA crop path for live glass frames. OCR keeps using imageToCropBitmap()
-     * unchanged; this method copies only the active frame rectangle.
-     */
-    private fun imageToBackdropBitmap(image: Image, region: CaptureRegion): Bitmap {
-        val plane = image.planes.firstOrNull() ?: return imageToCropBitmap(image, region)
-        val pixelStride = plane.pixelStride
-        if (pixelStride != 4) return imageToCropBitmap(image, region)
-
-        val buffer = plane.buffer.duplicate()
-        val left = region.left.coerceIn(0, image.width - 1)
-        val top = region.top.coerceIn(0, image.height - 1)
-        val width = region.width.coerceIn(1, image.width - left)
-        val height = region.height.coerceIn(1, image.height - top)
-        val rowBytes = width * pixelStride
-        val packedSize = rowBytes.toLong() * height.toLong()
-        if (packedSize <= 0L || packedSize > 64L * 1024L * 1024L) {
-            return imageToCropBitmap(image, region)
-        }
-
-        val packed = ByteArray(packedSize.toInt())
-        val base = buffer.position()
-        for (row in 0 until height) {
-            val sourceOffset = base + (top + row) * plane.rowStride + left * pixelStride
-            if (sourceOffset < 0 || sourceOffset + rowBytes > buffer.limit()) {
-                return imageToCropBitmap(image, region)
-            }
-            buffer.position(sourceOffset)
-            buffer.get(packed, row * rowBytes, rowBytes)
-        }
-
-        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-        try {
-            bitmap.copyPixelsFromBuffer(java.nio.ByteBuffer.wrap(packed))
-            return bitmap
-        } catch (error: Exception) {
-            bitmap.recycle()
-            throw error
-        }
-    }
-
     private fun imageToCropBitmap(image: Image, region: CaptureRegion): Bitmap {
         val plane = image.planes[0]
         val buffer = plane.buffer
@@ -2358,7 +2217,6 @@ class ScreenTranslateService : Service() {
         paused.set(true)
         geometryAdjusting = false
         glassInteractionActive = false
-        glassBackdropCapturePending = false
         frameCompareWatchdog?.let { mainHandler.removeCallbacks(it) }
         frameCompareWatchdog = null
         frameCompareGeneration += 1L
@@ -2424,8 +2282,6 @@ class ScreenTranslateService : Service() {
         resizeOverlay = null
         frameComposeOwner?.destroy()
         frameComposeOwner = null
-        latestGlassBackdrop?.let { if (!it.isRecycled) it.recycle() }
-        latestGlassBackdrop = null
         super.onDestroy()
     }
 
@@ -2456,10 +2312,10 @@ private class CornerGripView(
 
 /**
  * Independent transparent decoration layer above the unchanged translation surface.
- * The frame is one glowing outline; only the two corner controls sample the underlying screen.
+ * No screenshot is sampled or painted here. The only surfaces are one outer rim and two
+ * rounded triangular controls; the centre remains completely untouched.
  */
 private class FrameDecorationView(context: Context) {
-    private val backdropImage = mutableStateOf<ImageBitmap?>(null)
     private val moveGripPressed = mutableStateOf(false)
     private val resizeGripPressed = mutableStateOf(false)
 
@@ -2471,23 +2327,24 @@ private class FrameDecorationView(context: Context) {
         setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
         setContent {
             BoxWithConstraints(Modifier.fillMaxSize()) {
-                val density = LocalDensity.current
-                val frameWidthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
-                val frameHeightPx = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
-                val blurRadiusPx = with(density) { 3.dp.toPx() }
+                val glowExtent = 5.dp
 
-                // Soft halo under the single perimeter. The centre is never painted.
+                // The blur is drawn into an expanded view, so it is no longer cut off at
+                // the same bounds as the border. It blurs the one perimeter, not the centre.
                 ComposeCanvas(
                     Modifier.fillMaxSize().graphicsLayer {
+                        clip = false
                         renderEffect = android.graphics.RenderEffect.createBlurEffect(
-                            blurRadiusPx, blurRadiusPx, android.graphics.Shader.TileMode.DECAL
+                            4.5f * density,
+                            4.5f * density,
+                            android.graphics.Shader.TileMode.DECAL
                         ).asComposeRenderEffect()
                     }
                 ) {
-                    drawFrameRim(glowOnly = true)
+                    drawFrameRim(glowExtent.toPx(), glowOnly = true)
                 }
                 ComposeCanvas(Modifier.fillMaxSize()) {
-                    drawFrameRim(glowOnly = false)
+                    drawFrameRim(glowExtent.toPx(), glowOnly = false)
                 }
 
                 val moveScale by animateFloatAsState(
@@ -2507,31 +2364,33 @@ private class FrameDecorationView(context: Context) {
                     label = "resize-triangle-press"
                 )
 
-                // The visible button is the rounded triangle itself: no circular base, no glyph.
+                // These Canvas shapes are the buttons themselves. No circle, capsule or icon.
                 ComposeCanvas(
-                    Modifier.align(Alignment.TopStart).size(64.dp).graphicsLayer {
-                        scaleX = moveScale
-                        scaleY = moveScale
-                        transformOrigin = TransformOrigin(0f, 0f)
-                    }
+                    Modifier.align(Alignment.TopStart)
+                        .padding(start = glowExtent, top = glowExtent)
+                        .size(64.dp)
+                        .graphicsLayer {
+                            scaleX = moveScale
+                            scaleY = moveScale
+                            transformOrigin = TransformOrigin(0f, 0f)
+                        }
                 ) {
-                    drawCornerTriangle(backdropImage.value, frameWidthPx, frameHeightPx, topLeft = true)
+                    drawCornerTriangle(topLeft = true)
                 }
                 ComposeCanvas(
-                    Modifier.align(Alignment.BottomEnd).size(64.dp).graphicsLayer {
-                        scaleX = resizeScale
-                        scaleY = resizeScale
-                        transformOrigin = TransformOrigin(1f, 1f)
-                    }
+                    Modifier.align(Alignment.BottomEnd)
+                        .padding(end = glowExtent, bottom = glowExtent)
+                        .size(64.dp)
+                        .graphicsLayer {
+                            scaleX = resizeScale
+                            scaleY = resizeScale
+                            transformOrigin = TransformOrigin(1f, 1f)
+                        }
                 ) {
-                    drawCornerTriangle(backdropImage.value, frameWidthPx, frameHeightPx, topLeft = false)
+                    drawCornerTriangle(topLeft = false)
                 }
             }
         }
-    }
-
-    fun setBackdrop(bitmap: Bitmap?) {
-        backdropImage.value = bitmap?.takeUnless { it.isRecycled }?.asImageBitmap()
     }
 
     fun setGripPressed(topLeft: Boolean, pressed: Boolean) {
@@ -2539,49 +2398,47 @@ private class FrameDecorationView(context: Context) {
     }
 }
 
-/** One crisp outer edge and a soft halo behind it; no interior stroke or glass fill. */
-private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawFrameRim(glowOnly: Boolean) {
-    val inset = 0.75.dp.toPx()
+/** Draw a single outer perimeter. The soft halo follows the same path as the crisp edge. */
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawFrameRim(
+    glowExtent: Float,
+    glowOnly: Boolean
+) {
     val radius = 12.dp.toPx()
-    val bounds = ComposeSize(
-        (size.width - inset * 2f).coerceAtLeast(0f),
-        (size.height - inset * 2f).coerceAtLeast(0f)
+    val borderSize = ComposeSize(
+        (size.width - glowExtent * 2f).coerceAtLeast(0f),
+        (size.height - glowExtent * 2f).coerceAtLeast(0f)
     )
+    val borderOrigin = Offset(glowExtent, glowExtent)
     if (glowOnly) {
         drawRoundRect(
-            color = ComposeColor(0xFF8FDFFF).copy(alpha = 0.48f),
-            topLeft = Offset(inset, inset),
-            size = bounds,
+            color = ComposeColor(0xFF8EDFFF).copy(alpha = 0.78f),
+            topLeft = borderOrigin,
+            size = borderSize,
             cornerRadius = CornerRadius(radius, radius),
-            style = Stroke(width = 1.8.dp.toPx())
+            style = Stroke(width = 1.3.dp.toPx())
         )
     } else {
         drawRoundRect(
             brush = Brush.linearGradient(
                 colors = listOf(
-                    ComposeColor.White.copy(alpha = 0.76f),
-                    ComposeColor(0xFF91DFFF).copy(alpha = 0.52f),
-                    ComposeColor.White.copy(alpha = 0.62f),
-                    ComposeColor(0xFF7CCFFF).copy(alpha = 0.50f)
+                    ComposeColor.White.copy(alpha = 0.90f),
+                    ComposeColor(0xFF9BE8FF).copy(alpha = 0.78f),
+                    ComposeColor.White.copy(alpha = 0.86f),
+                    ComposeColor(0xFF8DDCFF).copy(alpha = 0.76f)
                 ),
-                start = Offset.Zero,
-                end = Offset(size.width, size.height)
+                start = borderOrigin,
+                end = Offset(size.width - glowExtent, size.height - glowExtent)
             ),
-            topLeft = Offset(inset, inset),
-            size = bounds,
+            topLeft = borderOrigin,
+            size = borderSize,
             cornerRadius = CornerRadius(radius, radius),
-            style = Stroke(width = 1.05.dp.toPx())
+            style = Stroke(width = 1.1.dp.toPx())
         )
     }
 }
 
-/** Draw the exact backdrop pixels below a true rounded triangle, preserving their orientation. */
-private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawCornerTriangle(
-    image: ImageBitmap?,
-    frameWidthPx: Float,
-    frameHeightPx: Float,
-    topLeft: Boolean
-) {
+/** The button itself is a translucent rounded triangle, with two legs against the frame edge. */
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawCornerTriangle(topLeft: Boolean) {
     val path = roundedCornerTrianglePath(
         bounds = size,
         side = 46.dp.toPx(),
@@ -2589,60 +2446,30 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawCornerTriangle(
         topLeft = topLeft,
         cornerRadius = 4.5.dp.toPx()
     )
-
-    if (image != null && image.width > 0 && image.height > 0) {
-        val sourceWidth = (image.width * size.width / frameWidthPx)
-            .roundToInt().coerceIn(1, image.width)
-        val sourceHeight = (image.height * size.height / frameHeightPx)
-            .roundToInt().coerceIn(1, image.height)
-        val shiftX = 1.coerceAtMost((image.width - sourceWidth).coerceAtLeast(0))
-        val shiftY = 1.coerceAtMost((image.height - sourceHeight).coerceAtLeast(0))
-        val sourceLeft = if (topLeft) shiftX
-            else (image.width - sourceWidth - shiftX).coerceIn(0, image.width - sourceWidth)
-        val sourceTop = if (topLeft) shiftY
-            else (image.height - sourceHeight - shiftY).coerceIn(0, image.height - sourceHeight)
-
-        clipPath(path) {
-            drawImage(
-                image = image,
-                srcOffset = IntOffset(sourceLeft, sourceTop),
-                srcSize = IntSize(sourceWidth, sourceHeight),
-                dstOffset = IntOffset.Zero,
-                dstSize = IntSize(
-                    size.width.roundToInt().coerceAtLeast(1),
-                    size.height.roundToInt().coerceAtLeast(1)
-                )
-            )
-            drawRect(color = ComposeColor.White.copy(alpha = 0.075f))
-            drawRect(
-                brush = Brush.linearGradient(
-                    colors = listOf(
-                        ComposeColor.White.copy(alpha = 0.12f),
-                        ComposeColor(0xFF8EDFFF).copy(alpha = 0.045f),
-                        ComposeColor.Transparent
-                    ),
-                    start = if (topLeft) Offset.Zero else Offset(size.width, size.height),
-                    end = if (topLeft) Offset(size.width, size.height) else Offset.Zero
-                )
-            )
-        }
-    } else {
-        clipPath(path) { drawRect(color = ComposeColor.White.copy(alpha = 0.10f)) }
-    }
-
-    // Broad low-opacity edge light plus one crisp contour; both follow the triangle, never a circle.
     drawPath(
         path = path,
-        color = ComposeColor(0xFF86DFFF).copy(alpha = 0.22f),
+        brush = Brush.linearGradient(
+            colors = listOf(
+                ComposeColor.White.copy(alpha = 0.18f),
+                ComposeColor(0xFFB6EFFF).copy(alpha = 0.11f),
+                ComposeColor(0xFF79CFFF).copy(alpha = 0.07f)
+            ),
+            start = if (topLeft) Offset.Zero else Offset(size.width, size.height),
+            end = if (topLeft) Offset(size.width, size.height) else Offset.Zero
+        )
+    )
+    drawPath(
+        path = path,
+        color = ComposeColor(0xFF8EDFFF).copy(alpha = 0.30f),
         style = Stroke(width = 3.5.dp.toPx())
     )
     drawPath(
         path = path,
         brush = Brush.linearGradient(
             colors = listOf(
-                ComposeColor.White.copy(alpha = 0.88f),
-                ComposeColor(0xFF9AE8FF).copy(alpha = 0.66f),
-                ComposeColor.White.copy(alpha = 0.72f)
+                ComposeColor.White.copy(alpha = 0.96f),
+                ComposeColor(0xFFA8EAFF).copy(alpha = 0.82f),
+                ComposeColor.White.copy(alpha = 0.88f)
             ),
             start = if (topLeft) Offset.Zero else Offset(size.width, size.height),
             end = if (topLeft) Offset(size.width, size.height) else Offset.Zero
@@ -2651,7 +2478,7 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawCornerTriangle(
     )
 }
 
-/** Rounded right triangle with its two legs aligned to the outer frame edges. */
+/** Rounded right triangle: two legs attach to the frame edges and the diagonal faces inward. */
 private fun roundedCornerTrianglePath(
     bounds: ComposeSize,
     side: Float,
@@ -2665,9 +2492,17 @@ private fun roundedCornerTrianglePath(
     val bottom = (bounds.height - edgeInset).coerceAtLeast(top + 1f)
     val limitedSide = side.coerceAtMost(min(right - left, bottom - top))
     val vertices = if (topLeft) {
-        listOf(Offset(left, top), Offset(left + limitedSide, top), Offset(left, top + limitedSide))
+        listOf(
+            Offset(left, top),
+            Offset(left + limitedSide, top),
+            Offset(left, top + limitedSide)
+        )
     } else {
-        listOf(Offset(right, bottom), Offset(right - limitedSide, bottom), Offset(right, bottom - limitedSide))
+        listOf(
+            Offset(right, bottom),
+            Offset(right - limitedSide, bottom),
+            Offset(right, bottom - limitedSide)
+        )
     }
     val radii = floatArrayOf(cornerRadius * 1.15f, cornerRadius, cornerRadius)
 
