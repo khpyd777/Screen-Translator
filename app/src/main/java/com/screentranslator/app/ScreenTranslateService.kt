@@ -724,7 +724,9 @@ class ScreenTranslateService : Service() {
             gravity = Gravity.TOP or Gravity.LEFT
             x = 0
             y = 0
-            this.alpha = frameParams.alpha
+            // Keep full-screen NOT_TOUCHABLE overlay opacity below Android's 0.8
+            // obscuring-touch threshold so taps outside the triangle handles pass through.
+            this.alpha = min(frameParams.alpha, 0.78f)
         }
 
         val gripSize = dp(36)
@@ -993,7 +995,12 @@ class ScreenTranslateService : Service() {
             (headerOverlay as? CornerGripView)?.setBackdrop(snapshot, sampleWidth, sampleHeight)
             (resizeOverlay as? CornerGripView)?.setBackdrop(snapshot, sampleWidth, sampleHeight)
             previous?.let { old ->
-                if (old !== snapshot && !old.isRecycled) old.recycle()
+                if (old !== snapshot && !old.isRecycled) {
+                    // Let the hardware renderer finish any frame that still references the old shader input.
+                    mainHandler.postDelayed({
+                        if (!old.isRecycled) old.recycle()
+                    }, 600L)
+                }
             }
         }
     }
@@ -2551,7 +2558,7 @@ private class GlassFrameOutlineView(context: Context) : View(context) {
     }
 }
 
-data class TranslationFrame(
+private data class TranslationFrame(
     val root: FrameLayout,
     val output: FrameLayout,
     val params: WindowManager.LayoutParams,
