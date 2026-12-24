@@ -771,6 +771,9 @@ class ScreenTranslateService : Service() {
             wm.addView(root, rootParams)
             wm.addView(moveHandle, headerParams)
             wm.addView(resize, resizeParams)
+            surface.postOnAnimation {
+                syncGripWindowsToSurface(surface, moveHandle, headerParams, resize, resizeParams)
+            }
             updateHeaderStatus("识别系统已启动；圆角三角玻璃手柄可移动和缩放")
         } catch (error: Exception) {
             Log.e("ScreenTranslator", "Unable to add overlay windows", error)
@@ -815,6 +818,28 @@ class ScreenTranslateService : Service() {
         touchY: Float = 0.5f
     ) {
         (view as? CornerGripView)?.setGripPressed(pressed, touchX, touchY)
+    }
+
+    private fun syncGripWindowsToSurface(
+        surface: View,
+        moveHandle: View,
+        moveParams: WindowManager.LayoutParams,
+        resizeHandle: View,
+        resizeParams: WindowManager.LayoutParams
+    ) {
+        if (surface.width <= 0 || surface.height <= 0) return
+        val location = IntArray(2)
+        surface.getLocationOnScreen(location)
+        moveParams.x = location[0]
+        moveParams.y = location[1]
+        resizeParams.x = location[0] + surface.width - resizeParams.width
+        resizeParams.y = location[1] + surface.height - resizeParams.height
+        try {
+            wm.updateViewLayout(moveHandle, moveParams)
+            wm.updateViewLayout(resizeHandle, resizeParams)
+        } catch (error: Exception) {
+            Log.w("ScreenTranslator", "Unable to align corner controls", error)
+        }
     }
 
     private fun armFrameCompareWatchdog(generation: Long) {
@@ -1029,15 +1054,10 @@ class ScreenTranslateService : Service() {
                         resizeHandle.translationX = 0f
                         resizeHandle.translationY = 0f
 
-                        headerParams.x = bodyParams.x
-                        headerParams.y = bodyParams.y
-                        resizeParams.x = bodyParams.x + bodyParams.width - resizeParams.width
-                        resizeParams.y = bodyParams.y + bodyParams.height - resizeParams.height
-                        try {
-                            wm.updateViewLayout(header, headerParams)
-                            wm.updateViewLayout(resizeHandle, resizeParams)
-                        } catch (_: Exception) { }
-                        body.postOnAnimation { finishGeometryAdjustment() }
+                        body.postOnAnimation {
+                            syncGripWindowsToSurface(body, header, headerParams, resizeHandle, resizeParams)
+                            finishGeometryAdjustment()
+                        }
                     }
                     true
                 }
@@ -1122,15 +1142,11 @@ class ScreenTranslateService : Service() {
                         handle.translationX = 0f
                         handle.translationY = 0f
 
-                        resizeParams.x = bodyParams.x + previewW - resizeParams.width
-                        resizeParams.y = bodyParams.y + previewH - resizeParams.height
-                        try {
-                            wm.updateViewLayout(handle, resizeParams)
-                        } catch (_: Exception) { }
-                        // Header stays attached to the unchanged top-left corner.
+                        // Re-anchor both controls from the committed frame's measured screen bounds.
                         header.translationX = 0f
                         header.translationY = 0f
                         body.postOnAnimation {
+                            syncGripWindowsToSurface(body, header, headerParams, handle, resizeParams)
                             finishGeometryAdjustment()
                         }
                     }
