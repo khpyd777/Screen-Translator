@@ -1,3 +1,12 @@
+## v3.0.0 Glasmio 特别版（versionCode 300）
+
+- 从正式版 v2.7.2 的 main 提交 `47f89e6a0b5e79cf50f02942c036c89203cd89b4` 单独复制到分支 `special/glasmio-3.0.0`；不修改或覆盖 main。
+- 左上移动键和右下缩放键恢复使用 Glasmio GlassSurface、圆角三角裁切及 GlassPressHighlight 按压反馈。
+- 外框单线继续使用原生 Android Canvas 绘制；两个独立原生触摸窗口继续负责拖动与缩放事件。
+- 保留 v2.7.2 按屏幕绝对坐标同步两个触摸窗口的实现。
+- 使用独立 applicationId `com.screentranslator.app.glasmio`，可与正式版同时安装；不修改 OCR、语言识别、英文／日文→中文翻译逻辑。
+- Android versionName 为 3.0.0，versionCode 为 300。
+
 ## v2.7.2 (versionCode 68)
 
 - 修复上一版移动时按键向左偏移的问题：移动和缩放预览不再把外框局部布局坐标当作全屏坐标；每帧直接读取外框 View 的 getLocationOnScreen()，以屏幕绝对坐标更新两个独立触摸窗口。

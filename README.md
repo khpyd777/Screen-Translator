@@ -1,56 +1,20 @@
-# 屏幕翻译器（Screen Translator）
+# 屏幕翻译器 Glasmio 特别版（Screen Translator Glasmio Edition）
 
-Android 原生 Kotlin 屏幕翻译应用。仅保留在线翻译，支持英文→简体中文与日文→简体中文。
+这是与正式版并行安装的独立特别版，基于 v2.7.2 建立于分支 `special/glasmio-3.0.0`。此分支不会合并或覆盖正式版 `main`。
 
-当前版本：**v2.7.2**（versionCode 68）
+当前版本：**v3.0.0**（versionCode 300）
 
-## 运行要求
+特别版使用独立 applicationId：`com.screentranslator.app.glasmio`，因此可以与正式版 `com.screentranslator.app` 同时安装。主界面继续使用 Glasmio；悬浮翻译框保留原生透明边框，左上移动和右下缩放三角按键单独使用 Glasmio GlassSurface 与按压高光。
 
-- 最低 Android 版本：Android 14（API 34）。此限制是为了确保在受支持设备上使用完整 AGSL 折射与着色器材质，不提供 Android 13 及以下的简化玻璃降级模式。
-- 编译环境：JDK 21、Gradle 9.6.0、Android SDK 37.1。
+基础移动／缩放及 v2.7.2 的屏幕绝对坐标同步、OCR、语言识别和在线翻译流程均沿用分支起点。该版本专门用于验证 Glasmio 悬浮窗口材质与 Compose 生命周期，不代表已通过实机稳定性验证。
 
-## 功能
+## 构建
 
-- 只使用在线翻译，Google 轻量翻译接口优先，MyMemory 作为备用；网络请求失败时会在画面不变的情况下自动重试最多 3 次；OCR 截图时会短暂隐藏译文字层，避免 OCR 把自己的中文译文误当成原文。
-- 主界面接入 Glasmio 0.1.7 液态玻璃框架：背景可在纯黑与纯白之间切换，右上角太阳／月亮按钮切换并记住选择；玻璃面板、语言选择、操作按钮和滑块使用 Glasmio 材质。
-- 桌面图标采用用户上传的单张 582×659 PNG，通过 Android 自适应图标安全边距适配圆形和圆角桌面遮罩。
-- 所有可点击按钮统一使用柔和胶囊式按压动效：触碰时轻微横向舒展、纵向压缩并扩散浅色高光，松开后弹性回位；语言选项静止时仍保持透明。
-- “当前状态”保持紧凑文字行。
-- 悬浮翻译框中心完全透明，外框只绘制一条收在边界内的半透明细线；边框跟随框体移动与缩放实时更新，不增加内框或外扩光晕。
-- 左上角移动键和右下角缩放键采用原生 Android Canvas 绘制的圆角玻璃三角形；每个控制柄由同一个 View 同时绘制外观并接收触摸，按下时扩散柔和透明高光。
-- 画面变化检测目标约 25 次/秒，稳定等待缩短至 120ms；OCR 确认新文字后立即清除旧译文。
-- OCR 按自然行距区分段落：文章的连续换行合并为一个长段落，明显空隙处另起一段；普通短句分别翻译，明显分开的词条也各自显示为独立译文块。每块保留原文位置、独立圆角白底和默认 70% 透明度。
-- 译文白底宽度随文字内容自适应；短句不再铺满右侧剩余区域，长句仍会在翻译框可用宽度内自动换行。
-- 运行中调整“译文白底覆盖透明度”会立即更新屏幕上已有译文，不需要停止或重新启动翻译。
-- 主界面采用高透明度流光液态玻璃，新增默认 85% 的液态玻璃透明度调节。
-- 按钮内部不绘制圆圈、长条、亮线或圆角装饰块；短按和长按都会让整颗玻璃按钮横向摊开并轻微压扁，松开后像水滴一样弹性回缩，保留外缘自然反射。
-- 单次 OCR 漏识别时先执行复核，降低译文闪烁。
-- 移动／缩放期间保留现有译文并暂停 OCR；缩放预览使用硬件 View 变换，结束时才提交一次布局，避免每帧重排译文和反复更新悬浮窗口。
+- Android applicationId：`com.screentranslator.app.glasmio`
+- versionName：`3.0.0`
+- versionCode：`300`
+- 分支：`special/glasmio-3.0.0`
+- 最低 Android：14（API 34）
+- 构建：JDK 21、Gradle 9.6.0、Android SDK 37.1
+- Release 使用仓库现有永久签名 secrets。
 
-## 使用步骤
-
-1. 安装 APK，允许“显示在其他应用上层”。
-2. 选择英文或日文作为原文语言。
-3. 确保手机有网络连接。
-4. 点击“开始实时翻译”，并允许系统屏幕录制。
-5. 拖动左上角圆角玻璃三角形移动翻译框；拖动右下角三角形调整大小。
-6. 使用“译文白底覆盖透明度”滑杆调整译文下方白色背景的可见度；此设置不影响悬浮框边框。
-
-## GitHub Actions 构建
-
-仅提交到 main 分支会自动运行 Build Android APK；构建使用 JDK 21、Gradle 9.6.0 与 Android SDK 37.1，并且必须使用仓库中配置的长期 Release 签名密钥。缺少任一签名 Secret 时构建会直接失败，不会生成未签名或临时 Debug APK。
-
-首次启用长期签名时，请在 GitHub 仓库 Settings → Secrets and variables → Actions 中添加以下四个 Repository secrets：
-- `ANDROID_KEYSTORE_BASE64`：签名包内 `keystore-base64.txt` 的整行内容。
-- `ANDROID_KEYSTORE_PASSWORD`：签名包内 `signing-credentials.txt` 的 Store password。
-- `ANDROID_KEY_ALIAS`：签名包内的 Alias。
-- `ANDROID_KEY_PASSWORD`：签名包内的 Key password。
-
-四项 Secrets 配齐后，Actions 会构建 `ScreenTranslator-release-apk`，该 APK 使用固定密钥签名，后续更新必须一直使用同一密钥。缺少任一项时构建直接失败；不要把 JKS 或密码提交到仓库。
-
-
-## 桌面图标原图素材
-
-- 单张原图放置路径：`app/src/main/res/drawable-nodpi/ic_launcher.png`。
-- 可先放入 582×659 PNG 原图；后续接入桌面图标时会等比例适配到 Android 图标安全区域，不要求手动制作多种密度尺寸。
-- 图片已接入自适应桌面图标；不需要再制作多种密度尺寸。

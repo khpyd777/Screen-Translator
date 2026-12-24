@@ -14,11 +14,11 @@ android {
         version = release(37) { minorApiLevel = 1 }
     }
     defaultConfig {
-        applicationId = "com.screentranslator.app"
+        applicationId = "com.screentranslator.app.glasmio"
         minSdk = 34
         targetSdk = 35
-        versionCode = 68
-        versionName = "2.7.2"
+        versionCode = 300
+        versionName = "3.0.0"
     }
     signingConfigs {
         create("release") {
