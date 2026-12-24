@@ -423,15 +423,16 @@ class ScreenTranslateService : Service() {
             params.y = params.y.coerceIn(topInset, maxY)
         }
 
-        currentFrame.surfaceParams.width = params.width
-        currentFrame.surfaceParams.height = params.height
-        currentFrame.surfaceParams.leftMargin = params.x
-        currentFrame.surfaceParams.topMargin = params.y
+        val surfaceLayout = currentFrame.surface.layoutParams as FrameLayout.LayoutParams
+        surfaceLayout.width = params.width
+        surfaceLayout.height = params.height
+        surfaceLayout.leftMargin = params.x
+        surfaceLayout.topMargin = params.y
         currentFrame.surface.translationX = 0f
         currentFrame.surface.translationY = 0f
         currentFrame.surface.scaleX = 1f
         currentFrame.surface.scaleY = 1f
-        currentFrame.surface.layoutParams = currentFrame.surfaceParams
+        currentFrame.surface.layoutParams = surfaceLayout
 
         currentFrame.rootParams.width = screenWidth
         currentFrame.rootParams.height = screenHeight
@@ -764,7 +765,7 @@ class ScreenTranslateService : Service() {
         overlay = root
         headerOverlay = moveHandle
         resizeOverlay = resize
-        frame = TranslationFrame(root, output, frameParams, surface, surfaceParams, frameOutline, rootParams)
+        frame = TranslationFrame(root, output, frameParams, surface, frameOutline, rootParams)
 
         try {
             wm.addView(root, rootParams)
@@ -2563,7 +2564,6 @@ private data class TranslationFrame(
     val output: FrameLayout,
     val params: WindowManager.LayoutParams,
     val surface: FrameLayout,
-    val surfaceParams: FrameLayout.LayoutParams,
     val outline: GlassFrameOutlineView,
     val rootParams: WindowManager.LayoutParams
 )
