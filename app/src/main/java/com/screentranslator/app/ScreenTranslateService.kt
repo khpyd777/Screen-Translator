@@ -2333,7 +2333,6 @@ private class GlasmioFrameView(
         setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
         setContent {
             GlasmioTheme(isDark = darkAppearance) {
-                val image = backdropImage.value
                 BoxWithConstraints(
                     Modifier
                         .fillMaxSize()
@@ -2346,7 +2345,7 @@ private class GlasmioFrameView(
                     val gripInsetPx = with(density) { 1.dp.toPx() }
 
                     val frameBackdrop = rememberCanvasBackdrop {
-                        image?.let { bitmap ->
+                        backdropImage.value?.let { bitmap ->
                             drawImage(bitmap, dstSize = IntSize(
                                 size.width.roundToInt().coerceAtLeast(1),
                                 size.height.roundToInt().coerceAtLeast(1)
@@ -2354,7 +2353,7 @@ private class GlasmioFrameView(
                         }
                     }
                     val topLeftBackdrop = rememberCanvasBackdrop {
-                        image?.let { bitmap ->
+                        backdropImage.value?.let { bitmap ->
                             val sourceWidth = (bitmap.width * gripSizePx / frameWidthPx).roundToInt().coerceIn(1, bitmap.width)
                             val sourceHeight = (bitmap.height * gripSizePx / frameHeightPx).roundToInt().coerceIn(1, bitmap.height)
                             val sourceLeft = (bitmap.width * gripInsetPx / frameWidthPx).roundToInt().coerceIn(0, bitmap.width - sourceWidth)
@@ -2368,7 +2367,7 @@ private class GlasmioFrameView(
                         }
                     }
                     val bottomRightBackdrop = rememberCanvasBackdrop {
-                        image?.let { bitmap ->
+                        backdropImage.value?.let { bitmap ->
                             val sourceWidth = (bitmap.width * gripSizePx / frameWidthPx).roundToInt().coerceIn(1, bitmap.width)
                             val sourceHeight = (bitmap.height * gripSizePx / frameHeightPx).roundToInt().coerceIn(1, bitmap.height)
                             val sourceLeft = (bitmap.width - sourceWidth - (bitmap.width * gripInsetPx / frameWidthPx).roundToInt())
