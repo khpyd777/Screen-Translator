@@ -23,6 +23,8 @@ import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -67,6 +69,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -90,6 +94,39 @@ import io.github.neoruaa.glasmio.core.*
 import io.github.neoruaa.glasmio.glass.*
 import io.github.neoruaa.glasmio.icons.SfIcon
 import io.github.neoruaa.glasmio.ui.*
+
+/**
+ * Observe a GlasmioSlider drag without consuming pointer events.
+ * A distant tap remains a spring-animated value change; once movement passes touch slop,
+ * the displayed thumb snaps to the finger so direct dragging stays immediate.
+ */
+private fun Modifier.observeSliderDragging(onDragging: (Boolean) -> Unit): Modifier =
+    pointerInput(Unit) {
+        awaitEachGesture {
+            val down = awaitFirstDown(
+                requireUnconsumed = false,
+                pass = PointerEventPass.Initial
+            )
+            var dragging = false
+            try {
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                    if (!change.pressed) break
+
+                    val dx = change.position.x - down.position.x
+                    val dy = change.position.y - down.position.y
+                    val slop = viewConfiguration.touchSlop
+                    if (!dragging && dx * dx + dy * dy > slop * slop) {
+                        dragging = true
+                        onDragging(true)
+                    }
+                }
+            } finally {
+                onDragging(false)
+            }
+        }
+    }
 
 @Composable
 private fun ink(): Color = MaterialTheme.colorScheme.onSurface
@@ -298,6 +335,7 @@ private fun TranslatorHome(activity: MainActivity) {
                             )
                         }
                         GlasmioSlider(
+                            modifier = Modifier.observeSliderDragging { translationOpacitySliderDragging = it },
                             backdrop = LocalGlassBackdrop.current,
                             value = displayedTranslationBackgroundOpacity,
                             onValueChange = {
@@ -309,8 +347,7 @@ private fun TranslatorHome(activity: MainActivity) {
                                         .putExtra(ScreenTranslateService.EXTRA_TRANSLATION_BACKGROUND_OPACITY, it)
                                 )
                             },
-                            valueRange = 0f..1f,
-                            onDragStateChange = { translationOpacitySliderDragging = it }
+                            valueRange = 0f..1f
                         )
                         Text("调整译文下方白色底层的不透明度；默认 70%，不影响悬浮框边框。", color = muted(), fontSize = 10.sp)
                     }
@@ -329,14 +366,14 @@ private fun TranslatorHome(activity: MainActivity) {
                             )
                         }
                         GlasmioSlider(
+                            modifier = Modifier.observeSliderDragging { glassTransparencySliderDragging = it },
                             backdrop = LocalGlassBackdrop.current,
                             value = displayedGlassTransparency,
                             onValueChange = {
                                 glassTransparency = it
                                 prefs.edit().putFloat("liquid_glass_transparency", it).apply()
                             },
-                            valueRange = 0f..1f,
-                            onDragStateChange = { glassTransparencySliderDragging = it }
+                            valueRange = 0f..1f
                         )
                         Text(
                             "数值越高，玻璃底色越透明；边缘反射、折射和镜面高光始终保留。",
