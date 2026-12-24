@@ -175,7 +175,6 @@ private fun TranslatorHome(activity: MainActivity) {
                                 listOf(Color(0xFF15345C), Color(0xFF367BB5), Color(0xFF1B416B))
                             )
                         )
-                )
                 ) {
             Canvas(Modifier.fillMaxSize()) {
                 val glow1 = Offset(size.width * 0.88f, size.height * 0.10f)
