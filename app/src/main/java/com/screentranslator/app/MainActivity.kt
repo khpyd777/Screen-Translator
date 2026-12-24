@@ -176,9 +176,7 @@ private fun TranslatorHome(activity: MainActivity) {
                             )
                         )
                 )
-            },
-            overlayContent = {
-                Box(Modifier.fillMaxSize()) {
+                ) {
             Canvas(Modifier.fillMaxSize()) {
                 val glow1 = Offset(size.width * 0.88f, size.height * 0.10f)
                 val glow2 = Offset(size.width * 0.08f, size.height * 0.72f)
@@ -226,6 +224,9 @@ private fun TranslatorHome(activity: MainActivity) {
                     )
                 )
             }
+                }
+            },
+            overlayContent = {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -301,6 +302,7 @@ private fun TranslatorHome(activity: MainActivity) {
                             )
                         }
                         GlasmioSlider(
+                            backdrop = LocalGlassBackdrop.current,
                             value = translationBackgroundOpacity,
                             onValueChange = {
                                 translationBackgroundOpacity = it
@@ -330,6 +332,7 @@ private fun TranslatorHome(activity: MainActivity) {
                             )
                         }
                         GlasmioSlider(
+                            backdrop = LocalGlassBackdrop.current,
                             value = glassTransparency,
                             onValueChange = {
                                 glassTransparency = it
@@ -574,79 +577,24 @@ private fun LiquidModeButton(
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
-    // Whole-capsule deformation stays active during a hold and rebounds on release.
-    val interactions = remember { MutableInteractionSource() }
-    val pressed by interactions.collectIsPressedAsState()
-    var tapPulse by remember { mutableStateOf(false) }
-    val motion by animateFloatAsState(
-        targetValue = when {
-            pressed -> 1f
-            tapPulse -> 0.92f
-            else -> 0f
-        },
-        animationSpec = spring(dampingRatio = 0.22f, stiffness = 380f),
-        label = "mode-button-water-drop"
-    )
-    LaunchedEffect(tapPulse) {
-        if (tapPulse) {
-            delay(170L)
-            tapPulse = false
-        }
-    }
-    val transparency = LocalGlassTransparency.current
-    val tintAlpha = (0.29f - transparency * 0.20f).coerceIn(0.07f, 0.29f)
-    val shape = RoundedCornerShape(20.dp)
-
-    Box(
-        modifier = modifier
-            .height(70.dp)
-            .graphicsLayer {
-                scaleX = 1f + motion * 0.075f
-                scaleY = 1f - motion * 0.075f
-            }
-            .clip(shape)
-            .background(
-                Brush.verticalGradient(
-                    listOf(
-                        Color.White.copy(alpha = tintAlpha + 0.06f + motion * 0.035f),
-                        tint.copy(alpha = tintAlpha * 0.82f + motion * 0.035f),
-                        Color(0xFFB9E8FF).copy(alpha = tintAlpha * 0.72f)
-                    )
-                ),
-                shape
-            )
-            // Natural reflection is limited to the glass perimeter.
-            .border(
-                1.dp,
-                Brush.linearGradient(
-                    listOf(
-                        Color.White.copy(alpha = 0.98f),
-                        tint.copy(alpha = 0.72f + motion * 0.12f),
-                        Color.White.copy(alpha = 0.82f)
-                    )
-                ),
-                shape
-            )
-            .clickable(
-                interactionSource = interactions,
-                indication = null,
-                onClick = {
-                    tapPulse = true
-                    onClick()
-                }
-            )
+    GlassSurface(
+        modifier = modifier.height(70.dp),
+        shape = ContinuousRoundedRectangle(20.dp),
+        emphasis = if (selected) GlassEmphasis.Prominent else GlassEmphasis.Regular,
+        onClick = onClick,
+        contentAlignment = Alignment.Center,
     ) {
         Row(
             Modifier
                 .fillMaxSize()
                 .padding(horizontal = 9.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
+            verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
                 Modifier
                     .size(28.dp)
                     .border(1.dp, tint.copy(alpha = if (selected) 0.95f else 0.45f), CircleShape),
-                contentAlignment = Alignment.Center
+                contentAlignment = Alignment.Center,
             ) {
                 if (selected) {
                     Icon(Icons.Default.CheckCircle, null, tint = tint, modifier = Modifier.size(17.dp))
