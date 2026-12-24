@@ -68,25 +68,25 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.padding
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path as ComposePath
-import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
@@ -97,14 +97,9 @@ import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size as ComposeSize
-import io.github.neoruaa.glasmio.core.GlasmioTheme
-import io.github.neoruaa.glasmio.core.LocalGlasmioDisplayCutoutFixEnabled
-import io.github.neoruaa.glasmio.glass.GlassEmphasis
-import io.github.neoruaa.glasmio.glass.GlassSurface
-import io.github.neoruaa.glasmio.glass.NavigationGlassMaterial
-import io.github.neoruaa.glasmio.glass.render.backdrops.rememberCanvasBackdrop
 import kotlin.math.roundToInt
 
 class ScreenTranslateService : Service() {
@@ -709,11 +704,7 @@ class ScreenTranslateService : Service() {
         }
         surface.addView(output, outputBounds)
 
-        val frameOutline = GlasmioFrameView(
-            context = this,
-            darkAppearance = getSharedPreferences("translator_setup", Context.MODE_PRIVATE)
-                .getBoolean("dark_appearance", true)
-        )
+        val frameOutline = FrameDecorationView(context = this)
         // The border is a separate top layer that exactly matches the translation container.
         // Its transparent centre reveals the unchanged translation layer underneath.
         val outlineBounds = FrameLayout.LayoutParams(-1, -1).apply {
@@ -2467,11 +2458,11 @@ private class CornerGripView(
     }
 }
 
-/** Glasmio-backed frame surface. Its parent remains the original native overlay surface. */
-private class GlasmioFrameView(
-    context: Context,
-    darkAppearance: Boolean
-) {
+/**
+ * Independent transparent decoration layer above the unchanged translation surface.
+ * The frame is one glowing outline; only the two corner controls sample the underlying screen.
+ */
+private class FrameDecorationView(context: Context) {
     private val backdropImage = mutableStateOf<ImageBitmap?>(null)
     private val moveGripPressed = mutableStateOf(false)
     private val resizeGripPressed = mutableStateOf(false)
@@ -2483,186 +2474,61 @@ private class GlasmioFrameView(
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
         setContent {
-            // A full-screen overlay does not need Glasmio's activity-window cutout listener.
-            CompositionLocalProvider(LocalGlasmioDisplayCutoutFixEnabled provides false) {
-                GlasmioTheme(isDark = darkAppearance) {
-                    BoxWithConstraints(
-                        Modifier
-                            .fillMaxSize()
-                            .graphicsLayer {
-                                // Clear the centre only inside this isolated frame layer.
-                                compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen
-                            }
-                    ) {
-                        val density = LocalDensity.current
-                        val frameWidthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
-                        val frameHeightPx = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
-                        val gripSizePx = with(density) { 64.dp.toPx() }
-                        val gripInsetPx = with(density) { 1.dp.toPx() }
+            BoxWithConstraints(Modifier.fillMaxSize()) {
+                val density = LocalDensity.current
+                val frameWidthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
+                val frameHeightPx = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
+                val blurRadiusPx = with(density) { 3.dp.toPx() }
 
-                        // Read the changing image inside the draw callbacks. This invalidates
-                        // backdrop drawing without rebuilding the complete Glasmio component tree.
-                        val frameBackdrop = rememberCanvasBackdrop {
-                            backdropImage.value?.let { bitmap ->
-                                drawImage(
-                                    bitmap,
-                                    dstSize = IntSize(
-                                        size.width.roundToInt().coerceAtLeast(1),
-                                        size.height.roundToInt().coerceAtLeast(1)
-                                    )
-                                )
-                            }
-                        }
-                        val topLeftBackdrop = rememberCanvasBackdrop {
-                            backdropImage.value?.let { bitmap ->
-                                val sourceWidth = (bitmap.width * gripSizePx / frameWidthPx)
-                                    .roundToInt().coerceIn(1, bitmap.width)
-                                val sourceHeight = (bitmap.height * gripSizePx / frameHeightPx)
-                                    .roundToInt().coerceIn(1, bitmap.height)
-                                val sourceLeft = (bitmap.width * gripInsetPx / frameWidthPx)
-                                    .roundToInt().coerceIn(0, bitmap.width - sourceWidth)
-                                val sourceTop = (bitmap.height * gripInsetPx / frameHeightPx)
-                                    .roundToInt().coerceIn(0, bitmap.height - sourceHeight)
-                                drawImage(
-                                    bitmap,
-                                    srcOffset = IntOffset(sourceLeft, sourceTop),
-                                    srcSize = IntSize(sourceWidth, sourceHeight),
-                                    dstSize = IntSize(
-                                        size.width.roundToInt().coerceAtLeast(1),
-                                        size.height.roundToInt().coerceAtLeast(1)
-                                    )
-                                )
-                            }
-                        }
-                        val bottomRightBackdrop = rememberCanvasBackdrop {
-                            backdropImage.value?.let { bitmap ->
-                                val sourceWidth = (bitmap.width * gripSizePx / frameWidthPx)
-                                    .roundToInt().coerceIn(1, bitmap.width)
-                                val sourceHeight = (bitmap.height * gripSizePx / frameHeightPx)
-                                    .roundToInt().coerceIn(1, bitmap.height)
-                                val sourceLeft = (
-                                    bitmap.width - sourceWidth -
-                                        (bitmap.width * gripInsetPx / frameWidthPx).roundToInt()
-                                    ).coerceIn(0, bitmap.width - sourceWidth)
-                                val sourceTop = (
-                                    bitmap.height - sourceHeight -
-                                        (bitmap.height * gripInsetPx / frameHeightPx).roundToInt()
-                                    ).coerceIn(0, bitmap.height - sourceHeight)
-                                drawImage(
-                                    bitmap,
-                                    srcOffset = IntOffset(sourceLeft, sourceTop),
-                                    srcSize = IntSize(sourceWidth, sourceHeight),
-                                    dstSize = IntSize(
-                                        size.width.roundToInt().coerceAtLeast(1),
-                                        size.height.roundToInt().coerceAtLeast(1)
-                                    )
-                                )
-                            }
-                        }
-
-                        val moveScale by animateFloatAsState(
-                            targetValue = if (moveGripPressed.value) 0.91f else 1f,
-                            animationSpec = spring(
-                                dampingRatio = Spring.DampingRatioMediumBouncy,
-                                stiffness = Spring.StiffnessMedium
-                            ),
-                            label = "move-grip-press"
-                        )
-                        val resizeScale by animateFloatAsState(
-                            targetValue = if (resizeGripPressed.value) 0.91f else 1f,
-                            animationSpec = spring(
-                                dampingRatio = Spring.DampingRatioMediumBouncy,
-                                stiffness = Spring.StiffnessMedium
-                            ),
-                            label = "resize-grip-press"
-                        )
-
-                        GlassSurface(
-                            modifier = Modifier.fillMaxSize(),
-                            backdrop = frameBackdrop,
-                            shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
-                            emphasis = GlassEmphasis.Regular,
-                            material = NavigationGlassMaterial.Clear
-                        ) {}
-
-                        // Keep a single 3dp glass rim at the outside edge; the centre stays fully transparent.
-                        ComposeCanvas(Modifier.fillMaxSize()) {
-                            val inset = 3.dp.toPx()
-                            val innerRadius = (12.dp.toPx() - inset).coerceAtLeast(1f)
-                            drawRoundRect(
-                                color = androidx.compose.ui.graphics.Color.Transparent,
-                                topLeft = Offset(inset, inset),
-                                size = ComposeSize(
-                                    (size.width - inset * 2f).coerceAtLeast(0f),
-                                    (size.height - inset * 2f).coerceAtLeast(0f)
-                                ),
-                                cornerRadius = CornerRadius(innerRadius, innerRadius),
-                                blendMode = BlendMode.Clear
-                            )
-                        }
-
-                        // Rounded corner grips are integrated into the frame corners.
-                        GlassSurface(
-                            modifier = Modifier
-                                .align(Alignment.TopStart)
-                                .padding(1.dp)
-                                .size(64.dp)
-                                .graphicsLayer {
-                                    scaleX = moveScale
-                                    scaleY = moveScale
-                                },
-                            backdrop = topLeftBackdrop,
-                            shape = RoundedTriangleGripShape(topLeft = true),
-                            emphasis = GlassEmphasis.Regular,
-                            material = NavigationGlassMaterial.Clear
-                        ) {
-                            ComposeCanvas(Modifier.fillMaxSize()) {
-                                val path = ComposePath().apply {
-                                    moveTo(size.width * 0.37f, size.height * 0.27f)
-                                    quadraticTo(size.width * 0.33f, size.height * 0.27f,
-                                        size.width * 0.33f, size.height * 0.32f)
-                                    lineTo(size.width * 0.33f, size.height * 0.68f)
-                                    quadraticTo(size.width * 0.33f, size.height * 0.73f,
-                                        size.width * 0.39f, size.height * 0.70f)
-                                    lineTo(size.width * 0.72f, size.height * 0.54f)
-                                    quadraticTo(size.width * 0.77f, size.height * 0.50f,
-                                        size.width * 0.72f, size.height * 0.46f)
-                                    close()
-                                }
-                                drawPath(path, androidx.compose.ui.graphics.Color.White.copy(alpha = 0.96f))
-                            }
-                        }
-                        GlassSurface(
-                            modifier = Modifier
-                                .align(Alignment.BottomEnd)
-                                .padding(1.dp)
-                                .size(64.dp)
-                                .graphicsLayer {
-                                    scaleX = resizeScale
-                                    scaleY = resizeScale
-                                },
-                            backdrop = bottomRightBackdrop,
-                            shape = RoundedTriangleGripShape(topLeft = false),
-                            emphasis = GlassEmphasis.Regular,
-                            material = NavigationGlassMaterial.Clear
-                        ) {
-                            ComposeCanvas(Modifier.fillMaxSize()) {
-                                val path = ComposePath().apply {
-                                    moveTo(size.width * 0.27f, size.height * 0.36f)
-                                    quadraticTo(size.width * 0.27f, size.height * 0.32f,
-                                        size.width * 0.33f, size.height * 0.32f)
-                                    lineTo(size.width * 0.67f, size.height * 0.32f)
-                                    quadraticTo(size.width * 0.73f, size.height * 0.32f,
-                                        size.width * 0.73f, size.height * 0.38f)
-                                    lineTo(size.width * 0.54f, size.height * 0.72f)
-                                    quadraticTo(size.width * 0.50f, size.height * 0.78f,
-                                        size.width * 0.46f, size.height * 0.72f)
-                                    close()
-                                }
-                                drawPath(path, androidx.compose.ui.graphics.Color.White.copy(alpha = 0.96f))
-                            }
-                        }
+                // Soft halo under the single perimeter. The centre is never painted.
+                ComposeCanvas(
+                    Modifier.fillMaxSize().graphicsLayer {
+                        renderEffect = android.graphics.RenderEffect.createBlurEffect(
+                            blurRadiusPx, blurRadiusPx, android.graphics.Shader.TileMode.DECAL
+                        ).asComposeRenderEffect()
                     }
+                ) {
+                    drawFrameRim(glowOnly = true)
+                }
+                ComposeCanvas(Modifier.fillMaxSize()) {
+                    drawFrameRim(glowOnly = false)
+                }
+
+                val moveScale by animateFloatAsState(
+                    targetValue = if (moveGripPressed.value) 0.93f else 1f,
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioMediumBouncy,
+                        stiffness = Spring.StiffnessMedium
+                    ),
+                    label = "move-triangle-press"
+                )
+                val resizeScale by animateFloatAsState(
+                    targetValue = if (resizeGripPressed.value) 0.93f else 1f,
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioMediumBouncy,
+                        stiffness = Spring.StiffnessMedium
+                    ),
+                    label = "resize-triangle-press"
+                )
+
+                // The visible button is the rounded triangle itself: no circular base, no glyph.
+                ComposeCanvas(
+                    Modifier.align(Alignment.TopStart).size(64.dp).graphicsLayer {
+                        scaleX = moveScale
+                        scaleY = moveScale
+                        transformOrigin = TransformOrigin(0f, 0f)
+                    }
+                ) {
+                    drawCornerTriangle(backdropImage.value, frameWidthPx, frameHeightPx, topLeft = true)
+                }
+                ComposeCanvas(
+                    Modifier.align(Alignment.BottomEnd).size(64.dp).graphicsLayer {
+                        scaleX = resizeScale
+                        scaleY = resizeScale
+                        transformOrigin = TransformOrigin(1f, 1f)
+                    }
+                ) {
+                    drawCornerTriangle(backdropImage.value, frameWidthPx, frameHeightPx, topLeft = false)
                 }
             }
         }
@@ -2677,71 +2543,162 @@ private class GlasmioFrameView(
     }
 }
 
-/** Rounded triangular glass controls fitted inside the top-left and bottom-right frame corners. */
-private class RoundedTriangleGripShape(private val topLeft: Boolean) : Shape {
-    override fun createOutline(
-        size: ComposeSize,
-        layoutDirection: LayoutDirection,
-        density: Density
-    ): Outline {
-        val inset = 0.75f * density.density
-        val left = inset
-        val top = inset
-        val right = (size.width - inset).coerceAtLeast(left + 1f)
-        val bottom = (size.height - inset).coerceAtLeast(top + 1f)
+/** One crisp outer edge and a soft halo behind it; no interior stroke or glass fill. */
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawFrameRim(glowOnly: Boolean) {
+    val inset = 0.75.dp.toPx()
+    val radius = 12.dp.toPx()
+    val bounds = ComposeSize(
+        (size.width - inset * 2f).coerceAtLeast(0f),
+        (size.height - inset * 2f).coerceAtLeast(0f)
+    )
+    if (glowOnly) {
+        drawRoundRect(
+            color = ComposeColor(0xFF8FDFFF).copy(alpha = 0.48f),
+            topLeft = Offset(inset, inset),
+            size = bounds,
+            cornerRadius = CornerRadius(radius, radius),
+            style = Stroke(width = 1.8.dp.toPx())
+        )
+    } else {
+        drawRoundRect(
+            brush = Brush.linearGradient(
+                colors = listOf(
+                    ComposeColor.White.copy(alpha = 0.76f),
+                    ComposeColor(0xFF91DFFF).copy(alpha = 0.52f),
+                    ComposeColor.White.copy(alpha = 0.62f),
+                    ComposeColor(0xFF7CCFFF).copy(alpha = 0.50f)
+                ),
+                start = Offset.Zero,
+                end = Offset(size.width, size.height)
+            ),
+            topLeft = Offset(inset, inset),
+            size = bounds,
+            cornerRadius = CornerRadius(radius, radius),
+            style = Stroke(width = 1.05.dp.toPx())
+        )
+    }
+}
 
-        // The long sides sit along the two outer frame edges; the diagonal faces inward.
-        val vertices = if (topLeft) {
-            listOf(Offset(left, top), Offset(right, top), Offset(left, bottom))
-        } else {
-            listOf(Offset(right, bottom), Offset(left, bottom), Offset(right, top))
-        }
-        val cornerRadii = floatArrayOf(12f, 7f, 7f).map { it * density.density }
+/** Draw the exact backdrop pixels below a true rounded triangle, preserving their orientation. */
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawCornerTriangle(
+    image: ImageBitmap?,
+    frameWidthPx: Float,
+    frameHeightPx: Float,
+    topLeft: Boolean
+) {
+    val path = roundedCornerTrianglePath(
+        bounds = size,
+        side = 46.dp.toPx(),
+        edgeInset = 0.8.dp.toPx(),
+        topLeft = topLeft,
+        cornerRadius = 4.5.dp.toPx()
+    )
 
-        fun pointToward(point: Offset, target: Offset, distance: Float): Offset {
-            val dx = target.x - point.x
-            val dy = target.y - point.y
-            val length = sqrt(dx * dx + dy * dy).coerceAtLeast(1f)
-            val fraction = (distance / length).coerceIn(0f, 0.45f)
-            return Offset(point.x + dx * fraction, point.y + dy * fraction)
-        }
+    if (image != null && image.width > 0 && image.height > 0) {
+        val sourceWidth = (image.width * size.width / frameWidthPx)
+            .roundToInt().coerceIn(1, image.width)
+        val sourceHeight = (image.height * size.height / frameHeightPx)
+            .roundToInt().coerceIn(1, image.height)
+        val shiftX = 1.coerceAtMost((image.width - sourceWidth).coerceAtLeast(0))
+        val shiftY = 1.coerceAtMost((image.height - sourceHeight).coerceAtLeast(0))
+        val sourceLeft = if (topLeft) shiftX
+            else (image.width - sourceWidth - shiftX).coerceIn(0, image.width - sourceWidth)
+        val sourceTop = if (topLeft) shiftY
+            else (image.height - sourceHeight - shiftY).coerceIn(0, image.height - sourceHeight)
 
-        val before = Array(vertices.size) { index ->
-            pointToward(
-                vertices[index],
-                vertices[(index + vertices.size - 1) % vertices.size],
-                cornerRadii[index]
-            )
-        }
-        val after = Array(vertices.size) { index ->
-            pointToward(
-                vertices[index],
-                vertices[(index + 1) % vertices.size],
-                cornerRadii[index]
-            )
-        }
-
-        val path = ComposePath().apply {
-            moveTo(after[0].x, after[0].y)
-            for (index in 1 until vertices.size) {
-                lineTo(before[index].x, before[index].y)
-                quadraticTo(
-                    vertices[index].x,
-                    vertices[index].y,
-                    after[index].x,
-                    after[index].y
+        clipPath(path) {
+            drawImage(
+                image = image,
+                srcOffset = IntOffset(sourceLeft, sourceTop),
+                srcSize = IntSize(sourceWidth, sourceHeight),
+                dstOffset = IntOffset.Zero,
+                dstSize = IntSize(
+                    size.width.roundToInt().coerceAtLeast(1),
+                    size.height.roundToInt().coerceAtLeast(1)
                 )
-            }
-            lineTo(before[0].x, before[0].y)
-            quadraticTo(
-                vertices[0].x,
-                vertices[0].y,
-                after[0].x,
-                after[0].y
             )
-            close()
+            drawRect(color = ComposeColor.White.copy(alpha = 0.075f))
+            drawRect(
+                brush = Brush.linearGradient(
+                    colors = listOf(
+                        ComposeColor.White.copy(alpha = 0.12f),
+                        ComposeColor(0xFF8EDFFF).copy(alpha = 0.045f),
+                        ComposeColor.Transparent
+                    ),
+                    start = if (topLeft) Offset.Zero else Offset(size.width, size.height),
+                    end = if (topLeft) Offset(size.width, size.height) else Offset.Zero
+                )
+            )
         }
-        return Outline.Generic(path)
+    } else {
+        clipPath(path) { drawRect(color = ComposeColor.White.copy(alpha = 0.10f)) }
+    }
+
+    // Broad low-opacity edge light plus one crisp contour; both follow the triangle, never a circle.
+    drawPath(
+        path = path,
+        color = ComposeColor(0xFF86DFFF).copy(alpha = 0.22f),
+        style = Stroke(width = 3.5.dp.toPx())
+    )
+    drawPath(
+        path = path,
+        brush = Brush.linearGradient(
+            colors = listOf(
+                ComposeColor.White.copy(alpha = 0.88f),
+                ComposeColor(0xFF9AE8FF).copy(alpha = 0.66f),
+                ComposeColor.White.copy(alpha = 0.72f)
+            ),
+            start = if (topLeft) Offset.Zero else Offset(size.width, size.height),
+            end = if (topLeft) Offset(size.width, size.height) else Offset.Zero
+        ),
+        style = Stroke(width = 1.15.dp.toPx())
+    )
+}
+
+/** Rounded right triangle with its two legs aligned to the outer frame edges. */
+private fun roundedCornerTrianglePath(
+    bounds: ComposeSize,
+    side: Float,
+    edgeInset: Float,
+    topLeft: Boolean,
+    cornerRadius: Float
+): ComposePath {
+    val left = edgeInset
+    val top = edgeInset
+    val right = (bounds.width - edgeInset).coerceAtLeast(left + 1f)
+    val bottom = (bounds.height - edgeInset).coerceAtLeast(top + 1f)
+    val limitedSide = side.coerceAtMost(min(right - left, bottom - top))
+    val vertices = if (topLeft) {
+        listOf(Offset(left, top), Offset(left + limitedSide, top), Offset(left, top + limitedSide))
+    } else {
+        listOf(Offset(right, bottom), Offset(right - limitedSide, bottom), Offset(right, bottom - limitedSide))
+    }
+    val radii = floatArrayOf(cornerRadius * 1.15f, cornerRadius, cornerRadius)
+
+    fun pointToward(point: Offset, target: Offset, distance: Float): Offset {
+        val dx = target.x - point.x
+        val dy = target.y - point.y
+        val length = sqrt(dx * dx + dy * dy).coerceAtLeast(1f)
+        val fraction = (distance / length).coerceIn(0f, 0.45f)
+        return Offset(point.x + dx * fraction, point.y + dy * fraction)
+    }
+
+    val before = Array(vertices.size) { index ->
+        pointToward(vertices[index], vertices[(index + vertices.size - 1) % vertices.size], radii[index])
+    }
+    val after = Array(vertices.size) { index ->
+        pointToward(vertices[index], vertices[(index + 1) % vertices.size], radii[index])
+    }
+
+    return ComposePath().apply {
+        moveTo(after[0].x, after[0].y)
+        for (index in 1 until vertices.size) {
+            lineTo(before[index].x, before[index].y)
+            quadraticTo(vertices[index].x, vertices[index].y, after[index].x, after[index].y)
+        }
+        lineTo(before[0].x, before[0].y)
+        quadraticTo(vertices[0].x, vertices[0].y, after[0].x, after[0].y)
+        close()
     }
 }
 
@@ -2773,7 +2730,7 @@ private data class TranslationFrame(
     val output: FrameLayout,
     val params: WindowManager.LayoutParams,
     val surface: FrameLayout,
-    val outline: GlasmioFrameView,
+    val outline: FrameDecorationView,
     val rootParams: WindowManager.LayoutParams
 )
 
