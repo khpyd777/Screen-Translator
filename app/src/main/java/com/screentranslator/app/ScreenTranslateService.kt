@@ -2326,7 +2326,7 @@ private class FrameDecorationView(context: Context) {
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
         setContent {
-            BoxWithConstraints(Modifier.fillMaxSize()) {
+            Box(Modifier.fillMaxSize()) {
                 val glowExtent = 5.dp
 
                 // The blur is drawn into an expanded view, so it is no longer cut off at
