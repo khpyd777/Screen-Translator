@@ -472,28 +472,20 @@ class ScreenTranslateService : Service() {
             params.y = params.y.coerceIn(topInset, maxY)
         }
 
-        val surfaceLayout = currentFrame.surface.layoutParams as FrameLayout.LayoutParams
-        surfaceLayout.width = params.width
-        surfaceLayout.height = params.height
-        surfaceLayout.leftMargin = params.x
-        surfaceLayout.topMargin = params.y
-        currentFrame.surface.translationX = 0f
-        currentFrame.surface.translationY = 0f
-        currentFrame.surface.scaleX = 1f
-        currentFrame.surface.scaleY = 1f
-        currentFrame.surface.layoutParams = surfaceLayout
+        applyFrameLayerGeometry(currentFrame.contentSurface, params.width, params.height, params.x, params.y)
+        applyFrameLayerGeometry(currentFrame.controlSurface, params.width, params.height, params.x, params.y)
 
         currentFrame.rootParams.width = screenWidth
         currentFrame.rootParams.height = screenHeight
         try {
             wm.updateViewLayout(currentFrame.root, currentFrame.rootParams)
-            currentFrame.surface.postOnAnimation {
+            currentFrame.controlSurface.postOnAnimation {
                 val moveView = headerOverlay ?: return@postOnAnimation
                 val moveParams = moveHandleParams ?: return@postOnAnimation
                 val resizeView = resizeOverlay ?: return@postOnAnimation
                 val resizeParams = resizeHandleParams ?: return@postOnAnimation
                 syncGripWindowsToSurface(
-                    currentFrame.surface, moveView, moveParams, resizeView, resizeParams
+                    currentFrame.controlSurface, moveView, moveParams, resizeView, resizeParams
                 )
             }
         } catch (error: Exception) {
@@ -687,7 +679,18 @@ class ScreenTranslateService : Service() {
         root.setViewTreeSavedStateRegistryOwner(composeOwner)
         frameComposeOwner = composeOwner
 
-        val surface = FrameLayout(this).apply {
+        // Translation-content layer: text output only; it owns no gesture handling.
+        val contentSurface = FrameLayout(this).apply {
+            setBackgroundColor(Color.TRANSPARENT)
+            clipChildren = false
+            clipToPadding = false
+            setLayerType(View.LAYER_TYPE_HARDWARE, null)
+            pivotX = 0f
+            pivotY = 0f
+        }
+        // Border/control layer: visual frame and glass corner controls.
+        // All move/resize gesture handlers are attached to this layer's input targets.
+        val controlSurface = FrameLayout(this).apply {
             setBackgroundColor(Color.TRANSPARENT)
             clipChildren = false
             clipToPadding = false
@@ -707,16 +710,16 @@ class ScreenTranslateService : Service() {
             leftMargin = outputInset
             rightMargin = outputInset
         }
-        surface.addView(output, outputBounds)
+        contentSurface.addView(output, outputBounds)
 
         val frameOutline = FrameDecorationView(context = this)
         // Keep the frame border native; only the two triangle buttons use Glasmio.
         val outlineBounds = FrameLayout.LayoutParams(-1, -1)
-        surface.addView(frameOutline, outlineBounds)
+        controlSurface.addView(frameOutline, outlineBounds)
 
         val glassGripOverlay = GlasmioGripOverlay(this)
         glasmioGripOverlay = glassGripOverlay
-        surface.addView(glassGripOverlay.view, FrameLayout.LayoutParams(-1, -1))
+        controlSurface.addView(glassGripOverlay.view, FrameLayout.LayoutParams(-1, -1))
 
         val availableWidth = (screenWidth - dp(32)).coerceAtLeast(1)
         val availableHeight = (screenHeight - dp(68)).coerceAtLeast(1)
@@ -750,11 +753,12 @@ class ScreenTranslateService : Service() {
             y = frameTop
             this.alpha = alpha.coerceIn(0.45f, 0.95f)
         }
-        val surfaceParams = FrameLayout.LayoutParams(initialWidth, initialHeight).apply {
+        fun newFrameLayerParams() = FrameLayout.LayoutParams(initialWidth, initialHeight).apply {
             leftMargin = initialX
             topMargin = frameTop
         }
-        root.addView(surface, surfaceParams)
+        root.addView(contentSurface, newFrameLayerParams())
+        root.addView(controlSurface, newFrameLayerParams())
 
         // The full-screen transparent window never changes size during a gesture.
         // Only the child surface is translated/scaled; its labels are not remeasured per frame.
@@ -776,7 +780,8 @@ class ScreenTranslateService : Service() {
             this.alpha = min(frameParams.alpha, safeOverlayPassThroughAlpha())
         }
 
-        val gripSize = dp(64)
+        // Compact 48dp touch targets around the visible corner triangles.
+        val gripSize = dp(48)
         val gripInset = 0
         val moveHandle = CornerGripView(this, topLeft = true)
         val headerParams = WindowManager.LayoutParams(
@@ -792,7 +797,7 @@ class ScreenTranslateService : Service() {
             y = frameTop + gripInset
             // Input-only window: the visible glass triangle is drawn in the frame window.
             // Keep this window fully transparent so it adds no obscuring opacity.
-            this.alpha = 0f
+            this.alpha = 0.92f
         }
 
         val resize = CornerGripView(this, topLeft = false)
@@ -809,24 +814,32 @@ class ScreenTranslateService : Service() {
             y = frameTop + initialHeight - gripSize - gripInset
             // Input-only window: the visible glass triangle is drawn in the frame window.
             // Keep this window fully transparent so it adds no obscuring opacity.
-            this.alpha = 0f
+            this.alpha = 0.92f
         }
 
         moveHandleParams = headerParams
         resizeHandleParams = resizeParams
-        installMoveDrag(moveHandle, surface, frameParams, moveHandle, headerParams, resize, resizeParams)
-        installResizeDrag(resize, surface, frameParams, moveHandle, headerParams, resizeParams)
+        installMoveDrag(
+            moveHandle, controlSurface, contentSurface, frameParams,
+            moveHandle, headerParams, resize, resizeParams
+        )
+        installResizeDrag(
+            resize, controlSurface, contentSurface, frameParams,
+            moveHandle, headerParams, resizeParams
+        )
         overlay = root
         headerOverlay = moveHandle
         resizeOverlay = resize
-        frame = TranslationFrame(root, output, frameParams, surface, rootParams)
+        frame = TranslationFrame(
+            root, output, frameParams, contentSurface, controlSurface, rootParams
+        )
 
         try {
             wm.addView(root, rootParams)
             wm.addView(moveHandle, headerParams)
             wm.addView(resize, resizeParams)
-            surface.postOnAnimation {
-                syncGripWindowsToSurface(surface, moveHandle, headerParams, resize, resizeParams)
+            controlSurface.postOnAnimation {
+                syncGripWindowsToSurface(controlSurface, moveHandle, headerParams, resize, resizeParams)
             }
             updateHeaderStatus("识别系统已启动；圆角三角玻璃手柄可移动和缩放")
         } catch (error: Exception) {
@@ -1107,39 +1120,68 @@ class ScreenTranslateService : Service() {
         Log.i("ScreenTranslator", "Geometry adjustment finished; fresh frame comparison enabled")
     }
 
+    /**
+     * Apply geometry to one layer. Border/control is the source of truth; translation
+     * content receives the same geometry passively and never handles gestures.
+     */
+    private fun applyFrameLayerGeometry(
+        layer: View,
+        width: Int,
+        height: Int,
+        x: Int,
+        y: Int
+    ) {
+        val layout = layer.layoutParams as? FrameLayout.LayoutParams ?: return
+        layout.width = width
+        layout.height = height
+        layout.leftMargin = x
+        layout.topMargin = y
+        layer.translationX = 0f
+        layer.translationY = 0f
+        layer.scaleX = 1f
+        layer.scaleY = 1f
+        layer.layoutParams = layout
+    }
+
     private fun installMoveDrag(
         handle: CornerGripView,
-        body: View,
-        bodyParams: WindowManager.LayoutParams,
-        header: View,
-        headerParams: WindowManager.LayoutParams,
+        controlSurface: View,
+        contentSurface: View,
+        frameParams: WindowManager.LayoutParams,
+        moveHandle: View,
+        moveParams: WindowManager.LayoutParams,
         resizeHandle: View,
         resizeParams: WindowManager.LayoutParams
     ) {
         var downX = 0f
         var downY = 0f
-        var startBodyX = 0
-        var startBodyY = 0
+        var startFrameX = 0
+        var startFrameY = 0
         var dragging = false
         var appliedDx = 0
         var appliedDy = 0
         val touchSlop = ViewConfiguration.get(this).scaledTouchSlop
 
         handle.setOnTouchListener { _, event ->
-            if (event.actionMasked == MotionEvent.ACTION_DOWN && !handle.containsGripTouch(event.x, event.y)) {
-                return@setOnTouchListener false
-            }
-            when (event.action) {
+            if (event.actionMasked == MotionEvent.ACTION_DOWN &&
+                !handle.containsGripTouch(event.x, event.y)
+            ) return@setOnTouchListener false
+
+            when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     downX = event.rawX
                     downY = event.rawY
-                    startBodyX = bodyParams.x
-                    startBodyY = bodyParams.y
+                    startFrameX = frameParams.x
+                    startFrameY = frameParams.y
                     dragging = false
                     appliedDx = 0
                     appliedDy = 0
                     glassInteractionActive = true
-                    animateSlimePress(handle, true, event.x / handle.width.coerceAtLeast(1), event.y / handle.height.coerceAtLeast(1))
+                    animateSlimePress(
+                        handle, true,
+                        event.x / handle.width.coerceAtLeast(1),
+                        event.y / handle.height.coerceAtLeast(1)
+                    )
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
@@ -1150,47 +1192,36 @@ class ScreenTranslateService : Service() {
                         beginGeometryAdjustment()
                     }
                     if (dragging) {
-                        val maxX = (screenWidth - bodyParams.width).coerceAtLeast(0)
-                        val minY = dp(44).coerceAtMost((screenHeight - bodyParams.height).coerceAtLeast(0))
-                        val maxY = (screenHeight - bodyParams.height - dp(24)).coerceAtLeast(minY)
-                        val nextX = (startBodyX + dx).coerceIn(0, maxX)
-                        val nextY = (startBodyY + dy).coerceIn(minY, maxY)
-                        appliedDx = nextX - startBodyX
-                        appliedDy = nextY - startBodyY
-                        // A single hardware-transformed child and the two small handle views move.
-                        body.translationX = appliedDx.toFloat()
-                        body.translationY = appliedDy.toFloat()
-                        // Keep the active WindowManager touch window stationary during this
-                        // gesture. The visible Glasmio grip follows the translated surface;
-                        // both touch windows are re-anchored after UP/CANCEL so this window
-                        // cannot cancel the MotionEvent stream it is currently handling.
+                        val maxX = (screenWidth - frameParams.width).coerceAtLeast(0)
+                        val minY = dp(44).coerceAtMost((screenHeight - frameParams.height).coerceAtLeast(0))
+                        val maxY = (screenHeight - frameParams.height - dp(24)).coerceAtLeast(minY)
+                        val nextX = (startFrameX + dx).coerceIn(0, maxX)
+                        val nextY = (startFrameY + dy).coerceIn(minY, maxY)
+                        appliedDx = nextX - startFrameX
+                        appliedDy = nextY - startFrameY
+                        // Border/control owns the drag; translation content mirrors it only.
+                        controlSurface.translationX = appliedDx.toFloat()
+                        controlSurface.translationY = appliedDy.toFloat()
+                        contentSurface.translationX = appliedDx.toFloat()
+                        contentSurface.translationY = appliedDy.toFloat()
+                        // Keep the active input window stationary for this pointer stream.
+                        // Re-anchor both corner targets only after the gesture commits.
                     }
                     true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     val wasDragging = dragging
+                    dragging = false
                     animateSlimePress(handle, false)
                     glassInteractionActive = false
                     if (wasDragging) {
-                        dragging = false
-                        bodyParams.x = (startBodyX + appliedDx).coerceIn(0, (screenWidth - bodyParams.width).coerceAtLeast(0))
-                        val minY = dp(44).coerceAtMost((screenHeight - bodyParams.height).coerceAtLeast(0))
-                        val maxY = (screenHeight - bodyParams.height - dp(24)).coerceAtLeast(minY)
-                        bodyParams.y = (startBodyY + appliedDy).coerceIn(minY, maxY)
-                        val layout = body.layoutParams as FrameLayout.LayoutParams
-                        layout.leftMargin = bodyParams.x
-                        layout.topMargin = bodyParams.y
-                        body.layoutParams = layout
-                        body.translationX = 0f
-                        body.translationY = 0f
-                        header.translationX = 0f
-                        header.translationY = 0f
-                        resizeHandle.translationX = 0f
-                        resizeHandle.translationY = 0f
-
-                        syncGripWindowsAfterNextLayout(
-                            body, header, headerParams, resizeHandle, resizeParams
-                        ) {
+                        frameParams.x = (startFrameX + appliedDx).coerceIn(0, (screenWidth - frameParams.width).coerceAtLeast(0))
+                        val minY = dp(44).coerceAtMost((screenHeight - frameParams.height).coerceAtLeast(0))
+                        val maxY = (screenHeight - frameParams.height - dp(24)).coerceAtLeast(minY)
+                        frameParams.y = (startFrameY + appliedDy).coerceIn(minY, maxY)
+                        applyFrameLayerGeometry(controlSurface, frameParams.width, frameParams.height, frameParams.x, frameParams.y)
+                        applyFrameLayerGeometry(contentSurface, frameParams.width, frameParams.height, frameParams.x, frameParams.y)
+                        syncGripWindowsAfterNextLayout(controlSurface, moveHandle, moveParams, resizeHandle, resizeParams) {
                             finishGeometryAdjustment()
                         }
                     }
@@ -1203,10 +1234,11 @@ class ScreenTranslateService : Service() {
 
     private fun installResizeDrag(
         handle: CornerGripView,
-        body: View,
-        bodyParams: WindowManager.LayoutParams,
-        header: View,
-        headerParams: WindowManager.LayoutParams,
+        controlSurface: View,
+        contentSurface: View,
+        frameParams: WindowManager.LayoutParams,
+        moveHandle: View,
+        moveParams: WindowManager.LayoutParams,
         resizeParams: WindowManager.LayoutParams
     ) {
         var downX = 0f
@@ -1219,24 +1251,33 @@ class ScreenTranslateService : Service() {
         val touchSlop = ViewConfiguration.get(this).scaledTouchSlop
 
         handle.setOnTouchListener { _, event ->
-            if (event.actionMasked == MotionEvent.ACTION_DOWN && !handle.containsGripTouch(event.x, event.y)) {
-                return@setOnTouchListener false
-            }
-            when (event.action) {
+            if (event.actionMasked == MotionEvent.ACTION_DOWN &&
+                !handle.containsGripTouch(event.x, event.y)
+            ) return@setOnTouchListener false
+
+            when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     downX = event.rawX
                     downY = event.rawY
-                    startW = bodyParams.width
-                    startH = bodyParams.height
+                    startW = frameParams.width
+                    startH = frameParams.height
                     previewW = startW
                     previewH = startH
                     dragging = false
-                    body.pivotX = 0f
-                    body.pivotY = 0f
-                    body.scaleX = 1f
-                    body.scaleY = 1f
+                    controlSurface.pivotX = 0f
+                    controlSurface.pivotY = 0f
+                    contentSurface.pivotX = 0f
+                    contentSurface.pivotY = 0f
+                    controlSurface.scaleX = 1f
+                    controlSurface.scaleY = 1f
+                    contentSurface.scaleX = 1f
+                    contentSurface.scaleY = 1f
                     glassInteractionActive = true
-                    animateSlimePress(handle, true, event.x / handle.width.coerceAtLeast(1), event.y / handle.height.coerceAtLeast(1))
+                    animateSlimePress(
+                        handle, true,
+                        event.x / handle.width.coerceAtLeast(1),
+                        event.y / handle.height.coerceAtLeast(1)
+                    )
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
@@ -1247,47 +1288,40 @@ class ScreenTranslateService : Service() {
                         beginGeometryAdjustment()
                     }
                     if (dragging) {
-                        val availableWidth = (screenWidth - bodyParams.x).coerceAtLeast(1)
+                        val availableWidth = (screenWidth - frameParams.x).coerceAtLeast(1)
                         val minWidth = dp(190).coerceAtMost(availableWidth)
                         previewW = (startW + dx).coerceIn(minWidth, availableWidth)
-                        val availableHeight = (screenHeight - bodyParams.y - dp(24)).coerceAtLeast(1)
+                        val availableHeight = (screenHeight - frameParams.y - dp(24)).coerceAtLeast(1)
                         val minHeight = dp(150).coerceAtMost(availableHeight)
                         previewH = (startH + dy).coerceIn(minHeight, availableHeight)
-
-                        // Scale the cached surface in hardware; do not relayout dozens of labels per MOVE.
-                        body.scaleX = previewW.toFloat() / startW.coerceAtLeast(1)
-                        body.scaleY = previewH.toFloat() / startH.coerceAtLeast(1)
-                        // Keep the active resize touch window stationary until the gesture
-                        // ends. The visible grip is already transformed with the frame;
-                        // re-anchor both transparent touch windows after UP/CANCEL.
+                        val scaleX = previewW.toFloat() / startW.coerceAtLeast(1)
+                        val scaleY = previewH.toFloat() / startH.coerceAtLeast(1)
+                        // Border/control handles resize; text content mirrors its scale only.
+                        controlSurface.scaleX = scaleX
+                        controlSurface.scaleY = scaleY
+                        contentSurface.scaleX = scaleX
+                        contentSurface.scaleY = scaleY
                     }
                     true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     val wasDragging = dragging
+                    dragging = false
                     animateSlimePress(handle, false)
                     glassInteractionActive = false
                     if (wasDragging) {
-                        dragging = false
-                        bodyParams.width = previewW
-                        bodyParams.height = previewH
-                        val layout = body.layoutParams as FrameLayout.LayoutParams
-                        layout.width = previewW
-                        layout.height = previewH
-                        body.layoutParams = layout
-                        body.scaleX = 1f
-                        body.scaleY = 1f
-                        handle.translationX = 0f
-                        handle.translationY = 0f
-
-                        // Re-anchor both controls from the committed frame's measured screen bounds.
-                        header.translationX = 0f
-                        header.translationY = 0f
-                        syncGripWindowsAfterNextLayout(
-                            body, header, headerParams, handle, resizeParams
-                        ) {
+                        frameParams.width = previewW
+                        frameParams.height = previewH
+                        applyFrameLayerGeometry(controlSurface, frameParams.width, frameParams.height, frameParams.x, frameParams.y)
+                        applyFrameLayerGeometry(contentSurface, frameParams.width, frameParams.height, frameParams.x, frameParams.y)
+                        syncGripWindowsAfterNextLayout(controlSurface, moveHandle, moveParams, handle, resizeParams) {
                             finishGeometryAdjustment()
                         }
+                    } else {
+                        controlSurface.scaleX = 1f
+                        controlSurface.scaleY = 1f
+                        contentSurface.scaleX = 1f
+                        contentSurface.scaleY = 1f
                     }
                     true
                 }
@@ -2407,30 +2441,19 @@ private class CornerGripView(
     context: Context,
     private val topLeft: Boolean
 ) : View(context) {
-    private val density = resources.displayMetrics.density
-
     init {
         contentDescription = if (topLeft) "拖动移动翻译框" else "拖动调整翻译框大小"
+        // Gesture handling belongs to the border controller. This is its 48dp input endpoint.
         isClickable = false
         isFocusable = false
         setBackgroundColor(Color.TRANSPARENT)
         setLayerType(View.LAYER_TYPE_NONE, null)
     }
 
-    private fun dp(value: Float): Float = value * density
-
     fun containsGripTouch(x: Float, y: Float): Boolean {
-        if (width <= 0 || height <= 0) return true
-        val inset = dp(0.35f)
-        val side = min(width, height) * GRIP_TRIANGLE_FRACTION
-        val tolerance = dp(8f)
-        return if (topLeft) {
-            x >= inset - tolerance &&
-                y >= inset - tolerance &&
-                (x - inset) + (y - inset) <= side + tolerance
-        } else {
-            (width - inset - x) + (height - inset - y) <= side + tolerance
-        }
+        // Use the complete compact touch target, including the transparent margin around
+        // the visible triangle, so touches near rounded edges remain reliable.
+        return x >= 0f && y >= 0f && x <= width.toFloat() && y <= height.toFloat()
     }
 }
 
@@ -2701,7 +2724,8 @@ private data class TranslationFrame(
     val root: FrameLayout,
     val output: FrameLayout,
     val params: WindowManager.LayoutParams,
-    val surface: FrameLayout,
+    val contentSurface: FrameLayout,
+    val controlSurface: FrameLayout,
     val rootParams: WindowManager.LayoutParams
 )
 
