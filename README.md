@@ -2,12 +2,17 @@
 
 Android 原生 Kotlin 屏幕翻译应用。仅保留在线翻译，支持英文→简体中文与日文→简体中文。
 
-当前版本：**v1.1.0**（versionCode 49）
+当前版本：**v1.2.0**（versionCode 50）
+
+## 运行要求
+
+- 最低 Android 版本：Android 14（API 34）。此限制是为了确保在受支持设备上使用完整 AGSL 折射与着色器材质，不提供 Android 13 及以下的简化玻璃降级模式。
+- 编译环境：JDK 21、Gradle 9.6.0、Android SDK 37.1。
 
 ## 功能
 
 - 只使用在线翻译，Google 轻量翻译接口优先，MyMemory 作为备用；网络请求失败时会在画面不变的情况下自动重试最多 3 次；OCR 截图时会短暂隐藏译文字层，避免 OCR 把自己的中文译文误当成原文。
-- 主界面采用蓝色液态玻璃背景；功能分区使用半透明渐变玻璃面板，保留斜向反射带与圆角边缘，并移除顶部中央横向高光线，避免其在部分设备上显示成黑条。
+- 主界面接入 Glasmio 0.1.7 液态玻璃框架：使用独立背景采样层、AGSL 光学折射与着色器材质，面板、语言选择、操作按钮和滑块统一使用真实玻璃组件。
 - 桌面图标采用用户上传的单张 582×659 PNG，通过 Android 自适应图标安全边距适配圆形和圆角桌面遮罩。
 - 所有可点击按钮统一使用柔和胶囊式按压动效：触碰时轻微横向舒展、纵向压缩并扩散浅色高光，松开后弹性回位；语言选项静止时仍保持透明。
 - “当前状态”保持紧凑文字行。
@@ -33,7 +38,7 @@ Android 原生 Kotlin 屏幕翻译应用。仅保留在线翻译，支持英文�
 
 ## GitHub Actions 构建
 
-仅提交到 main 分支会自动运行 Build Android APK；构建必须使用仓库中配置的长期 Release 签名密钥，缺少签名 Secrets 时会直接失败，不会生成临时 Debug APK。
+仅提交到 main 分支会自动运行 Build Android APK；构建使用 JDK 21、Gradle 9.6.0 与 Android SDK 37.1，并且必须使用仓库中配置的长期 Release 签名密钥。缺少任一签名 Secret 时构建会直接失败，不会生成未签名或临时 Debug APK。
 
 首次启用长期签名时，请在 GitHub 仓库 Settings → Secrets and variables → Actions 中添加以下四个 Repository secrets：
 - `ANDROID_KEYSTORE_BASE64`：签名包内 `keystore-base64.txt` 的整行内容。
@@ -41,7 +46,7 @@ Android 原生 Kotlin 屏幕翻译应用。仅保留在线翻译，支持英文�
 - `ANDROID_KEY_ALIAS`：签名包内的 Alias。
 - `ANDROID_KEY_PASSWORD`：签名包内的 Key password。
 
-四项 Secrets 配齐后，Actions 会构建 `ScreenTranslator-release-apk`，该 APK 使用固定密钥签名，后续更新必须一直使用同一密钥。若 Secrets 尚未配置，只会生成临时 debug APK，不适合长期覆盖升级。不要把 JKS 或密码提交到仓库。
+四项 Secrets 配齐后，Actions 会构建 `ScreenTranslator-release-apk`，该 APK 使用固定密钥签名，后续更新必须一直使用同一密钥。缺少任一项时构建直接失败；不要把 JKS 或密码提交到仓库。
 
 
 ## 桌面图标原图素材

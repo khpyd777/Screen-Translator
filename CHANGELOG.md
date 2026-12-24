@@ -1,3 +1,11 @@
+## v1.2.0 (versionCode 50)
+
+- 主界面接入 Glasmio 0.1.7：使用 GlasmioBackdropHost 背景采样层、GlassSurface 玻璃材质与 GlasmioSlider；背景渐变和环境光效由玻璃材质统一采样，启用完整 AGSL 折射与着色器效果。
+- 最低 Android 版本提高至 Android 14（API 34），不再为 Android 13 及以下设备提供简化材质路径。
+- 升级构建工具链至 JDK 21、Gradle 9.6.0、Android Gradle Plugin 9.4.1，并使用 Android SDK 37.1。
+- 保留原有 applicationId、英文／日文 OCR 与在线翻译逻辑、屏幕翻译悬浮服务及长期 Release 签名配置。
+- Android versionName 更新为 1.2.0，versionCode 更新至 50；v1.1.0（versionCode 49）稳定回退提交保持不变。
+
 ## v1.1.0 (versionCode 49)
 
 - 统一前台通知名称，启动和状态更新时均显示“屏幕翻译器正在运行”。
