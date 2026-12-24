@@ -23,6 +23,7 @@ import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
 import android.hardware.display.DisplayManager
+import android.hardware.input.InputManager
 import android.hardware.display.VirtualDisplay
 import android.media.Image
 import android.media.ImageReader
@@ -41,6 +42,7 @@ import android.view.animation.DecelerateInterpolator
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
+import android.view.ViewTreeObserver
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.TextView
@@ -768,9 +770,10 @@ class ScreenTranslateService : Service() {
             gravity = Gravity.TOP or Gravity.LEFT
             x = 0
             y = 0
-            // Keep full-screen NOT_TOUCHABLE overlay opacity below Android's 0.8
-            // obscuring-touch threshold so taps outside the triangle handles pass through.
-            this.alpha = min(frameParams.alpha, 0.78f)
+            // Use the device-reported Android obscuring-touch limit, with a safety margin.
+            // This full-screen NOT_TOUCHABLE window must stay below that limit or touches
+            // to the underlying app can be blocked across the entire display.
+            this.alpha = min(frameParams.alpha, safeOverlayPassThroughAlpha())
         }
 
         val gripSize = dp(64)
@@ -787,7 +790,9 @@ class ScreenTranslateService : Service() {
             gravity = Gravity.TOP or Gravity.LEFT
             x = initialX + gripInset
             y = frameTop + gripInset
-            this.alpha = 0.92f
+            // Input-only window: the visible glass triangle is drawn in the frame window.
+            // Keep this window fully transparent so it adds no obscuring opacity.
+            this.alpha = 0f
         }
 
         val resize = CornerGripView(this, topLeft = false)
@@ -802,7 +807,9 @@ class ScreenTranslateService : Service() {
             gravity = Gravity.TOP or Gravity.LEFT
             x = initialX + initialWidth - gripSize - gripInset
             y = frameTop + initialHeight - gripSize - gripInset
-            this.alpha = 0.92f
+            // Input-only window: the visible glass triangle is drawn in the frame window.
+            // Keep this window fully transparent so it adds no obscuring opacity.
+            this.alpha = 0f
         }
 
         moveHandleParams = headerParams
@@ -875,6 +882,26 @@ class ScreenTranslateService : Service() {
         glasmioGripOverlay?.setGripPressed(topLeft, pressed, touchX, touchY)
     }
 
+    /**
+     * Android 12+ blocks touches that pass through an obscuring TYPE_APPLICATION_OVERLAY
+     * when its opacity exceeds the device's configured limit. Query that limit instead of
+     * assuming every Android build uses the default 0.8 value.
+     */
+    private fun safeOverlayPassThroughAlpha(): Float {
+        val maximumOpacity = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            try {
+                (getSystemService(Context.INPUT_SERVICE) as? InputManager)
+                    ?.getMaximumObscuringOpacityForTouch() ?: 0.8f
+            } catch (error: Exception) {
+                Log.w("ScreenTranslator", "Unable to read touch obscuring opacity limit", error)
+                0.7f
+            }
+        } else {
+            0.8f
+        }
+        return (maximumOpacity - 0.04f).coerceIn(0f, 0.76f)
+    }
+
     private fun updateGripWindowPositions(
         surface: View,
         frameWidth: Int,
@@ -916,6 +943,35 @@ class ScreenTranslateService : Service() {
             surface, surface.width, surface.height,
             moveHandle, moveParams, resizeHandle, resizeParams
         )
+    }
+
+    /** Sync input-only grip windows after the frame's new bounds have completed layout. */
+    private fun syncGripWindowsAfterNextLayout(
+        surface: View,
+        moveHandle: View,
+        moveParams: WindowManager.LayoutParams,
+        resizeHandle: View,
+        resizeParams: WindowManager.LayoutParams,
+        afterSync: () -> Unit
+    ) {
+        val observer = surface.viewTreeObserver
+        if (!observer.isAlive) {
+            surface.post {
+                syncGripWindowsToSurface(surface, moveHandle, moveParams, resizeHandle, resizeParams)
+                afterSync()
+            }
+            return
+        }
+        val listener = object : ViewTreeObserver.OnPreDrawListener {
+            override fun onPreDraw(): Boolean {
+                val currentObserver = surface.viewTreeObserver
+                if (currentObserver.isAlive) currentObserver.removeOnPreDrawListener(this)
+                syncGripWindowsToSurface(surface, moveHandle, moveParams, resizeHandle, resizeParams)
+                afterSync()
+                return true
+            }
+        }
+        observer.addOnPreDrawListener(listener)
     }
 
     private fun armFrameCompareWatchdog(generation: Long) {
@@ -1132,12 +1188,11 @@ class ScreenTranslateService : Service() {
                         resizeHandle.translationX = 0f
                         resizeHandle.translationY = 0f
 
-                        body.postOnAnimation {
-                            syncGripWindowsToSurface(body, header, headerParams, resizeHandle, resizeParams)
+                        syncGripWindowsAfterNextLayout(
+                            body, header, headerParams, resizeHandle, resizeParams
+                        ) {
                             finishGeometryAdjustment()
                         }
-                    } else if (event.actionMasked == MotionEvent.ACTION_UP) {
-                        handle.performClick()
                     }
                     true
                 }
@@ -1228,12 +1283,11 @@ class ScreenTranslateService : Service() {
                         // Re-anchor both controls from the committed frame's measured screen bounds.
                         header.translationX = 0f
                         header.translationY = 0f
-                        body.postOnAnimation {
-                            syncGripWindowsToSurface(body, header, headerParams, handle, resizeParams)
+                        syncGripWindowsAfterNextLayout(
+                            body, header, headerParams, handle, resizeParams
+                        ) {
                             finishGeometryAdjustment()
                         }
-                    } else if (event.actionMasked == MotionEvent.ACTION_UP) {
-                        handle.performClick()
                     }
                     true
                 }
@@ -2357,18 +2411,13 @@ private class CornerGripView(
 
     init {
         contentDescription = if (topLeft) "拖动移动翻译框" else "拖动调整翻译框大小"
-        isClickable = true
+        isClickable = false
         isFocusable = false
         setBackgroundColor(Color.TRANSPARENT)
         setLayerType(View.LAYER_TYPE_NONE, null)
     }
 
     private fun dp(value: Float): Float = value * density
-
-    override fun performClick(): Boolean {
-        super.performClick()
-        return true
-    }
 
     fun containsGripTouch(x: Float, y: Float): Boolean {
         if (width <= 0 || height <= 0) return true

@@ -1,3 +1,11 @@
+## v3.0.1 触摸穿透与手柄同步修复（versionCode 301）
+
+- 修正全屏 `FLAG_NOT_TOUCHABLE` 悬浮窗口固定使用 `alpha=0.78` 的问题；Android 12+ 改为读取设备 `InputManager.getMaximumObscuringOpacityForTouch()`，并留出透明度余量，避免设备阈值较低时底层应用全屏触摸被系统拦截。
+- 左上与右下透明触摸窗口改为 `alpha=0` 的输入专用窗口；玻璃三角形仍由全屏视觉层中的 Glasmio 绘制，避免多层窗口透明度叠加。
+- 恢复触摸 View 的非 clickable 状态，移除无实际点击动作的 `performClick()` 调用；移动和缩放手势仍由自定义触摸监听处理。
+- 移动／缩放结束后，等外框下一次真实布局完成，再读取屏幕绝对坐标同步两个触摸窗口，避免在布局尚未完成时读取旧坐标。
+- OCR、语言识别、英文／日文→简体中文翻译、译文布局与永久 Release 签名配置不变。
+
 ## v3.0.0 Glasmio 主版本（versionCode 300）
 
 - 将 Glasmio 特别版的悬浮框方案提升为主要版本，正式 applicationId 恢复为 `com.screentranslator.app`，可覆盖升级原正式版；版本号为 3.0.0，versionCode 为 300。
