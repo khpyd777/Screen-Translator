@@ -58,6 +58,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.abs
+import kotlin.math.sqrt
 
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -713,7 +714,15 @@ class ScreenTranslateService : Service() {
             darkAppearance = getSharedPreferences("translator_setup", Context.MODE_PRIVATE)
                 .getBoolean("dark_appearance", true)
         )
-        surface.addView(frameOutline.view, FrameLayout.LayoutParams(-1, -1))
+        // The border is a separate top layer that exactly matches the translation container.
+        // Its transparent centre reveals the unchanged translation layer underneath.
+        val outlineBounds = FrameLayout.LayoutParams(-1, -1).apply {
+            topMargin = outputInset
+            bottomMargin = outputInset
+            leftMargin = outputInset
+            rightMargin = outputInset
+        }
+        surface.addView(frameOutline.view, outlineBounds)
 
         val availableWidth = (screenWidth - dp(32)).coerceAtLeast(1)
         val availableHeight = (screenHeight - dp(68)).coerceAtLeast(1)
@@ -813,7 +822,7 @@ class ScreenTranslateService : Service() {
             wm.addView(root, rootParams)
             wm.addView(moveHandle, headerParams)
             wm.addView(resize, resizeParams)
-            updateHeaderStatus("识别系统已启动；圆角边角手柄可移动和缩放")
+            updateHeaderStatus("识别系统已启动；圆角三角玻璃手柄可移动和缩放")
             latestGlassBackdrop?.let(frameOutline::setBackdrop)
         } catch (error: Exception) {
             Log.e("ScreenTranslator", "Unable to add overlay windows", error)
@@ -2488,7 +2497,7 @@ private class GlasmioFrameView(
                         val density = LocalDensity.current
                         val frameWidthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
                         val frameHeightPx = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
-                        val gripSizePx = with(density) { 36.dp.toPx() }
+                        val gripSizePx = with(density) { 64.dp.toPx() }
                         val gripInsetPx = with(density) { 1.dp.toPx() }
 
                         // Read the changing image inside the draw callbacks. This invalidates
@@ -2571,15 +2580,15 @@ private class GlasmioFrameView(
                         GlassSurface(
                             modifier = Modifier.fillMaxSize(),
                             backdrop = frameBackdrop,
-                            shape = androidx.compose.foundation.shape.RoundedCornerShape(15.dp),
+                            shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
                             emphasis = GlassEmphasis.Regular,
                             material = NavigationGlassMaterial.Clear
                         ) {}
 
-                        // Keep an even 11dp glass rim and a completely transparent centre.
+                        // Keep a single 3dp glass rim at the outside edge; the centre stays fully transparent.
                         ComposeCanvas(Modifier.fillMaxSize()) {
-                            val inset = 4.dp.toPx()
-                            val innerRadius = (15.dp.toPx() - inset).coerceAtLeast(1f)
+                            val inset = 3.dp.toPx()
+                            val innerRadius = (12.dp.toPx() - inset).coerceAtLeast(1f)
                             drawRoundRect(
                                 color = androidx.compose.ui.graphics.Color.Transparent,
                                 topLeft = Offset(inset, inset),
@@ -2603,7 +2612,7 @@ private class GlasmioFrameView(
                                     scaleY = moveScale
                                 },
                             backdrop = topLeftBackdrop,
-                            shape = RoundedCornerGripShape(topLeft = true),
+                            shape = RoundedTriangleGripShape(topLeft = true),
                             emphasis = GlassEmphasis.Regular,
                             material = NavigationGlassMaterial.Clear
                         ) {
@@ -2633,7 +2642,7 @@ private class GlasmioFrameView(
                                     scaleY = resizeScale
                                 },
                             backdrop = bottomRightBackdrop,
-                            shape = RoundedCornerGripShape(topLeft = false),
+                            shape = RoundedTriangleGripShape(topLeft = false),
                             emphasis = GlassEmphasis.Regular,
                             material = NavigationGlassMaterial.Clear
                         ) {
@@ -2668,8 +2677,8 @@ private class GlasmioFrameView(
     }
 }
 
-/** Large curved corner glass sectors that continue the frame's rounded contour. */
-private class RoundedCornerGripShape(private val topLeft: Boolean) : Shape {
+/** Rounded triangular glass controls fitted inside the top-left and bottom-right frame corners. */
+private class RoundedTriangleGripShape(private val topLeft: Boolean) : Shape {
     override fun createOutline(
         size: ComposeSize,
         layoutDirection: LayoutDirection,
@@ -2678,44 +2687,60 @@ private class RoundedCornerGripShape(private val topLeft: Boolean) : Shape {
         val inset = 0.75f * density.density
         val left = inset
         val top = inset
-        val right = (size.width - inset).coerceAtLeast(left)
-        val bottom = (size.height - inset).coerceAtLeast(top)
-        val innerCorner = 8f * density.density
-        val frameCorner = 15f * density.density
-        val width = (right - left).coerceAtLeast(1f)
-        val height = (bottom - top).coerceAtLeast(1f)
-        val path = ComposePath()
-        if (topLeft) {
-            path.moveTo(left + frameCorner, top)
-            path.lineTo(right - innerCorner, top)
-            path.quadraticTo(right, top, right, top + innerCorner)
-            path.cubicTo(
-                right,
-                top + height * 0.66f,
-                left + width * 0.66f,
-                bottom,
-                left + innerCorner,
-                bottom
-            )
-            path.quadraticTo(left, bottom, left, bottom - innerCorner)
-            path.lineTo(left, top + frameCorner)
-            path.quadraticTo(left, top, left + frameCorner, top)
+        val right = (size.width - inset).coerceAtLeast(left + 1f)
+        val bottom = (size.height - inset).coerceAtLeast(top + 1f)
+
+        // The long sides sit along the two outer frame edges; the diagonal faces inward.
+        val vertices = if (topLeft) {
+            listOf(Offset(left, top), Offset(right, top), Offset(left, bottom))
         } else {
-            path.moveTo(right - frameCorner, bottom)
-            path.lineTo(left + innerCorner, bottom)
-            path.quadraticTo(left, bottom, left, bottom - innerCorner)
-            path.cubicTo(
-                left,
-                bottom - height * 0.66f,
-                right - width * 0.66f,
-                top,
-                right,
-                top + innerCorner
-            )
-            path.lineTo(right, bottom - frameCorner)
-            path.quadraticTo(right, bottom, right - frameCorner, bottom)
+            listOf(Offset(right, bottom), Offset(left, bottom), Offset(right, top))
         }
-        path.close()
+        val cornerRadii = floatArrayOf(12f, 7f, 7f).map { it * density.density }
+
+        fun pointToward(point: Offset, target: Offset, distance: Float): Offset {
+            val dx = target.x - point.x
+            val dy = target.y - point.y
+            val length = sqrt(dx * dx + dy * dy).coerceAtLeast(1f)
+            val fraction = (distance / length).coerceIn(0f, 0.45f)
+            return Offset(point.x + dx * fraction, point.y + dy * fraction)
+        }
+
+        val before = Array(vertices.size) { index ->
+            pointToward(
+                vertices[index],
+                vertices[(index + vertices.size - 1) % vertices.size],
+                cornerRadii[index]
+            )
+        }
+        val after = Array(vertices.size) { index ->
+            pointToward(
+                vertices[index],
+                vertices[(index + 1) % vertices.size],
+                cornerRadii[index]
+            )
+        }
+
+        val path = ComposePath().apply {
+            moveTo(after[0].x, after[0].y)
+            for (index in 1 until vertices.size) {
+                lineTo(before[index].x, before[index].y)
+                quadraticTo(
+                    vertices[index].x,
+                    vertices[index].y,
+                    after[index].x,
+                    after[index].y
+                )
+            }
+            lineTo(before[0].x, before[0].y)
+            quadraticTo(
+                vertices[0].x,
+                vertices[0].y,
+                after[0].x,
+                after[0].y
+            )
+            close()
+        }
         return Outline.Generic(path)
     }
 }
