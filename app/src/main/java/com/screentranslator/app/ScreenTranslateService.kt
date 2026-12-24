@@ -82,7 +82,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size as ComposeSize
 import androidx.compose.ui.graphics.Color as ComposeColor
@@ -111,9 +110,12 @@ import io.github.neoruaa.glasmio.glass.GlassPressHighlight
 import io.github.neoruaa.glasmio.glass.GlassSurface
 import io.github.neoruaa.glasmio.glass.render.backdrops.emptyBackdrop
 
-private const val GRIP_TRIANGLE_FRACTION = 0.56f
-private const val GRIP_INNER_CORNER_RADIUS_DP = 6f
-private const val GRIP_OUTER_CORNER_RADIUS_MULTIPLIER = 1.8f
+private const val FRAME_STROKE_WIDTH_DP = 1f
+private const val FRAME_BORDER_INSET_DP = 1.5f
+private const val FRAME_CORNER_RADIUS_DP = 12f
+private const val GRIP_TRIANGLE_FRACTION = 0.42f
+private const val GRIP_OUTER_CORNER_RADIUS_DP = FRAME_CORNER_RADIUS_DP
+private const val GRIP_INNER_CORNER_RADIUS_DP = 4f
 
 class ScreenTranslateService : Service() {
     companion object {
@@ -2478,11 +2480,12 @@ private class FrameDecorationView(context: Context) : View(context) {
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         if (width <= 0 || height <= 0) return
-        val stroke = dp(1f)
-        val inset = dp(1f) + stroke / 2f
+        val stroke = dp(FRAME_STROKE_WIDTH_DP)
+        val inset = dp(FRAME_BORDER_INSET_DP)
         borderPaint.strokeWidth = stroke
         borderRect.set(inset, inset, width - inset, height - inset)
-        canvas.drawRoundRect(borderRect, dp(12f), dp(12f), borderPaint)
+        val cornerRadius = dp(FRAME_CORNER_RADIUS_DP)
+        canvas.drawRoundRect(borderRect, cornerRadius, cornerRadius, borderPaint)
     }
 }
 
@@ -2550,7 +2553,6 @@ private class GlasmioGripOverlay(context: Context) {
                                     scaleY = scale
                                     transformOrigin = TransformOrigin(0f, 0f)
                                 }
-                                .clip(moveShape)
                         ) {
                             GlassSurface(
                                 modifier = Modifier.fillMaxSize(),
@@ -2580,7 +2582,6 @@ private class GlasmioGripOverlay(context: Context) {
                                     scaleY = scale
                                     transformOrigin = TransformOrigin(1f, 1f)
                                 }
-                                .clip(resizeShape)
                         ) {
                             GlassSurface(
                                 modifier = Modifier.fillMaxSize(),
@@ -2630,15 +2631,17 @@ private class RoundedCornerTriangleShape(private val topLeft: Boolean) : Shape {
         layoutDirection: LayoutDirection,
         density: Density
     ): Outline {
-        val edgeInset = with(density) { 0.35.dp.toPx() }
-        val cornerRadius = with(density) { GRIP_INNER_CORNER_RADIUS_DP.dp.toPx() }
+        val edgeInset = with(density) { FRAME_BORDER_INSET_DP.dp.toPx() }
+        val outerCornerRadius = with(density) { GRIP_OUTER_CORNER_RADIUS_DP.dp.toPx() }
+        val innerCornerRadius = with(density) { GRIP_INNER_CORNER_RADIUS_DP.dp.toPx() }
         return Outline.Generic(
             roundedCornerTrianglePath(
                 bounds = size,
                 side = min(size.width, size.height) * GRIP_TRIANGLE_FRACTION,
                 edgeInset = edgeInset,
                 topLeft = topLeft,
-                cornerRadius = cornerRadius
+                outerCornerRadius = outerCornerRadius,
+                innerCornerRadius = innerCornerRadius
             )
         )
     }
@@ -2649,7 +2652,8 @@ private fun roundedCornerTrianglePath(
     side: Float,
     edgeInset: Float,
     topLeft: Boolean,
-    cornerRadius: Float
+    outerCornerRadius: Float,
+    innerCornerRadius: Float
 ): ComposePath {
     val left = edgeInset
     val top = edgeInset
@@ -2665,10 +2669,12 @@ private fun roundedCornerTrianglePath(
             Offset(right, bottom - limitedSide)
         )
     }
+    // The corner touching the frame uses the exact frame radius; the two inward tips
+    // use a smaller radius so their rounded transitions do not form a second inset arc.
     val radii = floatArrayOf(
-        cornerRadius * GRIP_OUTER_CORNER_RADIUS_MULTIPLIER,
-        cornerRadius,
-        cornerRadius
+        outerCornerRadius,
+        innerCornerRadius,
+        innerCornerRadius
     )
 
     fun pointToward(point: Offset, target: Offset, distance: Float): Offset {
