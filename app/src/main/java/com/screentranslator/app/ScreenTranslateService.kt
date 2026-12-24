@@ -437,19 +437,17 @@ class ScreenTranslateService : Service() {
 
         currentFrame.rootParams.width = screenWidth
         currentFrame.rootParams.height = screenHeight
-        moveHandleParams?.let { handleParams ->
-            handleParams.x = params.x
-            handleParams.y = params.y
-        }
-        resizeHandleParams?.let { handleParams ->
-            handleParams.x = params.x + params.width - handleParams.width
-            handleParams.y = params.y + params.height - handleParams.height
-        }
-
         try {
             wm.updateViewLayout(currentFrame.root, currentFrame.rootParams)
-            moveHandleParams?.let { headerOverlay?.let { view -> wm.updateViewLayout(view, it) } }
-            resizeHandleParams?.let { resizeOverlay?.let { view -> wm.updateViewLayout(view, it) } }
+            currentFrame.surface.postOnAnimation {
+                val moveView = headerOverlay ?: return@postOnAnimation
+                val moveParams = moveHandleParams ?: return@postOnAnimation
+                val resizeView = resizeOverlay ?: return@postOnAnimation
+                val resizeParams = resizeHandleParams ?: return@postOnAnimation
+                syncGripWindowsToSurface(
+                    currentFrame.surface, moveView, moveParams, resizeView, resizeParams
+                )
+            }
         } catch (error: Exception) {
             Log.e("ScreenTranslator", "Unable to reposition overlay after display rotation", error)
         }
@@ -817,8 +815,7 @@ class ScreenTranslateService : Service() {
     }
 
     private fun updateGripWindowPositions(
-        frameLeft: Int,
-        frameTop: Int,
+        surface: View,
         frameWidth: Int,
         frameHeight: Int,
         moveHandle: View,
@@ -826,13 +823,19 @@ class ScreenTranslateService : Service() {
         resizeHandle: View,
         resizeParams: WindowManager.LayoutParams
     ) {
-        moveParams.x = frameLeft
-        moveParams.y = frameTop
-        resizeParams.x = frameLeft + frameWidth - resizeParams.width
-        resizeParams.y = frameTop + frameHeight - resizeParams.height
+        if (surface.width <= 0 || surface.height <= 0 || frameWidth <= 0 || frameHeight <= 0) return
+
+        // Always use the frame's absolute display coordinates. LayoutParams.x/y and
+        // raw touch coordinates are not interchangeable with a child's local margins.
+        val location = IntArray(2)
+        surface.getLocationOnScreen(location)
+        moveParams.x = location[0]
+        moveParams.y = location[1]
+        resizeParams.x = location[0] + frameWidth - resizeParams.width
+        resizeParams.y = location[1] + frameHeight - resizeParams.height
+
         try {
-            // Move the WindowManager windows, not just their child pixels. This keeps
-            // the hit targets in exactly the same position as the visible glass triangles.
+            // Update actual touchable windows, not just View translations.
             wm.updateViewLayout(moveHandle, moveParams)
             wm.updateViewLayout(resizeHandle, resizeParams)
         } catch (error: Exception) {
@@ -848,10 +851,8 @@ class ScreenTranslateService : Service() {
         resizeParams: WindowManager.LayoutParams
     ) {
         if (surface.width <= 0 || surface.height <= 0) return
-        val location = IntArray(2)
-        surface.getLocationOnScreen(location)
         updateGripWindowPositions(
-            location[0], location[1], surface.width, surface.height,
+            surface, surface.width, surface.height,
             moveHandle, moveParams, resizeHandle, resizeParams
         )
     }
@@ -1045,7 +1046,7 @@ class ScreenTranslateService : Service() {
                         // View.translation only moves pixels inside a fixed overlay window and
                         // leaves its touchable region behind.
                         updateGripWindowPositions(
-                            nextX, nextY, bodyParams.width, bodyParams.height,
+                            body, bodyParams.width, bodyParams.height,
                             header, headerParams, resizeHandle, resizeParams
                         )
                     }
@@ -1141,7 +1142,7 @@ class ScreenTranslateService : Service() {
                         // Reposition the resize window itself so its visible and touch bounds
                         // stay attached to the previewed bottom-right frame corner.
                         updateGripWindowPositions(
-                            bodyParams.x, bodyParams.y, previewW, previewH,
+                            body, previewW, previewH,
                             header, headerParams, handle, resizeParams
                         )
                     }
