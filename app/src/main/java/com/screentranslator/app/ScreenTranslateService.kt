@@ -808,7 +808,7 @@ class ScreenTranslateService : Service() {
             wm.addView(root, rootParams)
             wm.addView(moveHandle, headerParams)
             wm.addView(resize, resizeParams)
-            updateHeaderStatus("识别系统已启动；圆角三角形手柄可移动和缩放")
+            updateHeaderStatus("识别系统已启动；圆角边角手柄可移动和缩放")
             latestGlassBackdrop?.let(frameOutline::setBackdrop)
         } catch (error: Exception) {
             Log.e("ScreenTranslator", "Unable to add overlay windows", error)
@@ -2460,9 +2460,9 @@ private class GlasmioFrameView(
                             backdrop = frameBackdrop,
                             shape = androidx.compose.foundation.shape.RoundedCornerShape(15.dp),
                             emphasis = GlassEmphasis.Regular,
-                            material = NavigationGlassMaterial.Clear,
-                            frostRadius = 0.dp,
-                            preserveBackdropColors = true
+                            material = NavigationGlassMaterial.RegularSmall,
+                            frostRadius = 5.dp,
+                            preserveBackdropColors = false
                         ) {}
 
                         // Keep an even 11dp glass rim and a completely transparent centre.
@@ -2481,7 +2481,7 @@ private class GlasmioFrameView(
                             )
                         }
 
-                        // Both rounded-triangle grips stay inset inside the frame boundary.
+                        // Rounded corner grips are integrated into the frame corners.
                         GlassSurface(
                             modifier = Modifier
                                 .align(Alignment.TopStart)
@@ -2492,11 +2492,11 @@ private class GlasmioFrameView(
                                     scaleY = moveScale
                                 },
                             backdrop = topLeftBackdrop,
-                            shape = RoundedTriangleGripShape(topLeft = true),
+                            shape = RoundedCornerGripShape(topLeft = true),
                             emphasis = GlassEmphasis.Regular,
-                            material = NavigationGlassMaterial.Clear,
-                            frostRadius = 0.dp,
-                            preserveBackdropColors = true
+                            material = NavigationGlassMaterial.RegularSmall,
+                            frostRadius = 4.dp,
+                            preserveBackdropColors = false
                         ) {}
                         GlassSurface(
                             modifier = Modifier
@@ -2508,11 +2508,11 @@ private class GlasmioFrameView(
                                     scaleY = resizeScale
                                 },
                             backdrop = bottomRightBackdrop,
-                            shape = RoundedTriangleGripShape(topLeft = false),
+                            shape = RoundedCornerGripShape(topLeft = false),
                             emphasis = GlassEmphasis.Regular,
-                            material = NavigationGlassMaterial.Clear,
-                            frostRadius = 0.dp,
-                            preserveBackdropColors = true
+                            material = NavigationGlassMaterial.RegularSmall,
+                            frostRadius = 4.dp,
+                            preserveBackdropColors = false
                         ) {}
                     }
                 }
@@ -2529,37 +2529,52 @@ private class GlasmioFrameView(
     }
 }
 
-/** Rounded triangular geometry; Glasmio supplies the actual material, rim and refraction. */
-private class RoundedTriangleGripShape(private val topLeft: Boolean) : Shape {
+/** Rounded corner tabs; Glasmio supplies the material, refraction and glass highlights. */
+private class RoundedCornerGripShape(private val topLeft: Boolean) : Shape {
     override fun createOutline(
         size: ComposeSize,
         layoutDirection: LayoutDirection,
         density: Density
     ): Outline {
-        val inset = 1.25f * density.density
+        val inset = 1.0f * density.density
         val left = inset
         val top = inset
         val right = (size.width - inset).coerceAtLeast(left)
         val bottom = (size.height - inset).coerceAtLeast(top)
-        val corner = 5.5f * density.density
+        val innerCorner = 6.5f * density.density
         val frameCorner = 15f * density.density
+        val width = (right - left).coerceAtLeast(1f)
+        val height = (bottom - top).coerceAtLeast(1f)
         val path = ComposePath()
         if (topLeft) {
             path.moveTo(left + frameCorner, top)
-            path.lineTo(right - corner, top)
-            path.quadraticTo(right, top, right, top + corner)
-            path.lineTo(left + corner, bottom - corner)
-            path.quadraticTo(left, bottom, left, bottom - corner)
+            path.lineTo(right - innerCorner, top)
+            path.quadraticTo(right, top, right, top + innerCorner)
+            path.cubicTo(
+                right,
+                top + height * 0.62f,
+                left + width * 0.62f,
+                bottom,
+                left + innerCorner,
+                bottom
+            )
+            path.quadraticTo(left, bottom, left, bottom - innerCorner)
             path.lineTo(left, top + frameCorner)
             path.quadraticTo(left, top, left + frameCorner, top)
         } else {
-            path.moveTo(right, top + corner)
+            path.moveTo(right - frameCorner, bottom)
+            path.lineTo(left + innerCorner, bottom)
+            path.quadraticTo(left, bottom, left, bottom - innerCorner)
+            path.cubicTo(
+                left,
+                bottom - height * 0.62f,
+                right - width * 0.62f,
+                top,
+                right,
+                top + innerCorner
+            )
             path.lineTo(right, bottom - frameCorner)
             path.quadraticTo(right, bottom, right - frameCorner, bottom)
-            path.lineTo(left + corner, bottom)
-            path.quadraticTo(left, bottom, left, bottom - corner)
-            path.lineTo(right - corner, top + corner)
-            path.quadraticTo(right, top, right, top + corner)
         }
         path.close()
         return Outline.Generic(path)
