@@ -695,7 +695,7 @@ class ScreenTranslateService : Service() {
             darkAppearance = getSharedPreferences("translator_setup", Context.MODE_PRIVATE)
                 .getBoolean("dark_appearance", true)
         )
-        surface.addView(frameOutline, FrameLayout.LayoutParams(-1, -1))
+        surface.addView(frameOutline.view, FrameLayout.LayoutParams(-1, -1))
 
         val availableWidth = (screenWidth - dp(32)).coerceAtLeast(1)
         val availableHeight = (screenHeight - dp(68)).coerceAtLeast(1)
@@ -2325,10 +2325,9 @@ class ScreenTranslateService : Service() {
 private class GlasmioFrameView(
     context: Context,
     darkAppearance: Boolean
-) : ComposeView(context) {
+) {
     private val backdropImage = mutableStateOf<ImageBitmap?>(null)
-
-    init {
+    val view: ComposeView = ComposeView(context).apply {
         setBackgroundColor(Color.TRANSPARENT)
         setLayerType(View.LAYER_TYPE_HARDWARE, null)
         setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
@@ -2433,6 +2432,7 @@ private class GlasmioFrameView(
                 }
             }
         }
+    }
     }
 
     fun setBackdrop(bitmap: Bitmap?) {
