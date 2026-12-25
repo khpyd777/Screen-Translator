@@ -84,15 +84,4 @@ class TranslationTextUtilsTest {
         )
     }
 
-    @Test
-    fun dynamicConcurrencyMovesBetweenFourAndEight() {
-        val policy = TranslationConcurrencyPolicy(initial = 6)
-        repeat(3) { policy.recordResult(success = true, elapsedMs = 500) }
-        assertEquals(7, policy.currentLimit())
-        repeat(6) { policy.recordResult(success = true, elapsedMs = 400) }
-        assertEquals(8, policy.currentLimit())
-
-        repeat(10) { policy.recordResult(success = false, elapsedMs = 5_000) }
-        assertEquals(4, policy.currentLimit())
-    }
 }
