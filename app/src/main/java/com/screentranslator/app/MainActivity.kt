@@ -5,8 +5,11 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.os.Build
+import android.os.PowerManager
 import android.provider.Settings
 import android.media.projection.MediaProjectionManager
+import android.media.projection.MediaProjectionConfig
 import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -495,7 +498,15 @@ private fun TranslatorHome(activity: MainActivity) {
                                 status = "请先允许显示在其他应用上层"
                             } else {
                                 val manager = activity.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-                                captureLauncher.launch(manager.createScreenCaptureIntent())
+                                // Capture the full display so switching apps does not stop capturing the source.
+                                val captureIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                                    manager.createScreenCaptureIntent(
+                                        MediaProjectionConfig.createConfigForDefaultDisplay()
+                                    )
+                                } else {
+                                    manager.createScreenCaptureIntent()
+                                }
+                                captureLauncher.launch(captureIntent)
                             }
                         }
                     ) {
@@ -538,6 +549,44 @@ private fun TranslatorHome(activity: MainActivity) {
                             Spacer(Modifier.width(5.dp))
                             Text("关闭", color = ink(), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                         }
+                    }
+                }
+
+                GlassSurface(
+                    modifier = Modifier.fillMaxWidth().height(52.dp),
+                    shape = ContinuousRoundedRectangle(17.dp),
+                    emphasis = GlassEmphasis.Regular,
+                    onClick = {
+                        val powerManager = activity.getSystemService(Context.POWER_SERVICE) as PowerManager
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
+                            !powerManager.isIgnoringBatteryOptimizations(activity.packageName)
+                        ) {
+                            try {
+                                activity.startActivity(
+                                    Intent(
+                                        Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                        Uri.parse("package:" + activity.packageName)
+                                    )
+                                )
+                                status = "请允许屏幕翻译器不受电池优化限制"
+                            } catch (error: Exception) {
+                                activity.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                                status = "请在电池设置中将屏幕翻译器设为不受限制"
+                            }
+                        } else {
+                            status = "系统电池优化豁免已开启；若仍被清理，请在手机管家允许后台活动与自启动"
+                        }
+                    }
+                ) {
+                    Row(
+                        Modifier.fillMaxSize().padding(horizontal = 15.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("后台运行保护", color = ink(), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            Text("减少切换应用后被系统省电策略暂停的概率", color = muted(), fontSize = 9.sp)
+                        }
+                        Text("设置", color = Aqua, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     }
                 }
 
