@@ -239,6 +239,10 @@ class ScreenTranslateService : Service() {
     // Freeze OCR sampling while the user moves/resizes the capture window.
     private var geometryAdjusting = false
     private var lastRecognizedSignature: String? = null
+    // Text identity is independent from OCR coordinates: scrolling moves labels, not translations.
+    private var lastTranslationContentSignature: String? = null
+    private var latestTranslationCandidates: List<BlockItem> = emptyList()
+    private var latestTranslationCaptureRegion: CaptureRegion? = null
     private var activeTranslationSignature: String? = null
     private var emptyCandidateRounds = 0
     private var emptyCandidateRecheck: Runnable? = null
@@ -2287,6 +2291,9 @@ class ScreenTranslateService : Service() {
                 emptyCandidateRecheck?.let { mainHandler.removeCallbacks(it) }
                 emptyCandidateRecheck = null
                 clearTranslationOverlay()
+                lastTranslationContentSignature = null
+                latestTranslationCandidates = emptyList()
+                latestTranslationCaptureRegion = null
                 updateHeaderStatus("连续两次未识别到原文，已清除旧译文")
                 // A transient empty OCR result must not leave a static landscape screen blank.
                 scheduleCaptureRetry(
@@ -2337,24 +2344,26 @@ class ScreenTranslateService : Service() {
         emptyCandidateRecheck?.let { mainHandler.removeCallbacks(it) }
         emptyCandidateRecheck = null
 
-        // The signature tracks language, text and coarse block geometry, not raw pixel animation.
-        val signature = candidates.joinToString(separator = "|") { item ->
-            val cell = dp(30).coerceAtLeast(1)
-            (if (item.japaneseSource) "ja:" else "en:") +
-                (item.bounds.left / cell) + ":" + (item.bounds.top / cell) + ":" +
-                item.text
-        }
-        val textChanged = signature != lastRecognizedSignature
+        // OCR coordinates are deliberately excluded: scrolling/repositioning updates labels,
+        // while only a changed set of recognized words can invalidate translations.
+        latestTranslationCandidates = candidates
+        latestTranslationCaptureRegion = captureRegion
+        val signature = TranslationTextUtils.recognitionContentSignature(
+            candidates.map { it.text to it.japaneseSource }
+        )
+        val textChanged = signature != lastTranslationContentSignature
         if (textChanged) {
             clearTranslationRetry()
+            lastTranslationContentSignature = signature
             lastRecognizedSignature = signature
             translationGeneration.incrementAndGet()
             activeTranslationJob?.cancel()
             activeTranslationJob = null
             activeTranslationSignature = null
-            // Keep the completed page visible until replacement translations are ready.
-            // The renderer overlays completed paragraphs and prunes stale labels only at commit.
-            updateHeaderStatus("识别到文字变化 · 保留旧译文并更新对应段落")
+            // A confirmed source-text change invalidates old overlay labels first.
+            // Cached translations for unchanged paragraphs may then be restored immediately.
+            clearTranslationOverlay()
+            updateHeaderStatus("检测到原文内容变化 · 已清除旧译文，正在更新")
         }
 
         val requestId = translationGeneration.get()
@@ -2371,9 +2380,10 @@ class ScreenTranslateService : Service() {
             .filter { translationCacheKey(it) !in cachedKeys }
 
         if (cachedItems.isNotEmpty()) {
+            // Reposition cached translations from the current OCR boxes and remove old-position labels.
             renderTranslations(
                 crop, cachedItems, captureRegion,
-                pruneObsoleteLabels = missingItems.isEmpty()
+                pruneObsoleteLabels = true
             )
         }
 
@@ -2391,6 +2401,19 @@ class ScreenTranslateService : Service() {
         activeTranslationSignature = signature
         updateHeaderStatus("OCR 已完成 · 在线翻译并行处理中")
         activeTranslationJob = scope.launch {
+            fun currentRenderTargets(): Pair<List<BlockItem>, CaptureRegion> {
+                val current = latestTranslationCandidates
+                val currentSignature = if (current.isEmpty()) "" else {
+                    TranslationTextUtils.recognitionContentSignature(
+                        current.map { it.text to it.japaneseSource }
+                    )
+                }
+                return if (currentSignature == signature && latestTranslationCaptureRegion != null) {
+                    current to latestTranslationCaptureRegion!!
+                } else {
+                    candidates to captureRegion
+                }
+            }
             val workChannel = Channel<BlockItem>(Channel.UNLIMITED)
             val resultsChannel = Channel<Pair<BlockItem, Result<String>>>(Channel.UNLIMITED)
             missingItems.forEach { workChannel.trySend(it) }
@@ -2432,7 +2455,8 @@ class ScreenTranslateService : Service() {
 
                         // Re-use one translation at every position containing the same
                         // language + normalized source text in the current frame.
-                        val visible = candidates.mapNotNull { candidate ->
+                        val (renderCandidates, renderRegion) = currentRenderTargets()
+                        val visible = renderCandidates.mapNotNull { candidate ->
                             val translated = translationCache[translationCacheKey(candidate)]
                                 ?.trim().orEmpty()
                             if (translated.isNotBlank() &&
@@ -2440,7 +2464,9 @@ class ScreenTranslateService : Service() {
                             ) candidate.copy(translated = translated) else null
                         }.sortedWith(compareBy<BlockItem> { it.bounds.top }.thenBy { it.bounds.left })
 
-                        if (visible.isNotEmpty()) renderTranslations(crop, visible, captureRegion)
+                        if (visible.isNotEmpty()) {
+                            renderTranslations(crop, visible, renderRegion, pruneObsoleteLabels = true)
+                        }
                         updateHeaderStatus(
                             "在线翻译处理中 · 已显示 ${visible.size}/${candidates.size} 段"
                         )
@@ -2456,17 +2482,18 @@ class ScreenTranslateService : Service() {
                 workers.joinAll()
 
                 if (requestId != translationGeneration.get()) return@launch
-                val allTranslated = candidates.mapNotNull { candidate ->
+                val (finalCandidates, finalRegion) = currentRenderTargets()
+                val allTranslated = finalCandidates.mapNotNull { candidate ->
                     translationCache[translationCacheKey(candidate)]
                         ?.trim()
                         ?.takeIf { it.isNotBlank() && !it.equals(candidate.text, ignoreCase = true) }
                         ?.let { candidate.copy(translated = it) }
                 }.sortedWith(compareBy<BlockItem> { it.bounds.top }.thenBy { it.bounds.left })
-                val missingCount = (candidates.size - allTranslated.size).coerceAtLeast(0)
+                val missingCount = (finalCandidates.size - allTranslated.size).coerceAtLeast(0)
                 if (allTranslated.isNotEmpty()) {
                     renderTranslations(
-                        crop, allTranslated, captureRegion,
-                        pruneObsoleteLabels = missingCount == 0
+                        crop, allTranslated, finalRegion,
+                        pruneObsoleteLabels = true
                     )
                 }
 

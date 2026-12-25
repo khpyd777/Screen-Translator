@@ -69,6 +69,33 @@ class TranslationTextUtilsTest {
     }
 
     @Test
+    fun recognitionContentSignatureIgnoresOrderAndWhitespacePositionNoise() {
+        val beforeScroll = listOf("Hello world" to false, "こんにちは" to true)
+        val afterScroll = listOf(" こんにちは " to true, "Hello\nworld" to false)
+
+        assertEquals(
+            TranslationTextUtils.recognitionContentSignature(beforeScroll),
+            TranslationTextUtils.recognitionContentSignature(afterScroll)
+        )
+    }
+
+    @Test
+    fun recognitionContentSignatureDetectsChangedTextLanguageAndDuplicateCount() {
+        val original = TranslationTextUtils.recognitionContentSignature(
+            listOf("Hello" to false, "こんにちは" to true)
+        )
+        assertFalse(original == TranslationTextUtils.recognitionContentSignature(
+            listOf("Hello there" to false, "こんにちは" to true)
+        ))
+        assertFalse(original == TranslationTextUtils.recognitionContentSignature(
+            listOf("Hello" to true, "こんにちは" to true)
+        ))
+        assertFalse(original == TranslationTextUtils.recognitionContentSignature(
+            listOf("Hello" to false, "Hello" to false, "こんにちは" to true)
+        ))
+    }
+
+    @Test
     fun translationCacheKeyNormalizesWhitespaceButKeepsLanguageAndCaseSeparate() {
         assertEquals(
             TranslationTextUtils.translationCacheKey("  Hello\n world  ", false),

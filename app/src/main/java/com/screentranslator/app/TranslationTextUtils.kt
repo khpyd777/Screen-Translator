@@ -66,6 +66,15 @@ internal object TranslationTextUtils {
         (if (japanese) "ja:" else "en:") + normalizeForCache(text)
 
     /**
+     * Identify a recognized page by language and text only. Sorting removes OCR
+     * position/order noise; retaining duplicates still detects added/removed copies.
+     */
+    fun recognitionContentSignature(items: List<Pair<String, Boolean>>): String =
+        items.map { (text, japanese) -> translationCacheKey(text, japanese) }
+            .sorted()
+            .joinToString(separator = "|") { "${it.length}:$it" }
+
+    /**
      * Keep a translation label inside the visible output area, even when OCR detects
      * source text close to the right edge of the free frame.
      */
