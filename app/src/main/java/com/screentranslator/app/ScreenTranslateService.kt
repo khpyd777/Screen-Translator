@@ -190,6 +190,9 @@ class ScreenTranslateService : Service() {
     // Physical usable display edges: system bars, display cutout and rounded corners.
     // Gesture-exclusion areas are deliberately not treated as physical display boundaries.
     private val deviceSafeInsets = Rect()
+    // WindowInsets and child-frame margins must use the same root-window coordinate space.
+    private var deviceSafeWindowWidth = 0
+    private var deviceSafeWindowHeight = 0
     private var hasReceivedDeviceInsets = false
     private var landscapeGeometryNeedsRefresh = false
     private var recalculateLandscapeGeometryOnSafeBoundsUpdate = false
@@ -398,6 +401,12 @@ class ScreenTranslateService : Service() {
 
         val orientationChanged = (screenWidth > screenHeight) != (width > height)
         if (orientationChanged) landscapeGeometryNeedsRefresh = width > height
+        // The old insets belong to the previous display geometry. Discard them before
+        // applying the new root-window size; the next Insets pass repopulates this state.
+        deviceSafeInsets.setEmpty()
+        deviceSafeWindowWidth = 0
+        deviceSafeWindowHeight = 0
+        hasReceivedDeviceInsets = false
         beginGeometryAdjustment()
         screenWidth = width
         screenHeight = height
@@ -588,6 +597,14 @@ class ScreenTranslateService : Service() {
      * keep the frame inside the physical display's usable corner radius.
      */
     private fun updateDeviceSafeInsets(windowInsets: WindowInsets) {
+        // WindowInsets and child margins are both relative to this overlay root, not
+        // necessarily to DisplayMetrics when Android has inset or letterboxed a window.
+        val root = frame?.root
+        val windowWidth = root?.width?.takeIf { it > 0 } ?: screenWidth
+        val windowHeight = root?.height?.takeIf { it > 0 } ?: screenHeight
+        val origin = IntArray(2)
+        root?.getLocationOnScreen(origin)
+
         // These are actual display occlusions/reserved system bars. Gesture insets are
         // intentionally excluded: they are touch-avoidance zones, not missing display area.
         val stable = windowInsets.getInsetsIgnoringVisibility(
@@ -607,16 +624,16 @@ class ScreenTranslateService : Service() {
                     top = max(top, point.y)
                 }
                 RoundedCorner.POSITION_TOP_RIGHT -> {
-                    right = max(right, screenWidth - point.x)
+                    right = max(right, windowWidth - point.x)
                     top = max(top, point.y)
                 }
                 RoundedCorner.POSITION_BOTTOM_LEFT -> {
                     left = max(left, point.x)
-                    bottom = max(bottom, screenHeight - point.y)
+                    bottom = max(bottom, windowHeight - point.y)
                 }
                 RoundedCorner.POSITION_BOTTOM_RIGHT -> {
-                    right = max(right, screenWidth - point.x)
-                    bottom = max(bottom, screenHeight - point.y)
+                    right = max(right, windowWidth - point.x)
+                    bottom = max(bottom, windowHeight - point.y)
                 }
             }
         }
@@ -626,30 +643,39 @@ class ScreenTranslateService : Service() {
         includeRoundedCorner(RoundedCorner.POSITION_BOTTOM_RIGHT)
 
         val next = Rect(
-            left.coerceIn(0, (screenWidth - 1).coerceAtLeast(0)),
-            top.coerceIn(0, (screenHeight - 1).coerceAtLeast(0)),
-            right.coerceIn(0, (screenWidth - 1).coerceAtLeast(0)),
-            bottom.coerceIn(0, (screenHeight - 1).coerceAtLeast(0))
+            left.coerceIn(0, (windowWidth - 1).coerceAtLeast(0)),
+            top.coerceIn(0, (windowHeight - 1).coerceAtLeast(0)),
+            right.coerceIn(0, (windowWidth - 1).coerceAtLeast(0)),
+            bottom.coerceIn(0, (windowHeight - 1).coerceAtLeast(0))
         )
         val firstInsets = !hasReceivedDeviceInsets
+        val windowSizeChanged =
+            windowWidth != deviceSafeWindowWidth || windowHeight != deviceSafeWindowHeight
         hasReceivedDeviceInsets = true
+        deviceSafeWindowWidth = windowWidth
+        deviceSafeWindowHeight = windowHeight
         val changed = next != deviceSafeInsets
         if (changed) deviceSafeInsets.set(next)
 
-        if (changed || firstInsets) {
+        if (changed || firstInsets || windowSizeChanged) {
             Log.i(
                 "ScreenTranslator",
-                "Physical display-safe edges updated: left=$left top=$top right=$right bottom=$bottom"
+                "Overlay safe bounds updated: root=${windowWidth}x${windowHeight} " +
+                    "origin=${origin[0]},${origin[1]} display=${screenWidth}x${screenHeight} " +
+                    "insets=left:${left} top:${top} right:${right} bottom:${bottom}"
             )
         }
 
         // Do not update WindowManager windows from inside the Insets dispatch traversal.
         // Initial landscape sizing and post-rotation sizing wait for these fresh physical bounds.
         if (screenWidth > screenHeight && frame != null &&
-            (changed || firstInsets || landscapeGeometryNeedsRefresh)
+            (changed || firstInsets || windowSizeChanged || landscapeGeometryNeedsRefresh)
         ) {
+            // First insets delivery constrains the existing frame; it must not reset a
+            // user-moved frame to the initial centre. Only a real geometry change requests
+            // a fresh initial landscape size/position.
             scheduleSafeBoundsUpdate(
-                recalculateGeometry = firstInsets || landscapeGeometryNeedsRefresh
+                recalculateGeometry = landscapeGeometryNeedsRefresh
             )
         }
     }
@@ -687,8 +713,14 @@ class ScreenTranslateService : Service() {
     }
 
     private fun landscapeSafeBounds(): Rect {
-        val width = screenWidth.coerceAtLeast(1)
-        val height = screenHeight.coerceAtLeast(1)
+        // Use the exact root-window dimensions matching the saved WindowInsets values.
+        // If rotation changed but the root has not completed its new layout yet, fall
+        // back to the new physical display size until fresh insets arrive.
+        val sizeMatchesOrientation =
+            deviceSafeWindowWidth > 0 && deviceSafeWindowHeight > 0 &&
+                ((deviceSafeWindowWidth > deviceSafeWindowHeight) == (screenWidth > screenHeight))
+        val width = (if (sizeMatchesOrientation) deviceSafeWindowWidth else screenWidth).coerceAtLeast(1)
+        val height = (if (sizeMatchesOrientation) deviceSafeWindowHeight else screenHeight).coerceAtLeast(1)
         val left = deviceSafeInsets.left.coerceIn(0, width - 1)
         val top = deviceSafeInsets.top.coerceIn(0, height - 1)
         val right = (width - deviceSafeInsets.right).coerceIn(left + 1, width)
@@ -1001,6 +1033,11 @@ class ScreenTranslateService : Service() {
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
+            // Keep the transparent container in full-display coordinates. We apply the
+            // actual safe-area limits to the frame itself using the delivered WindowInsets.
+            setFitInsetsTypes(0)
+            layoutInDisplayCutoutMode =
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
             gravity = Gravity.TOP or Gravity.LEFT
             x = 0
             y = 0
@@ -1025,6 +1062,10 @@ class ScreenTranslateService : Service() {
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
+            // Match the full-display coordinates used by getLocationOnScreen().
+            setFitInsetsTypes(0)
+            layoutInDisplayCutoutMode =
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
             gravity = Gravity.TOP or Gravity.LEFT
             x = initialX + gripInset
             y = frameTop + gripInset
@@ -1041,6 +1082,10 @@ class ScreenTranslateService : Service() {
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
+            // Match the full-display coordinates used by getLocationOnScreen().
+            setFitInsetsTypes(0)
+            layoutInDisplayCutoutMode =
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
             gravity = Gravity.TOP or Gravity.LEFT
             x = initialX + initialWidth - gripSize - gripInset
             y = frameTop + initialHeight - gripSize - gripInset
@@ -1436,6 +1481,15 @@ class ScreenTranslateService : Service() {
         contentSurface.scaleY = 1f
     }
 
+
+    /** A deliberate user drag takes precedence over a pending post-rotation re-centre. */
+    private fun keepUserLandscapePlacement() {
+        if (screenWidth > screenHeight && landscapeGeometryNeedsRefresh) {
+            landscapeGeometryNeedsRefresh = false
+            recalculateLandscapeGeometryOnSafeBoundsUpdate = false
+        }
+    }
+
     private fun installMoveDrag(
         handle: CornerGripView,
         controlSurface: View,
@@ -1479,6 +1533,7 @@ class ScreenTranslateService : Service() {
                     val dy = (event.rawY - downY).toInt()
                     if (!dragging && (abs(dx) > touchSlop || abs(dy) > touchSlop)) {
                         dragging = true
+                        keepUserLandscapePlacement()
                         beginGeometryAdjustment()
                     }
                     if (dragging) {
@@ -1574,6 +1629,7 @@ class ScreenTranslateService : Service() {
                     val dy = (event.rawY - downY).toInt()
                     if (!dragging && (abs(dx) > touchSlop || abs(dy) > touchSlop)) {
                         dragging = true
+                        keepUserLandscapePlacement()
                         beginGeometryAdjustment()
                     }
                     if (dragging) {
