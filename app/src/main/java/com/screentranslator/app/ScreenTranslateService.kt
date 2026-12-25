@@ -196,10 +196,11 @@ class ScreenTranslateService : Service() {
     private var pendingCaptureRunnable: Runnable? = null
     private var pendingCleanCaptureRunnable: Runnable? = null
     private var cleanCapturePending = false // Accessed only on main thread.
-    private var cleanCaptureReady = false // True after the cleared translation surface has drawn.
+    private var cleanCaptureReady = false // True after the hidden output has passed a draw traversal.
     private var cleanCapturePreDrawObserver: ViewTreeObserver? = null
     private var cleanCapturePreDrawListener: ViewTreeObserver.OnPreDrawListener? = null
     private var cleanCaptureOutput: FrameLayout? = null
+    private var cleanCapturePreviousVisibility = View.VISIBLE
     private var cleanCaptureWatchdog: Runnable? = null // Accessed only on main thread.
     private var captureRetryRunnable: Runnable? = null
     @Volatile private var activeTranslationJob: Job? = null
@@ -235,6 +236,9 @@ class ScreenTranslateService : Service() {
     private var lastPortraitDeepScanAt = 0L
     @Volatile private var lastPixelHash = Long.MIN_VALUE
     private var lastVisibleFrameHash = Long.MIN_VALUE
+    // The next composited frame reflects our own overlay restore/render; baseline it once
+    // so the overlay itself cannot recursively trigger another clean OCR capture.
+    private var overlayHashBaselinePending = false
     private val translationTextViews = mutableMapOf<String, TextView>()
     // Visual-only sampling remains active while OCR is intentionally paused for gestures.
     private var glassInteractionActive = false
@@ -959,6 +963,12 @@ class ScreenTranslateService : Service() {
                     screenWidth <= screenHeight &&
                     (lastPortraitDeepScanAt == 0L ||
                         now - lastPortraitDeepScanAt >= PORTRAIT_DEEP_SCAN_INTERVAL_MS)
+                if (overlayHashBaselinePending) {
+                    overlayHashBaselinePending = false
+                    lastVisibleFrameHash = hash
+                    Log.d("ScreenTranslator", "Baselined one frame after translation overlay composition")
+                    return@withContext
+                }
                 val frameContentChanged = hash != lastVisibleFrameHash
                 // Only a timer-only pass is suppressible by the setting. A genuine
                 // visible frame change must still be OCR-processed even at the timer boundary.
@@ -989,16 +999,17 @@ class ScreenTranslateService : Service() {
                         return@Runnable
                     }
                     val activeFrame = frame ?: return@Runnable
-                    // Remove the old translations once before OCR. Keep the transparent
-                    // content surface visible: do not hide it and restore the old labels
-                    // after capture. The next OCR pass will render cached/new translations.
+                    // Our Chinese labels sit directly over the original source text.
+                    // Hide only the text layer briefly so MediaProjection captures the
+                    // unobstructed source, while keeping the frame outline visible.
                     val output = activeFrame.output
+                    val previousVisibility = output.visibility
                     try { source.acquireLatestImage()?.close() } catch (_: Exception) { }
                     cleanCapturePending = true
                     cleanCaptureReady = false
                     cleanCaptureOutput = output
-                    clearTranslationOverlay()
-                    output.visibility = View.VISIBLE
+                    cleanCapturePreviousVisibility = previousVisibility
+                    output.visibility = View.INVISIBLE
                     output.invalidate()
 
                     // If a screen transition or ImageReader stall prevents the clean-frame
@@ -1009,8 +1020,9 @@ class ScreenTranslateService : Service() {
                         pendingCleanCaptureRunnable?.let { mainHandler.removeCallbacks(it) }
                         pendingCleanCaptureRunnable = null
                         removeCleanCapturePreDrawListener()
-                        output.visibility = View.VISIBLE
+                        output.visibility = previousVisibility
                         output.invalidate()
+                        overlayHashBaselinePending = true
                         cleanCaptureOutput = null
                         cleanCapturePending = false
                         cleanCaptureReady = false
@@ -1037,11 +1049,9 @@ class ScreenTranslateService : Service() {
                             Log.e("ScreenTranslator", "Unable to acquire clean OCR frame", error)
                             null
                         }
-                        // The old labels were deleted before this frame was captured.
-                        // Keep the content surface visible and let OCR/translation add
-                        // back only labels belonging to the current source text.
-                        output.visibility = View.VISIBLE
+                        output.visibility = previousVisibility
                         output.invalidate()
+                        overlayHashBaselinePending = true
                         if (cleanCaptureOutput === output) cleanCaptureOutput = null
                         cleanCapturePending = false
                         cleanCaptureReady = false
@@ -1484,7 +1494,6 @@ class ScreenTranslateService : Service() {
         updateHeaderStatus("$reason；稍后自动重试")
     }
 
-    // Wait until the old translation labels have been removed from a draw traversal.
     private fun armCleanCaptureReadiness(output: FrameLayout) {
         removeCleanCapturePreDrawListener()
         val observer = output.viewTreeObserver
@@ -1530,8 +1539,9 @@ class ScreenTranslateService : Service() {
         cleanCaptureWatchdog = null
         removeCleanCapturePreDrawListener()
         cleanCaptureOutput?.let { output ->
-            output.visibility = View.VISIBLE
+            output.visibility = cleanCapturePreviousVisibility
             output.invalidate()
+            overlayHashBaselinePending = true
         }
         cleanCaptureOutput = null
         cleanCapturePending = false
@@ -3499,7 +3509,10 @@ class ScreenTranslateService : Service() {
         obsoleteKeys.forEach { key ->
             translationTextViews.remove(key)?.let { output.removeView(it) }
         }
-        if (obsoleteKeys.isNotEmpty()) output.invalidate()
+        if (obsoleteKeys.isNotEmpty()) {
+            output.invalidate()
+            overlayHashBaselinePending = true
+        }
     }
 
     private fun createTranslationBackground(alpha: Int): GradientDrawable =
@@ -3576,6 +3589,7 @@ class ScreenTranslateService : Service() {
         } else {
             renderPortraitTranslations(crop, displayItems, pruneObsoleteLabels)
         }
+        overlayHashBaselinePending = true
     }
 
     /**
@@ -3923,8 +3937,10 @@ class ScreenTranslateService : Service() {
     private fun clearTranslationOverlay() {
         val output = frame?.output
         translationTextViews.values.toList().forEach { label -> output?.removeView(label) }
+        val hadTranslations = translationTextViews.isNotEmpty()
         translationTextViews.clear()
         output?.invalidate()
+        if (hadTranslations) overlayHashBaselinePending = true
     }
 
     private fun isJapaneseKana(char: Char): Boolean =
