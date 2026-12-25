@@ -3,6 +3,7 @@ package com.screentranslator.app
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -21,7 +22,7 @@ class ScreenOrientationDispatcherTest {
             ScreenOrientation.PORTRAIT,
             ScreenOrientationDispatcher.detectDisplayOrientation(800, 800)
         )
-        assertEquals(null, ScreenOrientationDispatcher.detectDisplayOrientation(0, 800))
+        assertNull(ScreenOrientationDispatcher.detectDisplayOrientation(0, 800))
     }
 
     @Test
