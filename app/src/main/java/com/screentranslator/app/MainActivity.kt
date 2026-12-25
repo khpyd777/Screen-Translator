@@ -160,10 +160,14 @@ private fun TranslatorHome(activity: MainActivity) {
     var translationBackgroundOpacity by remember {
         mutableFloatStateOf(prefs.getFloat("translation_background_opacity", 0.70f))
     }
+    var frameBorderTransparency by remember {
+        mutableFloatStateOf(prefs.getFloat("frame_border_transparency", 0.40f))
+    }
     var glassTransparency by remember {
         mutableFloatStateOf(prefs.getFloat("liquid_glass_transparency", 0.85f))
     }
     var translationOpacitySliderDragging by remember { mutableStateOf(false) }
+    var frameBorderTransparencySliderDragging by remember { mutableStateOf(false) }
     var glassTransparencySliderDragging by remember { mutableStateOf(false) }
     val displayedTranslationBackgroundOpacity by animateFloatAsState(
         targetValue = translationBackgroundOpacity,
@@ -172,6 +176,14 @@ private fun TranslatorHome(activity: MainActivity) {
             stiffness = 360f
         ),
         label = "translation-opacity-track-settle"
+    )
+    val displayedFrameBorderTransparency by animateFloatAsState(
+        targetValue = frameBorderTransparency,
+        animationSpec = if (frameBorderTransparencySliderDragging) snap() else spring(
+            dampingRatio = 0.9f,
+            stiffness = 360f
+        ),
+        label = "frame-border-transparency-track-settle"
     )
     val displayedGlassTransparency by animateFloatAsState(
         targetValue = glassTransparency,
@@ -214,6 +226,10 @@ private fun TranslatorHome(activity: MainActivity) {
                 putExtra(
                     ScreenTranslateService.EXTRA_TRANSLATION_BACKGROUND_OPACITY,
                     translationBackgroundOpacity
+                )
+                putExtra(
+                    ScreenTranslateService.EXTRA_FRAME_BORDER_TRANSPARENCY,
+                    frameBorderTransparency
                 )
             }
             ContextCompat.startForegroundService(activity, service)
@@ -350,6 +366,44 @@ private fun TranslatorHome(activity: MainActivity) {
                             valueRange = 0f..1f
                         )
                         Text("调整译文下方白色底层的不透明度；默认 70%，不影响悬浮框边框。", color = muted(), fontSize = 10.sp)
+                    }
+                }
+
+                LiquidGlassPanel {
+                    Column {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            SectionTitle("悬浮框边框透明度", "FRAME BORDER TRANSPARENCY")
+                            Spacer(Modifier.weight(1f))
+                            Text(
+                                (displayedFrameBorderTransparency * 100).toInt().toString() + "%",
+                                color = ink(),
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        GlasmioSlider(
+                            modifier = Modifier.observeSliderDragging {
+                                frameBorderTransparencySliderDragging = it
+                            },
+                            backdrop = LocalGlassBackdrop.current,
+                            value = displayedFrameBorderTransparency,
+                            onValueChange = {
+                                frameBorderTransparency = it
+                                prefs.edit().putFloat("frame_border_transparency", it).apply()
+                                activity.startService(
+                                    Intent(activity, ScreenTranslateService::class.java)
+                                        .setAction(ScreenTranslateService.ACTION_UPDATE_FRAME_BORDER_TRANSPARENCY)
+                                        .putExtra(ScreenTranslateService.EXTRA_FRAME_BORDER_TRANSPARENCY, it)
+                                )
+                            },
+                            valueRange = 0f..1f
+                        )
+                        Text(
+                            "同时调整外边框与两个玻璃三角按键；默认 40%，滑杆越往右越透明。",
+                            color = muted(),
+                            fontSize = 10.sp,
+                            lineHeight = 15.sp
+                        )
                     }
                 }
 
