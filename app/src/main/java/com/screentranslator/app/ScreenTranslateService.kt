@@ -196,11 +196,10 @@ class ScreenTranslateService : Service() {
     private var pendingCaptureRunnable: Runnable? = null
     private var pendingCleanCaptureRunnable: Runnable? = null
     private var cleanCapturePending = false // Accessed only on main thread.
-    private var cleanCaptureReady = false // True after the hidden output has passed a draw traversal.
+    private var cleanCaptureReady = false // True after the cleared translation surface has drawn.
     private var cleanCapturePreDrawObserver: ViewTreeObserver? = null
     private var cleanCapturePreDrawListener: ViewTreeObserver.OnPreDrawListener? = null
     private var cleanCaptureOutput: FrameLayout? = null
-    private var cleanCapturePreviousVisibility = View.VISIBLE
     private var cleanCaptureWatchdog: Runnable? = null // Accessed only on main thread.
     private var captureRetryRunnable: Runnable? = null
     @Volatile private var activeTranslationJob: Job? = null
@@ -990,17 +989,16 @@ class ScreenTranslateService : Service() {
                         return@Runnable
                     }
                     val activeFrame = frame ?: return@Runnable
-                    // Our Chinese labels sit directly over the original source text.
-                    // Hide only the text layer briefly so MediaProjection captures the
-                    // unobstructed source, while keeping the frame outline visible.
+                    // Remove the old translations once before OCR. Keep the transparent
+                    // content surface visible: do not hide it and restore the old labels
+                    // after capture. The next OCR pass will render cached/new translations.
                     val output = activeFrame.output
-                    val previousVisibility = output.visibility
                     try { source.acquireLatestImage()?.close() } catch (_: Exception) { }
                     cleanCapturePending = true
                     cleanCaptureReady = false
                     cleanCaptureOutput = output
-                    cleanCapturePreviousVisibility = previousVisibility
-                    output.visibility = View.INVISIBLE
+                    clearTranslationOverlay()
+                    output.visibility = View.VISIBLE
                     output.invalidate()
 
                     // If a screen transition or ImageReader stall prevents the clean-frame
@@ -1011,7 +1009,7 @@ class ScreenTranslateService : Service() {
                         pendingCleanCaptureRunnable?.let { mainHandler.removeCallbacks(it) }
                         pendingCleanCaptureRunnable = null
                         removeCleanCapturePreDrawListener()
-                        output.visibility = previousVisibility
+                        output.visibility = View.VISIBLE
                         output.invalidate()
                         cleanCaptureOutput = null
                         cleanCapturePending = false
@@ -1039,7 +1037,10 @@ class ScreenTranslateService : Service() {
                             Log.e("ScreenTranslator", "Unable to acquire clean OCR frame", error)
                             null
                         }
-                        output.visibility = previousVisibility
+                        // The old labels were deleted before this frame was captured.
+                        // Keep the content surface visible and let OCR/translation add
+                        // back only labels belonging to the current source text.
+                        output.visibility = View.VISIBLE
                         output.invalidate()
                         if (cleanCaptureOutput === output) cleanCaptureOutput = null
                         cleanCapturePending = false
@@ -1483,6 +1484,7 @@ class ScreenTranslateService : Service() {
         updateHeaderStatus("$reason；稍后自动重试")
     }
 
+    // Wait until the old translation labels have been removed from a draw traversal.
     private fun armCleanCaptureReadiness(output: FrameLayout) {
         removeCleanCapturePreDrawListener()
         val observer = output.viewTreeObserver
@@ -1528,7 +1530,7 @@ class ScreenTranslateService : Service() {
         cleanCaptureWatchdog = null
         removeCleanCapturePreDrawListener()
         cleanCaptureOutput?.let { output ->
-            output.visibility = cleanCapturePreviousVisibility
+            output.visibility = View.VISIBLE
             output.invalidate()
         }
         cleanCaptureOutput = null
