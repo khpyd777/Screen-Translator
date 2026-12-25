@@ -691,7 +691,7 @@ private fun TranslatorHome(activity: MainActivity) {
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(Modifier.weight(1f)) {
-                                SectionTitle("液态玻璃使用于Glasmio。", "GLASMIO LIQUID GLASS UI")
+                                SectionTitle("液态玻璃来源于Glasmio。", "GLASMIO LIQUID GLASS UI")
                             }
                             GlasmioButton(
                                 onClick = {
@@ -704,7 +704,7 @@ private fun TranslatorHome(activity: MainActivity) {
                                 },
                                 size = GlasmioButtonSize.Small,
                             ) {
-                                Text("点击前往", color = ink(), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                Text("点击前往该链接", color = ink(), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                             }
                         }
                         Spacer(Modifier.height(10.dp))

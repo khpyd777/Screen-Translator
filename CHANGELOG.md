@@ -1,3 +1,10 @@
+## v1.0.1 关于页文案调整（versionCode 111）
+
+- 关于页标题改为“液态玻璃来源于Glasmio。”。
+- 右侧按钮文字改为“点击前往该链接”，仍然打开 Glasmio 官方 GitHub 项目。
+- 基于 v1.1.12 的完整功能版本；不修改 OCR、在线翻译、全屏捕获、悬浮框、移动／缩放及后台服务逻辑。
+- versionName 1.0.1，versionCode 111；最低 Android 15（API 35）。
+
 ## v1.1.12 Glasmio 相邻融合与透明度调节增强（versionCode 112）
 
 - 使用 Glasmio 0.1.7 的 GlasmioToolbarActionGroup（Merged）将“开始实时翻译”和“关闭”合并为相邻共享材质的玻璃操作组，点击区域仍然独立。
