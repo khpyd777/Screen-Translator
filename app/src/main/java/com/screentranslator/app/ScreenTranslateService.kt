@@ -810,17 +810,19 @@ class ScreenTranslateService : Service() {
                     lastPixelHash = Long.MIN_VALUE
                     return@withContext
                 }
+                // Deep-scan timing must be independent of ordinary pixel changes.
+                // A blinking cursor or animation must not keep resetting the timer and
+                // indefinitely postpone the clean OCR pass that reveals text under labels.
                 val forceLandscapeDeepScan = screenWidth > screenHeight &&
-                    now - lastLandscapeDeepScanAt >= LANDSCAPE_DEEP_SCAN_INTERVAL_MS
+                    (lastLandscapeDeepScanAt == 0L ||
+                        now - lastLandscapeDeepScanAt >= LANDSCAPE_DEEP_SCAN_INTERVAL_MS)
                 if (hash == lastVisibleFrameHash && !forceLandscapeDeepScan) return@withContext
                 lastVisibleFrameHash = hash
-                if (screenWidth > screenHeight) {
+                if (screenWidth > screenHeight && forceLandscapeDeepScan) {
                     lastLandscapeDeepScanAt = now
-                    if (forceLandscapeDeepScan) {
-                        // Do not let the previous crop hash suppress a scheduled clean OCR pass.
-                        lastPixelHash = Long.MIN_VALUE
-                        Log.i("ScreenTranslator", "Landscape periodic deep scan triggered")
-                    }
+                    // Do not let the previous crop hash suppress a scheduled clean OCR pass.
+                    lastPixelHash = Long.MIN_VALUE
+                    Log.i("ScreenTranslator", "Landscape periodic deep scan triggered")
                 }
 
                 pendingCaptureRunnable?.let { mainHandler.removeCallbacks(it) }

@@ -17,8 +17,8 @@ android {
         applicationId = "com.screentranslator.app"
         minSdk = 34
         targetSdk = 35
-        versionCode = 325
-        versionName = "3.1.15"
+        versionCode = 326
+        versionName = "3.1.16"
     }
     signingConfigs {
         create("release") {
