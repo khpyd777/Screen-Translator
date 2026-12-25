@@ -2457,8 +2457,8 @@ class ScreenTranslateService : Service() {
         }
         val rawCandidates = results.flatMap { (result, fromJapaneseRecognizer) ->
             result.textBlocks.flatMap blockLoop@{ block ->
-                paragraphLineGroups(block.lines).flatMap paragraphLoop@{ selectedParagraphLines ->
-                    val selectedParagraphLines = selectedParagraphLines.filter { line ->
+                paragraphLineGroups(block.lines).flatMap paragraphLoop@{ paragraphLines ->
+                    val selectedParagraphLines = paragraphLines.filter { line ->
                         TranslationTextUtils.matchesSelectedSourceLanguage(
                             line.text, selectedJapaneseSource
                         )
