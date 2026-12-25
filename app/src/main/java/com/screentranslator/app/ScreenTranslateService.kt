@@ -589,7 +589,7 @@ class ScreenTranslateService : Service() {
 
         fun includeRoundedCorner(position: Int) {
             val corner = windowInsets.getRoundedCorner(position) ?: return
-            val point = corner.position
+            val point = corner.center
             when (position) {
                 RoundedCorner.POSITION_TOP_LEFT -> {
                     left = max(left, point.x)
