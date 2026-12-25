@@ -1416,7 +1416,8 @@ class ScreenTranslateService : Service() {
                         clearTranslationOverlay()
                     }
                     val wasDragging = dragging
-                    if (wasDragging && event.actionMasked == MotionEvent.ACTION_UP) {
+                    if (wasDragging) {
+                        // ACTION_CANCEL also requests a final layout pass before hit-window sync.
                         applyMoveDelta(dx, dy)
                     }
 
@@ -1522,7 +1523,8 @@ class ScreenTranslateService : Service() {
                         dragging = true
                     }
                     val wasDragging = dragging
-                    if (wasDragging && event.actionMasked == MotionEvent.ACTION_UP) {
+                    if (wasDragging) {
+                        // ACTION_CANCEL also requests a final layout pass before hit-window sync.
                         applyResizeDelta(dx, dy)
                     }
 
