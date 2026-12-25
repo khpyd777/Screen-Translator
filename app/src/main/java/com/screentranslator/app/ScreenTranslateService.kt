@@ -754,8 +754,9 @@ class ScreenTranslateService : Service() {
 
         val displayWidth = snapshot.displayWidth
         val displayHeight = snapshot.displayHeight
-        val bufferWidth = snapshot.bufferWidth
-        val bufferHeight = snapshot.bufferHeight
+        // Preserve the established portrait mapping; captureWidth/Height track the ImageReader surface.
+        val bufferWidth = captureWidth.coerceAtLeast(1)
+        val bufferHeight = captureHeight.coerceAtLeast(1)
 
         val transformedParent = view.parent as? View
         val visibleWidth = ceil(view.width * (transformedParent?.scaleX ?: 1f))
