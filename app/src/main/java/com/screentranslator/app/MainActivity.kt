@@ -707,6 +707,7 @@ private fun TranslatorHome(activity: MainActivity) {
                     .navigationBarsPadding(),
             )
         }
+        }
         )
     }
 }
