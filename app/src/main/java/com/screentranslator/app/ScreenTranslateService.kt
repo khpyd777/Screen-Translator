@@ -1354,9 +1354,25 @@ class ScreenTranslateService : Service() {
         var startFrameX = 0
         var startFrameY = 0
         var dragging = false
-        var appliedDx = 0
-        var appliedDy = 0
         val touchSlop = ViewConfiguration.get(this).scaledTouchSlop
+
+        fun applyMoveDelta(dx: Int, dy: Int) {
+            val bounds = frameMovementBounds()
+            val maxX = (bounds.right - frameParams.width).coerceAtLeast(bounds.left)
+            val maxY = (bounds.bottom - frameParams.height).coerceAtLeast(bounds.top)
+            frameParams.x = (startFrameX + dx).coerceIn(bounds.left, maxX)
+            frameParams.y = (startFrameY + dy).coerceIn(bounds.top, maxY)
+
+            // Keep the committed child layout as the only geometry source while dragging.
+            // Both sibling layers are laid out together; no translation preview is handed
+            // off to a different position on ACTION_UP.
+            applyFrameLayerGeometry(
+                controlSurface, frameParams.width, frameParams.height, frameParams.x, frameParams.y
+            )
+            applyFrameLayerGeometry(
+                contentSurface, frameParams.width, frameParams.height, frameParams.x, frameParams.y
+            )
+        }
 
         handle.setOnTouchListener { _, event ->
             if (event.actionMasked == MotionEvent.ACTION_DOWN &&
@@ -1370,8 +1386,6 @@ class ScreenTranslateService : Service() {
                     startFrameX = frameParams.x
                     startFrameY = frameParams.y
                     dragging = false
-                    appliedDx = 0
-                    appliedDy = 0
                     glassInteractionActive = true
                     beginGeometryAdjustment()
                     val visualTouch = handle.visualTouchPosition(event.x, event.y)
@@ -1383,46 +1397,38 @@ class ScreenTranslateService : Service() {
                     val dy = (event.rawY - downY).toInt()
                     if (!dragging && (abs(dx) > touchSlop || abs(dy) > touchSlop)) {
                         dragging = true
+                        // Delete displayed labels/backgrounds only after real movement begins.
+                        // Translation cache and the translation pipeline are retained.
+                        clearTranslationOverlay()
                     }
-                    if (dragging) {
-                        val bounds = frameMovementBounds()
-                        val maxX = (bounds.right - frameParams.width).coerceAtLeast(bounds.left)
-                        val maxY = (bounds.bottom - frameParams.height).coerceAtLeast(bounds.top)
-                        val nextX = (startFrameX + dx).coerceIn(bounds.left, maxX)
-                        val nextY = (startFrameY + dy).coerceIn(bounds.top, maxY)
-                        appliedDx = nextX - startFrameX
-                        appliedDy = nextY - startFrameY
-                        // Border/control owns the drag; translation content mirrors it only.
-                        controlSurface.translationX = appliedDx.toFloat()
-                        controlSurface.translationY = appliedDy.toFloat()
-                        contentSurface.translationX = appliedDx.toFloat()
-                        contentSurface.translationY = appliedDy.toFloat()
-                        // Keep the active input window stationary for this pointer stream.
-                        // Re-anchor both corner targets only after the gesture commits.
-                    }
+                    if (dragging) applyMoveDelta(dx, dy)
                     true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    val dx = (event.rawX - downX).toInt()
+                    val dy = (event.rawY - downY).toInt()
+                    if (!dragging &&
+                        event.actionMasked == MotionEvent.ACTION_UP &&
+                        (abs(dx) > touchSlop || abs(dy) > touchSlop)
+                    ) {
+                        // Preserve fast drags even when Android delivers no intermediate MOVE.
+                        dragging = true
+                        clearTranslationOverlay()
+                    }
                     val wasDragging = dragging
+                    if (wasDragging && event.actionMasked == MotionEvent.ACTION_UP) {
+                        applyMoveDelta(dx, dy)
+                    }
+
                     dragging = false
                     animateSlimePress(handle, false)
                     glassInteractionActive = false
+
                     if (wasDragging) {
-                        val bounds = frameMovementBounds()
-                        val maxX = (bounds.right - frameParams.width).coerceAtLeast(bounds.left)
-                        val maxY = (bounds.bottom - frameParams.height).coerceAtLeast(bounds.top)
-                        if (event.actionMasked == MotionEvent.ACTION_UP) {
-                            val finalDx = (event.rawX - downX).toInt()
-                            val finalDy = (event.rawY - downY).toInt()
-                            appliedDx = (startFrameX + finalDx).coerceIn(bounds.left, maxX) - startFrameX
-                            appliedDy = (startFrameY + finalDy).coerceIn(bounds.top, maxY) - startFrameY
-                        }
-                        frameParams.x = (startFrameX + appliedDx).coerceIn(bounds.left, maxX)
-                        frameParams.y = (startFrameY + appliedDy).coerceIn(bounds.top, maxY)
-                        applyFrameLayerGeometry(controlSurface, frameParams.width, frameParams.height, frameParams.x, frameParams.y, preservePreviewTransform = true)
-                        applyFrameLayerGeometry(contentSurface, frameParams.width, frameParams.height, frameParams.x, frameParams.y, preservePreviewTransform = true)
-                        syncGripWindowsAfterNextLayout(controlSurface, moveHandle, moveParams, resizeHandle, resizeParams) {
-                            finishFrameLayerCommit(controlSurface, contentSurface)
+                        // Re-anchor both independent hit windows after the final child layout.
+                        syncGripWindowsAfterNextLayout(
+                            controlSurface, moveHandle, moveParams, resizeHandle, resizeParams
+                        ) {
                             finishGeometryAdjustment()
                         }
                     } else {
@@ -1453,6 +1459,29 @@ class ScreenTranslateService : Service() {
         var dragging = false
         val touchSlop = ViewConfiguration.get(this).scaledTouchSlop
 
+        fun applyResizeDelta(dx: Int, dy: Int) {
+            val bounds = frameMovementBounds()
+            val availableWidth = (bounds.right - frameParams.x).coerceAtLeast(1)
+            val minWidth = dp(190).coerceAtMost(availableWidth)
+            previewW = (startW + dx).coerceIn(minWidth, availableWidth)
+
+            val availableHeight = (bounds.bottom - frameParams.y).coerceAtLeast(1)
+            val minHeight = dp(150).coerceAtMost(availableHeight)
+            previewH = (startH + dy).coerceIn(minHeight, availableHeight)
+
+            frameParams.width = previewW
+            frameParams.height = previewH
+
+            // Resize the actual sibling layouts directly instead of scaling two previews
+            // and trying to transfer their geometry after the finger is released.
+            applyFrameLayerGeometry(
+                controlSurface, frameParams.width, frameParams.height, frameParams.x, frameParams.y
+            )
+            applyFrameLayerGeometry(
+                contentSurface, frameParams.width, frameParams.height, frameParams.x, frameParams.y
+            )
+        }
+
         handle.setOnTouchListener { _, event ->
             if (event.actionMasked == MotionEvent.ACTION_DOWN &&
                 !handle.containsGripTouch(event.x, event.y)
@@ -1467,14 +1496,6 @@ class ScreenTranslateService : Service() {
                     previewW = startW
                     previewH = startH
                     dragging = false
-                    controlSurface.pivotX = 0f
-                    controlSurface.pivotY = 0f
-                    contentSurface.pivotX = 0f
-                    contentSurface.pivotY = 0f
-                    controlSurface.scaleX = 1f
-                    controlSurface.scaleY = 1f
-                    contentSurface.scaleX = 1f
-                    contentSurface.scaleY = 1f
                     glassInteractionActive = true
                     beginGeometryAdjustment()
                     val visualTouch = handle.visualTouchPosition(event.x, event.y)
@@ -1486,62 +1507,37 @@ class ScreenTranslateService : Service() {
                     val dy = (event.rawY - downY).toInt()
                     if (!dragging && (abs(dx) > touchSlop || abs(dy) > touchSlop)) {
                         dragging = true
-                        beginGeometryAdjustment()
                     }
-                    if (dragging) {
-                        val bounds = frameMovementBounds()
-                        val availableWidth = (bounds.right - frameParams.x).coerceAtLeast(1)
-                        val minWidth = dp(190).coerceAtMost(availableWidth)
-                        previewW = (startW + dx).coerceIn(minWidth, availableWidth)
-                        val availableHeight = (bounds.bottom - frameParams.y).coerceAtLeast(1)
-                        val minHeight = dp(150).coerceAtMost(availableHeight)
-                        previewH = (startH + dy).coerceIn(minHeight, availableHeight)
-                        val scaleX = previewW.toFloat() / startW.coerceAtLeast(1)
-                        val scaleY = previewH.toFloat() / startH.coerceAtLeast(1)
-                        // Border/control handles resize; text content mirrors its scale only.
-                        controlSurface.scaleX = scaleX
-                        controlSurface.scaleY = scaleY
-                        contentSurface.scaleX = scaleX
-                        contentSurface.scaleY = scaleY
-                    }
+                    if (dragging) applyResizeDelta(dx, dy)
                     true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    val dx = (event.rawX - downX).toInt()
+                    val dy = (event.rawY - downY).toInt()
+                    if (!dragging &&
+                        event.actionMasked == MotionEvent.ACTION_UP &&
+                        (abs(dx) > touchSlop || abs(dy) > touchSlop)
+                    ) {
+                        // Preserve a quick resize even if no intermediate MOVE was received.
+                        dragging = true
+                    }
                     val wasDragging = dragging
+                    if (wasDragging && event.actionMasked == MotionEvent.ACTION_UP) {
+                        applyResizeDelta(dx, dy)
+                    }
+
                     dragging = false
                     animateSlimePress(handle, false)
                     glassInteractionActive = false
+
                     if (wasDragging) {
-                        if (event.actionMasked == MotionEvent.ACTION_UP) {
-                            val finalDx = (event.rawX - downX).toInt()
-                            val finalDy = (event.rawY - downY).toInt()
-                            val bounds = frameMovementBounds()
-                            val availableWidth = (bounds.right - frameParams.x).coerceAtLeast(1)
-                            val minWidth = dp(190).coerceAtMost(availableWidth)
-                            previewW = (startW + finalDx).coerceIn(minWidth, availableWidth)
-                            val availableHeight = (bounds.bottom - frameParams.y).coerceAtLeast(1)
-                            val minHeight = dp(150).coerceAtMost(availableHeight)
-                            previewH = (startH + finalDy).coerceIn(minHeight, availableHeight)
-                            val finalScaleX = previewW.toFloat() / startW.coerceAtLeast(1)
-                            val finalScaleY = previewH.toFloat() / startH.coerceAtLeast(1)
-                            controlSurface.scaleX = finalScaleX
-                            controlSurface.scaleY = finalScaleY
-                            contentSurface.scaleX = finalScaleX
-                            contentSurface.scaleY = finalScaleY
-                        }
-                        frameParams.width = previewW
-                        frameParams.height = previewH
-                        applyFrameLayerGeometry(controlSurface, frameParams.width, frameParams.height, frameParams.x, frameParams.y, preservePreviewTransform = true)
-                        applyFrameLayerGeometry(contentSurface, frameParams.width, frameParams.height, frameParams.x, frameParams.y, preservePreviewTransform = true)
-                        syncGripWindowsAfterNextLayout(controlSurface, moveHandle, moveParams, handle, resizeParams) {
-                            finishFrameLayerCommit(controlSurface, contentSurface)
+                        // The visible corner and both touch windows are aligned after layout.
+                        syncGripWindowsAfterNextLayout(
+                            controlSurface, moveHandle, moveParams, handle, resizeParams
+                        ) {
                             finishGeometryAdjustment()
                         }
                     } else {
-                        controlSurface.scaleX = 1f
-                        controlSurface.scaleY = 1f
-                        contentSurface.scaleX = 1f
-                        contentSurface.scaleY = 1f
                         finishGeometryAdjustment()
                     }
                     true
