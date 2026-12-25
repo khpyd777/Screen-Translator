@@ -1089,7 +1089,7 @@ class ScreenTranslateService : Service() {
     /** Re-open frame and crop hash gates after a transient capture failure. */
     private fun scheduleCaptureRetry(reason: String, delayMs: Long = 900L) {
         if (Looper.myLooper() != Looper.getMainLooper()) {
-            mainHandler.post { scheduleCaptureRetry(reason) }
+            mainHandler.post { scheduleCaptureRetry(reason, delayMs) }
             return
         }
         if (paused.get() || projection == null) return
