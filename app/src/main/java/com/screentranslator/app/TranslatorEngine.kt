@@ -44,8 +44,13 @@ class TranslatorEngine {
         .callTimeout(REQUEST_TIMEOUT_MS, TimeUnit.MILLISECONDS)
         .retryOnConnectionFailure(true)
         .build()
+    // Keep Google's first attempt bounded to about two seconds; a slow Google
+    // response then falls through quickly to the already configured MyMemory client.
+    private val googleHttpClient = httpClient.newBuilder()
+        .callTimeout(2_000, TimeUnit.MILLISECONDS)
+        .build()
     // Shares the same dispatcher and connection pool while keeping MyMemory's
-    // original shorter connection timeout.
+    // original shorter connection timeout and the existing overall request budget.
     private val myMemoryHttpClient = httpClient.newBuilder()
         .connectTimeout(1_200, TimeUnit.MILLISECONDS)
         .build()
@@ -167,7 +172,8 @@ class TranslatorEngine {
             "https://translate.googleapis.com/translate_a/single?client=gtx&sl=$source&tl=zh-CN&dt=t&q=$encoded"
         val body = executeGet(
             url,
-            "Mozilla/5.0 (Linux; Android) ScreenTranslator/3.1.31"
+            "Mozilla/5.0 (Linux; Android) ScreenTranslator/3.1.32",
+            googleHttpClient
         ) ?: return null
         val segments = JSONArray(body).optJSONArray(0) ?: return null
         val translated = buildString {
@@ -187,7 +193,7 @@ class TranslatorEngine {
         val url = "https://api.mymemory.translated.net/get?q=$encoded&langpair=$pair"
         val body = executeGet(
             url,
-            "ScreenTranslator/3.1.31 Android",
+            "ScreenTranslator/3.1.32 Android",
             myMemoryHttpClient
         ) ?: return null
         val response = JSONObject(body)
