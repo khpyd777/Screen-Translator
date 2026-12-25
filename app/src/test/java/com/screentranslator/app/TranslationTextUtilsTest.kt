@@ -14,6 +14,7 @@ class TranslationTextUtilsTest {
             listOf("Dr. Smith paid 3.14 dollars.", "Mr. Jones agreed.", "J. Brown left!"),
             parts
         )
+        assertFalse(TranslationTextUtils.isEnglishSentenceTerminatorAt("He met Dr.", "He met Dr.".lastIndex))
     }
 
     @Test

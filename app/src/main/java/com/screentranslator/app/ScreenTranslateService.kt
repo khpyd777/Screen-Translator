@@ -2493,8 +2493,9 @@ class ScreenTranslateService : Service() {
                     currentBounds = Rect(currentBounds!!).apply { union(fragmentBounds) }
                 }
 
-                val endsSentence = fragment.lastOrNull()?.let {
-                    if (japanese) isJapaneseSentenceTerminator(it) else isEnglishSentenceTerminator(it)
+                val endsSentence = fragment.lastOrNull()?.let { last ->
+                    if (japanese) isJapaneseSentenceTerminator(last)
+                    else TranslationTextUtils.isEnglishSentenceTerminatorAt(fragment, fragment.lastIndex)
                 } ?: false
                 if (endsSentence) flushSentence()
             }
