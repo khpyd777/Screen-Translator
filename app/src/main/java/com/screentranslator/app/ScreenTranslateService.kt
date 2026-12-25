@@ -2098,7 +2098,7 @@ class ScreenTranslateService : Service() {
                     val wrappedShortSentence = isSingleWrappedSentence(
                         paragraphLines,
                         selectedJapaneseSource
-                    )
+                    ) || (!selectedJapaneseSource && isLikelyShortEnglishSentence(paragraphLines))
                     if (keepAsParagraph || wrappedShortSentence) {
                         listOf(
                             BlockItem(
@@ -2421,6 +2421,67 @@ class ScreenTranslateService : Service() {
         return terminatorCount == 1 && endsWithTerminator
     }
 
+    /**
+     * Merge short English sentences that ML Kit wraps onto a few lines without punctuation.
+     * Clearly isolated vocabulary rows do not contain these common sentence cues.
+     */
+    private fun isLikelyShortEnglishSentence(lines: List<Text.Line>): Boolean {
+        if (lines.size !in 2..4) return false
+        val text = lines.joinToString(" ") { it.text.trim() }
+        if (text.count(::isEnglishSentenceTerminator) > 1) return false
+        return isLikelyEnglishSentenceText(text)
+    }
+
+    private fun isLikelyEnglishSentenceText(text: String): Boolean {
+        val words = Regex("[A-Za-z]+(?:['’][A-Za-z]+)*")
+            .findAll(text.lowercase())
+            .map { it.value }
+            .toList()
+        if (words.size !in 3..20) return false
+        val sentenceCues = setOf(
+            "a", "an", "the", "is", "are", "was", "were", "am", "be", "been",
+            "being", "do", "does", "did", "have", "has", "had", "can", "could",
+            "will", "would", "shall", "should", "may", "might", "must",
+            "this", "that", "these", "those", "i", "you", "he", "she", "it",
+            "we", "they", "me", "him", "her", "us", "them", "my", "your",
+            "his", "its", "our", "their", "to", "of", "in", "on", "at", "for",
+            "with", "from", "by", "as", "and", "but", "or", "because", "if",
+            "while", "when", "who", "what", "which", "where", "how"
+        )
+        return words.any { it in sentenceCues }
+    }
+
+    /**
+     * English-only list detection. The spacing threshold is deliberately wider than
+     * normal inter-word gaps, so a sentence's word boxes remain one translation unit.
+     */
+    private fun hasClearlySeparatedEnglishWords(
+        elements: List<Text.Element>,
+        lineAngle: Float
+    ): Boolean {
+        val vertical = kotlin.math.abs(
+            kotlin.math.sin(Math.toRadians(lineAngle.toDouble()))
+        ) > 0.7
+        val ordered = elements.mapNotNull { it.boundingBox }
+            .sortedBy { if (vertical) it.top else it.left }
+        if (ordered.size < 2) return false
+        var wideGapCount = 0
+        val gapCount = ordered.size - 1
+        val requiredWideGaps = ((gapCount * 2 + 2) / 3).coerceAtLeast(1)
+        for (index in 1 until ordered.size) {
+            val previous = ordered[index - 1]
+            val current = ordered[index]
+            val gap = if (vertical) current.top - previous.bottom else current.left - previous.right
+            val reference = if (vertical) {
+                max(previous.width(), current.width())
+            } else {
+                max(previous.height(), current.height())
+            }.coerceAtLeast(1)
+            if (gap > max(dp(10), (reference * 1.9f).toInt())) wideGapCount += 1
+        }
+        return wideGapCount >= requiredWideGaps
+    }
+
     private fun isEnglishSentenceTerminator(char: Char): Boolean =
         char == '.' || char == '!' || char == '?'
 
@@ -2440,8 +2501,10 @@ class ScreenTranslateService : Service() {
             it.text.isNotBlank() && it.boundingBox != null
         }
         val hasSentenceEnd = lineText.any(::isEnglishSentenceTerminator)
+        // Ordinary spacing inside short sentences must not split every OCR word.
         if (!hasSentenceEnd && elements.size in 2..16 &&
-            hasWideElementSpacing(elements, line.angle)
+            !isLikelyEnglishSentenceText(lineText) &&
+            hasClearlySeparatedEnglishWords(elements, line.angle)
         ) {
             val words = elements.mapNotNull { element ->
                 val value = element.text.trim()
