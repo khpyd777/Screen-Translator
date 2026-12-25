@@ -425,7 +425,9 @@ class ScreenTranslateService : Service() {
         screenDensityDpi = densityDpi
         if (!changed) return
 
-        val orientationChanged = (screenWidth > screenHeight) != (width > height)
+        val previousOrientation = ScreenOrientationDispatcher.detectDisplayOrientation(screenWidth, screenHeight)
+        val nextOrientation = ScreenOrientationDispatcher.detectDisplayOrientation(width, height)
+        val orientationChanged = previousOrientation != nextOrientation
         beginGeometryAdjustment()
         screenGeometryGeneration += 1L
         screenWidth = width
@@ -885,7 +887,8 @@ class ScreenTranslateService : Service() {
             Log.i(
                 "ScreenTranslator",
                 "Discarding frame while orientation/buffer syncs: " +
-                    "display=${screenWidth}x${screenHeight} buffer=${visibleImage.width}x${visibleImage.height}"
+                    "display=${screenWidth}x${screenHeight} " +
+                    "buffer=${orientationSnapshot?.bufferWidth}x${orientationSnapshot?.bufferHeight}"
             )
             scheduleCaptureRetry("屏幕方向与截图缓冲区正在同步", 450L)
             return
@@ -1884,17 +1887,19 @@ class ScreenTranslateService : Service() {
                 "Discarding stale capture generation=${snapshot?.geometryGeneration} " +
                     "current=${screenGeometryGeneration}"
             )
-            scheduleCaptureRetry("屏幕方向刚刚变化，正在重新获取画面", 450L)
+            releaseRejectedCaptureFrame("屏幕方向刚刚变化，正在重新获取画面")
             return
         }
         if (!isCaptureBufferReady(snapshot, image.width, image.height)) {
+            val bufferWidth = image.width
+            val bufferHeight = image.height
             image.close()
             Log.i(
                 "ScreenTranslator",
                 "Waiting for capture buffer to match ${snapshot?.orientation}: " +
-                    "${image.width}x${image.height}, rotation=${snapshot?.displayRotation}"
+                    "${bufferWidth}x${bufferHeight}, rotation=${snapshot?.displayRotation}"
             )
-            scheduleCaptureRetry("截图缓冲区尚未切换到当前方向", 450L)
+            releaseRejectedCaptureFrame("截图缓冲区尚未切换到当前方向")
             return
         }
 
@@ -1906,6 +1911,17 @@ class ScreenTranslateService : Service() {
                 scheduleCaptureRetry("无法确认当前屏幕方向")
             }
         }
+    }
+
+    private fun releaseRejectedCaptureFrame(reason: String) {
+        frameCompareWatchdog?.let { mainHandler.removeCallbacks(it) }
+        frameCompareWatchdog = null
+        frameCompareGeneration += 1L
+        capturePending = false
+        lastVisibleFrameHash = Long.MIN_VALUE
+        lastPixelHash = Long.MIN_VALUE
+        lastCaptureAt = 0L
+        scheduleCaptureRetry(reason, 450L)
     }
 
     private fun processPortraitImage(image: Image, region: CaptureRegion) {
