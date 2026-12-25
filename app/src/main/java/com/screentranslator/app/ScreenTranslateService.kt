@@ -3349,7 +3349,7 @@ class ScreenTranslateService : Service() {
                     contentDescription = "独立中文译文段落"
                     setTextColor(Color.rgb(28, 34, 40))
                     setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
-                    setPadding(dp(6), dp(4), dp(6), dp(4))
+                    setPadding(dp(1), dp(1), dp(1), dp(1))
                     background = createTranslationBackground(backgroundAlpha)
                 }.also { created ->
                     output.addView(created)
@@ -3377,11 +3377,11 @@ class ScreenTranslateService : Service() {
                 requestedWidth
             )
             if (label.maxWidth != availableWidth) label.maxWidth = availableWidth
-            // Grouped sentence requests share one paragraph label. Measure to the
-            // original paragraph width and preserve its source height once complete.
+            // Keep the label no wider than its source region, but let its white
+            // background wrap to the translated characters instead of filling that region.
             val widthMeasureSpec = View.MeasureSpec.makeMeasureSpec(
                 availableWidth,
-                if (groupedParagraph) View.MeasureSpec.EXACTLY else View.MeasureSpec.AT_MOST
+                View.MeasureSpec.AT_MOST
             )
             val heightMeasureSpec = View.MeasureSpec.makeMeasureSpec(
                 output.height.coerceAtLeast(1),
@@ -3397,13 +3397,11 @@ class ScreenTranslateService : Service() {
                 if (textFitsVertically) break
                 textSizeSp -= 1f
             }
-            val finalHeight = if (groupedParagraph && item.paragraphComplete) {
-                max(measuredHeight, bounds.height())
-            } else {
-                measuredHeight
-            }
-            val desiredWidth = if (groupedParagraph) availableWidth else FrameLayout.LayoutParams.WRAP_CONTENT
-            val desiredHeight = if (groupedParagraph) finalHeight else FrameLayout.LayoutParams.WRAP_CONTENT
+            val finalHeight = measuredHeight
+            // Always wrap the measured translated content; source OCR bounds are
+            // positioning/wrapping hints, never the white background's final size.
+            val desiredWidth = FrameLayout.LayoutParams.WRAP_CONTENT
+            val desiredHeight = FrameLayout.LayoutParams.WRAP_CONTENT
             val desiredTop = bounds.top.coerceAtMost((output.height - finalHeight).coerceAtLeast(0))
             val desiredGravity = Gravity.TOP or Gravity.START
             val currentParams = label.layoutParams as? FrameLayout.LayoutParams
@@ -3487,7 +3485,7 @@ class ScreenTranslateService : Service() {
                     contentDescription = "独立中文译文段落"
                     setTextColor(Color.rgb(28, 34, 40))
                     setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
-                    setPadding(dp(6), dp(4), dp(6), dp(4))
+                    setPadding(dp(1), dp(1), dp(1), dp(1))
                     background = createTranslationBackground(backgroundAlpha)
                 }.also { created ->
                     output.addView(created)
@@ -3514,9 +3512,11 @@ class ScreenTranslateService : Service() {
                 requestedWidth
             )
             if (label.maxWidth != availableWidth) label.maxWidth = availableWidth
+            // Bound wrapping by the remaining frame width while keeping the background
+            // no wider than the translated text itself.
             val widthMeasureSpec = View.MeasureSpec.makeMeasureSpec(
                 availableWidth,
-                if (groupedParagraph) View.MeasureSpec.EXACTLY else View.MeasureSpec.AT_MOST
+                View.MeasureSpec.AT_MOST
             )
             val heightMeasureSpec = View.MeasureSpec.makeMeasureSpec(
                 crop.height.coerceAtLeast(1),
@@ -3533,13 +3533,11 @@ class ScreenTranslateService : Service() {
                 if (textFitsVertically) break
                 textSizeSp -= 1f
             }
-            val finalHeight = if (groupedParagraph && item.paragraphComplete) {
-                max(measuredHeight, bounds.height())
-            } else {
-                measuredHeight
-            }
-            val desiredWidth = if (groupedParagraph) availableWidth else FrameLayout.LayoutParams.WRAP_CONTENT
-            val desiredHeight = if (groupedParagraph) finalHeight else FrameLayout.LayoutParams.WRAP_CONTENT
+            val finalHeight = measuredHeight
+            // Always wrap the measured translated content; source OCR bounds are
+            // positioning/wrapping hints, never the white background's final size.
+            val desiredWidth = FrameLayout.LayoutParams.WRAP_CONTENT
+            val desiredHeight = FrameLayout.LayoutParams.WRAP_CONTENT
             val desiredTop = bounds.top.coerceAtMost((crop.height - finalHeight).coerceAtLeast(0))
             val desiredGravity = Gravity.TOP or Gravity.START
             val currentParams = label.layoutParams as? FrameLayout.LayoutParams

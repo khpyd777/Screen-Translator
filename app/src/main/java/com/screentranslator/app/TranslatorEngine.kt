@@ -16,10 +16,12 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URL
 import java.net.URLEncoder
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import okhttp3.ConnectionPool
+import okhttp3.OkHttpClient
+import okhttp3.Request
 
 /**
  * Online-only translator. English and Japanese are sent to Simplified Chinese.
@@ -32,8 +34,21 @@ class TranslatorEngine {
     }
 
     private val closed = AtomicBoolean(false)
-    // Retain the proven v3.1.25 request cap while the continuous queue removes batch waits.
+    // Keep the proven fixed six-request cap; only reuse network connections to reduce
+    // repeated DNS/TCP/TLS setup when translating many short paragraphs in one screen.
     private val requestSlots = Semaphore(MAX_PARALLEL_REQUESTS)
+    private val httpClient = OkHttpClient.Builder()
+        .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
+        .connectTimeout(1_500, TimeUnit.MILLISECONDS)
+        .readTimeout(1_800, TimeUnit.MILLISECONDS)
+        .callTimeout(REQUEST_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        .retryOnConnectionFailure(true)
+        .build()
+    // Shares the same dispatcher and connection pool while keeping MyMemory's
+    // original shorter connection timeout.
+    private val myMemoryHttpClient = httpClient.newBuilder()
+        .connectTimeout(1_200, TimeUnit.MILLISECONDS)
+        .build()
 
     @Volatile
     var onStatus: ((String) -> Unit)? = null
@@ -148,74 +163,80 @@ class TranslatorEngine {
     private fun googleQuickTranslate(text: String, source: String): String? {
         if (text.length > 400) return null
         val encoded = URLEncoder.encode(text, "UTF-8")
-        val url = URL(
-            "https://translate.googleapis.com/translate_a/single?client=gtx&sl=" + source +
-                "&tl=zh-CN&dt=t&q=" + encoded
-        )
-        val connection = (url.openConnection() as HttpURLConnection).apply {
-            connectTimeout = 1_500
-            readTimeout = 1_800
-            requestMethod = "GET"
-            setRequestProperty("Accept", "application/json")
-            setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android) ScreenTranslator/3.1.27")
-        }
-        try {
-            if (connection.responseCode !in 200..299) return null
-            val body = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            val segments = JSONArray(body).optJSONArray(0) ?: return null
-            val translated = buildString {
-                for (index in 0 until segments.length()) {
-                    val segment = segments.optJSONArray(index) ?: continue
-                    val part = segment.optString(0)
-                    if (part != "null") append(part)
-                }
-            }.trim()
-            return translated.takeIf { it.isNotBlank() && !it.equals(text, ignoreCase = true) }
-        } finally {
-            connection.disconnect()
-        }
+        val url =
+            "https://translate.googleapis.com/translate_a/single?client=gtx&sl=$source&tl=zh-CN&dt=t&q=$encoded"
+        val body = executeGet(
+            url,
+            "Mozilla/5.0 (Linux; Android) ScreenTranslator/3.1.31"
+        ) ?: return null
+        val segments = JSONArray(body).optJSONArray(0) ?: return null
+        val translated = buildString {
+            for (index in 0 until segments.length()) {
+                val segment = segments.optJSONArray(index) ?: continue
+                val part = segment.optString(0)
+                if (part != "null") append(part)
+            }
+        }.trim()
+        return translated.takeIf { it.isNotBlank() && !it.equals(text, ignoreCase = true) }
     }
 
     private fun myMemoryTranslate(text: String, source: String): String? {
         if (text.length > 400) return null
         val encoded = URLEncoder.encode(text, "UTF-8")
         val pair = URLEncoder.encode(source + "|zh-CN", "UTF-8")
-        val url = URL("https://api.mymemory.translated.net/get?q=" + encoded + "&langpair=" + pair)
-        val connection = (url.openConnection() as HttpURLConnection).apply {
-            connectTimeout = 1_200
-            readTimeout = 1_800
-            requestMethod = "GET"
-            setRequestProperty("Accept", "application/json")
-            setRequestProperty("User-Agent", "ScreenTranslator/3.1.27 Android")
-        }
-        try {
-            if (connection.responseCode !in 200..299) return null
-            val body = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            val response = JSONObject(body)
-            val responseStatus = response.optInt("responseStatus", 0)
-            val responseData = response.optJSONObject("responseData")
-            val raw = responseData?.optString("translatedText")
-                ?.takeIf { it.isNotBlank() && !it.equals("null", true) }
+        val url = "https://api.mymemory.translated.net/get?q=$encoded&langpair=$pair"
+        val body = executeGet(
+            url,
+            "ScreenTranslator/3.1.31 Android",
+            myMemoryHttpClient
+        ) ?: return null
+        val response = JSONObject(body)
+        val responseStatus = response.optInt("responseStatus", 0)
+        val responseData = response.optJSONObject("responseData")
+        val raw = responseData?.optString("translatedText")
+            ?.takeIf { it.isNotBlank() && !it.equals("null", true) }
 
-            if (responseStatus != 200 || raw == null || response.optBoolean("quotaFinished", false)) {
-                val detail = response.optString("responseDetails", "no translation returned")
-                Log.w("ScreenTranslator", "MyMemory fallback rejected response (" + responseStatus + "): " + detail)
-                return null
-            }
-            val decoded = if (Build.VERSION.SDK_INT >= 24) {
-                Html.fromHtml(raw, Html.FROM_HTML_MODE_LEGACY).toString()
+        if (responseStatus != 200 || raw == null || response.optBoolean("quotaFinished", false)) {
+            val detail = response.optString("responseDetails", "no translation returned")
+            Log.w("ScreenTranslator", "MyMemory fallback rejected response (" + responseStatus + "): " + detail)
+            return null
+        }
+        val decoded = if (Build.VERSION.SDK_INT >= 24) {
+            Html.fromHtml(raw, Html.FROM_HTML_MODE_LEGACY).toString()
+        } else {
+            @Suppress("DEPRECATION")
+            Html.fromHtml(raw).toString()
+        }
+        return decoded.replace("\r", "").trim()
+            .takeIf { it.isNotBlank() && !it.equals(text, true) }
+    }
+
+    /** Execute a fully consumed GET through the shared pool for connection reuse. */
+    private fun executeGet(
+        url: String,
+        userAgent: String,
+        client: OkHttpClient = httpClient
+    ): String? {
+        val request = Request.Builder()
+            .url(url)
+            .header("Accept", "application/json")
+            .header("User-Agent", userAgent)
+            .get()
+            .build()
+
+        return client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) {
+                Log.w("ScreenTranslator", "Online endpoint returned HTTP " + response.code)
+                null
             } else {
-                @Suppress("DEPRECATION")
-                Html.fromHtml(raw).toString()
+                response.body?.string()
             }
-            return decoded.replace("\r", "").trim()
-                .takeIf { it.isNotBlank() && !it.equals(text, true) }
-        } finally {
-            connection.disconnect()
         }
     }
 
     fun close() {
         closed.set(true)
+        httpClient.dispatcher.cancelAll()
+        httpClient.connectionPool.evictAll()
     }
 }
