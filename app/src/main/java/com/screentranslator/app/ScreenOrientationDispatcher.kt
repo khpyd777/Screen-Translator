@@ -76,7 +76,7 @@ internal object ScreenOrientationDispatcher {
         if (imageWidth <= 0 || imageHeight <= 0) return false
         return when (snapshot.orientation) {
             ScreenOrientation.PORTRAIT -> imageWidth <= imageHeight
-            ScreenOrientation.LANDSCAPE -> imageWidth >= imageHeight ||
+            ScreenOrientation.LANDSCAPE -> imageWidth > imageHeight ||
                 snapshot.displayRotation == 1 || snapshot.displayRotation == 3
         }
     }
