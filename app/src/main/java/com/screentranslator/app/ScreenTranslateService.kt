@@ -1114,8 +1114,6 @@ class ScreenTranslateService : Service() {
      * Wait until a newly committed base layout has completed before aligning the
      * independent corner hit windows. Gesture commits do not use this path: their
      * persistent visual transforms are already final and are synced immediately.
-     */ The callback clears preview
-     * transforms before touch-window coordinates are measured, all before the next draw.
      */
     private fun syncGripWindowsAfterNextLayout(
         surface: View,
