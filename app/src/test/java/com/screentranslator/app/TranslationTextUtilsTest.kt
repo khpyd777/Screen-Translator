@@ -166,6 +166,18 @@ class TranslationTextUtilsTest {
     }
 
     @Test
+    fun translationViewKeyUsesNormalizedSourceAndOccurrenceInsteadOfCoordinates() {
+        val firstPass = TranslationTextUtils.translationViewKey("  Start\n Game  ", false, 0)
+        val shiftedPass = TranslationTextUtils.translationViewKey("Start   Game", false, 0)
+        val repeatedLabel = TranslationTextUtils.translationViewKey("Start Game", false, 1)
+        val japaneseLabel = TranslationTextUtils.translationViewKey("Start Game", true, 0)
+
+        assertEquals(firstPass, shiftedPass)
+        assertFalse(firstPass == repeatedLabel)
+        assertFalse(firstPass == japaneseLabel)
+    }
+
+    @Test
     fun translationCacheKeyNormalizesWhitespaceButKeepsLanguageAndCaseSeparate() {
         assertEquals(
             TranslationTextUtils.translationCacheKey("  Hello\n world  ", false),

@@ -66,6 +66,13 @@ internal object TranslationTextUtils {
         (if (japanese) "ja:" else "en:") + normalizeForCache(text)
 
     /**
+     * Stable overlay identity: source text + language + occurrence, never OCR coordinates.
+     * The occurrence distinguishes repeated identical labels on the same screen.
+     */
+    fun translationViewKey(text: String, japanese: Boolean, occurrence: Int): String =
+        translationCacheKey(text, japanese) + "#view:" + occurrence.coerceAtLeast(0)
+
+    /**
      * Full-screen OCR uses ML Kit's text-block line layout to distinguish prose paragraphs
      * from short multi-line headings or isolated interface labels.
      */

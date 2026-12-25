@@ -2194,8 +2194,9 @@ class ScreenTranslateService : Service() {
                 activeTranslationJob?.cancel()
                 activeTranslationJob = null
                 activeTranslationSignature = null
-                clearTranslationOverlay()
-                updateHeaderStatus("框内原文内容变化 · 已清除旧译文")
+                // Keep already-rendered labels until crop segmentation can prune only
+                // the source items that truly disappeared or changed.
+                updateHeaderStatus("框内原文内容变化 · 正在核对对应译文")
             }
 
             if (sourceSignature == lastFullScreenAnalysisSourceSignature) {
@@ -2534,10 +2535,10 @@ class ScreenTranslateService : Service() {
             activeTranslationJob?.cancel()
             activeTranslationJob = null
             activeTranslationSignature = null
-            // A confirmed source-text change invalidates old overlay labels first.
-            // Cached translations for unchanged paragraphs may then be restored immediately.
-            clearTranslationOverlay()
-            updateHeaderStatus("检测到原文内容变化 · 已清除旧译文，正在更新")
+            // Prune only labels for source items that disappeared or changed. Existing
+            // labels for unchanged paragraphs stay attached and are reused below.
+            pruneTranslationOverlayForCandidates(candidates)
+            updateHeaderStatus("检测到原文内容变化 · 正在局部更新译文")
         }
 
         val requestId = translationGeneration.get()
@@ -3326,7 +3327,10 @@ class ScreenTranslateService : Service() {
      * requests independent, but render their translated results in one text label
      * so long Chinese sentences cannot collide with neighboring sentence labels.
      */
-    private fun mergeParagraphDisplayItems(items: List<BlockItem>): List<BlockItem> {
+    private fun mergeParagraphDisplayItems(
+        items: List<BlockItem>,
+        includeIncomplete: Boolean = false
+    ): List<BlockItem> {
         val merged = items.filter { it.paragraphGroupId == null }.toMutableList()
         val groups = items.filter { it.paragraphGroupId != null }
             .groupBy { it.paragraphGroupId!! }
@@ -3341,7 +3345,7 @@ class ScreenTranslateService : Service() {
                 ?: ordered.joinToString(if (first.japaneseSource) "" else " ") { it.text }
             val targetText = ordered.joinToString("") { it.translated.trim() }
                 .trim()
-            if (targetText.isBlank()) return@forEach
+            if (targetText.isBlank() && !includeIncomplete) return@forEach
             val paragraphLineCount = ordered.mapNotNull { it.paragraphLineCount }.maxOrNull()
                 ?: ordered.sumOf { it.lineCount }
             val expectedSegmentCount = ordered.mapNotNull { it.paragraphSegmentCount }.maxOrNull()
@@ -3370,12 +3374,95 @@ class ScreenTranslateService : Service() {
     private fun translationCacheKey(item: BlockItem): String =
         TranslationTextUtils.translationCacheKey(item.text, item.japaneseSource)
 
-    private fun translationViewKey(item: BlockItem): String {
-        val language = if (item.japaneseSource) "ja" else "en"
-        item.paragraphGroupId?.let { return "$language:paragraph:$it" }
-        val bounds = item.bounds
-        return language + ":" + bounds.left + ":" + bounds.top + ":" +
-            bounds.right + ":" + bounds.bottom + ":" + item.text
+    /**
+     * Produce deterministic view keys in visual order. OCR position is deliberately
+     * excluded; identical repeated labels receive an ordinal to keep separate views.
+     */
+    private fun translationViewBaseKey(item: BlockItem): String {
+        val sourceText = if (item.paragraphGroupId != null) {
+            item.paragraphSourceText ?: item.text
+        } else {
+            item.text
+        }
+        return TranslationTextUtils.translationCacheKey(sourceText, item.japaneseSource)
+    }
+
+    private fun translationViewEntries(
+        items: List<BlockItem>,
+        occurrenceReferenceItems: List<BlockItem> = items
+    ): List<Pair<BlockItem, String>> {
+        val referenceOccurrences = mutableMapOf<String, Int>()
+        val referenceEntries = occurrenceReferenceItems
+            .sortedWith(compareBy<BlockItem> { it.bounds.top }.thenBy { it.bounds.left })
+            .map { reference ->
+                val baseKey = translationViewBaseKey(reference)
+                val occurrence = referenceOccurrences[baseKey] ?: 0
+                referenceOccurrences[baseKey] = occurrence + 1
+                val sourceText = if (reference.paragraphGroupId != null) {
+                    reference.paragraphSourceText ?: reference.text
+                } else {
+                    reference.text
+                }
+                reference to TranslationTextUtils.translationViewKey(
+                    sourceText, reference.japaneseSource, occurrence
+                )
+            }
+
+        val unusedReferenceIndices = referenceEntries.indices.toMutableSet()
+        val fallbackOccurrences = mutableMapOf<String, Int>()
+        return items
+            .sortedWith(compareBy<BlockItem> { it.bounds.top }.thenBy { it.bounds.left })
+            .map { item ->
+                val baseKey = translationViewBaseKey(item)
+                // Use the matching full OCR candidate to preserve duplicate ordinals even
+                // when only a subset of identical items has finished translating so far.
+                val referenceIndex = unusedReferenceIndices
+                    .asSequence()
+                    .filter { index -> translationViewBaseKey(referenceEntries[index].first) == baseKey }
+                    .minByOrNull { index ->
+                        val bounds = referenceEntries[index].first.bounds
+                        kotlin.math.abs(bounds.left.toLong() - item.bounds.left.toLong()) +
+                            kotlin.math.abs(bounds.top.toLong() - item.bounds.top.toLong()) +
+                            kotlin.math.abs(bounds.right.toLong() - item.bounds.right.toLong()) +
+                            kotlin.math.abs(bounds.bottom.toLong() - item.bounds.bottom.toLong())
+                    }
+                if (referenceIndex != null) {
+                    unusedReferenceIndices.remove(referenceIndex)
+                    item to referenceEntries[referenceIndex].second
+                } else {
+                    val occurrence = fallbackOccurrences[baseKey] ?: 0
+                    fallbackOccurrences[baseKey] = occurrence + 1
+                    val sourceText = if (item.paragraphGroupId != null) {
+                        item.paragraphSourceText ?: item.text
+                    } else {
+                        item.text
+                    }
+                    item to TranslationTextUtils.translationViewKey(
+                        sourceText, item.japaneseSource, occurrence
+                    )
+                }
+            }
+    }
+
+    private fun currentTranslationViewKeys(): Set<String> {
+        if (latestTranslationCandidates.isEmpty()) return emptySet()
+        val placeholders = mergeParagraphDisplayItems(
+            latestTranslationCandidates,
+            includeIncomplete = true
+        )
+        return translationViewEntries(placeholders).mapTo(mutableSetOf()) { it.second }
+    }
+
+    /** Remove only labels whose source text no longer exists in the current OCR result. */
+    private fun pruneTranslationOverlayForCandidates(candidates: List<BlockItem>) {
+        val output = frame?.output ?: return
+        val placeholders = mergeParagraphDisplayItems(candidates, includeIncomplete = true)
+        val desiredKeys = translationViewEntries(placeholders).mapTo(mutableSetOf()) { it.second }
+        val obsoleteKeys = translationTextViews.keys.filter { it !in desiredKeys }
+        obsoleteKeys.forEach { key ->
+            translationTextViews.remove(key)?.let { output.removeView(it) }
+        }
+        if (obsoleteKeys.isNotEmpty()) output.invalidate()
     }
 
     private fun createTranslationBackground(alpha: Int): GradientDrawable =
@@ -3400,6 +3487,20 @@ class ScreenTranslateService : Service() {
         val currentSizeSp = label.textSize / scaledDensity
         if (kotlin.math.abs(currentSizeSp - sizeSp) > 0.05f) {
             label.setTextSize(TypedValue.COMPLEX_UNIT_SP, sizeSp)
+        }
+    }
+
+    private fun keepTranslationLabelsInStableOrder(
+        output: FrameLayout,
+        orderedLabels: List<TextView>
+    ) {
+        val attached = orderedLabels.filter { output.indexOfChild(it) >= 0 }
+        if (attached.size < 2) return
+        val currentOrder = attached.sortedBy { output.indexOfChild(it) }
+        if (currentOrder != attached) {
+            attached.forEach { label ->
+                if (output.indexOfChild(label) >= 0) output.bringChildToFront(label)
+            }
         }
     }
 
@@ -3515,7 +3616,7 @@ class ScreenTranslateService : Service() {
                 outputTopOnScreen.toDouble()) * localPerScreenY).toInt()
 
         if (pruneObsoleteLabels) {
-            val desiredKeys = visibleItems.mapTo(mutableSetOf()) { translationViewKey(it) }
+            val desiredKeys = currentTranslationViewKeys()
             val obsoleteKeys = translationTextViews.keys.filter { it !in desiredKeys }
             obsoleteKeys.forEach { key ->
                 translationTextViews.remove(key)?.let { output.removeView(it) }
@@ -3523,7 +3624,13 @@ class ScreenTranslateService : Service() {
         }
 
         val backgroundAlpha = (translationBackgroundOpacity * 255f).toInt().coerceIn(0, 255)
-        visibleItems.forEach { item ->
+        val renderedLabels = mutableListOf<TextView>()
+        val viewReferenceItems = mergeParagraphDisplayItems(
+            latestTranslationCandidates,
+            includeIncomplete = true
+        )
+        val viewEntries = translationViewEntries(visibleItems, viewReferenceItems)
+        viewEntries.forEach { (item, key) ->
             val sourceBounds = Rect(item.bounds).apply {
                 left = left.coerceIn(0, crop.width - 1)
                 top = top.coerceIn(0, crop.height - 1)
@@ -3536,7 +3643,6 @@ class ScreenTranslateService : Service() {
             val bottom = mapBottom(sourceBounds.bottom).coerceIn(top + 1, output.height)
             val bounds = Rect(left, top, right, bottom)
 
-            val key = translationViewKey(item)
             val label = translationTextViews.getOrPut(key) {
                 TextView(this).apply {
                     includeFontPadding = false
@@ -3621,11 +3727,12 @@ class ScreenTranslateService : Service() {
                 params.gravity = desiredGravity
                 label.layoutParams = params
             }
-            if (output.childCount > 0 && output.getChildAt(output.childCount - 1) !== label) {
-                output.bringChildToFront(label)
-            }
+            renderedLabels += label
         }
 
+        // Reorder only when the relative z-order actually differs. The previous
+        // per-label bring-to-front loop repeatedly shuffled children on every OCR pass.
+        keepTranslationLabelsInStableOrder(output, renderedLabels)
         if (output.visibility != View.VISIBLE) output.visibility = View.VISIBLE
         output.invalidate()
         Log.i(
@@ -3657,7 +3764,7 @@ class ScreenTranslateService : Service() {
         // During incremental translation callers pass all cached and completed items so far.
         // Remove labels that no longer belong to the current OCR result.
         if (pruneObsoleteLabels) {
-            val desiredKeys = visibleItems.mapTo(mutableSetOf()) { translationViewKey(it) }
+            val desiredKeys = currentTranslationViewKeys()
             val obsoleteKeys = translationTextViews.keys.filter { it !in desiredKeys }
             obsoleteKeys.forEach { key ->
                 translationTextViews.remove(key)?.let { output.removeView(it) }
@@ -3665,14 +3772,19 @@ class ScreenTranslateService : Service() {
         }
 
         val backgroundAlpha = (translationBackgroundOpacity * 255f).toInt().coerceIn(0, 255)
-        visibleItems.forEach { item ->
+        val renderedLabels = mutableListOf<TextView>()
+        val viewReferenceItems = mergeParagraphDisplayItems(
+            latestTranslationCandidates,
+            includeIncomplete = true
+        )
+        val viewEntries = translationViewEntries(visibleItems, viewReferenceItems)
+        viewEntries.forEach { (item, key) ->
             val bounds = Rect(item.bounds).apply {
                 left = left.coerceIn(0, crop.width - 1)
                 top = top.coerceIn(0, crop.height - 1)
                 right = right.coerceIn(left + 1, crop.width)
                 bottom = bottom.coerceIn(top + 1, crop.height)
             }
-            val key = translationViewKey(item)
             val label = translationTextViews.getOrPut(key) {
                 TextView(this).apply {
                     includeFontPadding = false
@@ -3757,11 +3869,12 @@ class ScreenTranslateService : Service() {
                 params.gravity = desiredGravity
                 label.layoutParams = params
             }
-            if (output.childCount > 0 && output.getChildAt(output.childCount - 1) !== label) {
-                output.bringChildToFront(label)
-            }
+            renderedLabels += label
         }
 
+        // Reorder only when the relative z-order actually differs. The previous
+        // per-label bring-to-front loop repeatedly shuffled children on every OCR pass.
+        keepTranslationLabelsInStableOrder(output, renderedLabels)
         if (output.visibility != View.VISIBLE) output.visibility = View.VISIBLE
         output.invalidate()
         Log.i(

@@ -109,22 +109,22 @@ jobs:
         run: |
           set -euo pipefail
           APK_PATH="app/build/outputs/apk/release/app-release.apk"
-          APK_ASSET="ScreenTranslator-v3.1.33.apk"
-          RELEASE_TAG="v3.1.33"
+          APK_ASSET="ScreenTranslator-v3.1.34.apk"
+          RELEASE_TAG="v3.1.34"
           if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$RELEASE_TAG" "$APK_PATH#$APK_ASSET" --clobber --repo "$GITHUB_REPOSITORY"
           else
             gh release create "$RELEASE_TAG" "$APK_PATH#$APK_ASSET" \
               --repo "$GITHUB_REPOSITORY" \
-              --title "Screen Translator v3.1.33" \
-              --notes "增加一次性全屏 OCR 结构分析；只在框内原文内容改变时执行，用多行长段落提示决定整段翻译，短菜单文字保持独立。框内 OCR 仍是翻译来源；方向、坐标、边框及缩放代码不改。"
+              --title "Screen Translator v3.1.34" \
+              --notes "修复译文刷新闪烁：标签身份不再依赖坐标；按当前 OCR 全量候选只清理失效标签，已完成的未变段落保持复用；避免每轮渲染反复调整标签层级。v3.1.33 双 OCR 保持不变，方向、坐标、边框及缩放代码不改。"
           fi
 
       - name: Upload permanently signed APK artifact
         uses: actions/upload-artifact@v4
         continue-on-error: true
         with:
-          name: ScreenTranslator-v3.1.33-release-apk
+          name: ScreenTranslator-v3.1.34-release-apk
           path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
           retention-days: 1
