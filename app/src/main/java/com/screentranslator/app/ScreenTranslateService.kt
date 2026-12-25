@@ -2896,10 +2896,8 @@ class ScreenTranslateService : Service() {
             val sourceLineHeight = (
                 bounds.height().toFloat() / item.lineCount.coerceAtLeast(1)
             ) / density
-            label.setTextSize(
-                TypedValue.COMPLEX_UNIT_SP,
-                (sourceLineHeight * 0.88f).coerceIn(9f, 18f)
-            )
+            var textSizeSp = (sourceLineHeight * 0.88f).coerceIn(9f, 18f)
+            label.setTextSize(TypedValue.COMPLEX_UNIT_SP, textSizeSp)
 
             val availableWidth = (output.width - bounds.left).coerceAtLeast(dp(48))
             label.maxWidth = availableWidth
@@ -2911,8 +2909,31 @@ class ScreenTranslateService : Service() {
             params.width = FrameLayout.LayoutParams.WRAP_CONTENT
             params.height = FrameLayout.LayoutParams.WRAP_CONTENT
             params.leftMargin = bounds.left
-            params.topMargin = bounds.top
             params.gravity = Gravity.TOP or Gravity.START
+
+            // Translated Chinese can be taller than the source text box. Measure its
+            // actual wrapped height before placing it, then move bottom-edge labels up
+            // just enough to keep the full text and white background on the display.
+            val widthMeasureSpec = View.MeasureSpec.makeMeasureSpec(
+                availableWidth,
+                View.MeasureSpec.AT_MOST
+            )
+            val heightMeasureSpec = View.MeasureSpec.makeMeasureSpec(
+                output.height.coerceAtLeast(1),
+                View.MeasureSpec.AT_MOST
+            )
+            var measuredHeight = 1
+            while (textSizeSp >= 8f) {
+                label.setTextSize(TypedValue.COMPLEX_UNIT_SP, textSizeSp)
+                label.measure(widthMeasureSpec, heightMeasureSpec)
+                measuredHeight = label.measuredHeight.coerceAtLeast(1)
+                val textFitsVertically =
+                    (label.measuredHeightAndState and View.MEASURED_STATE_TOO_SMALL) == 0
+                if (textFitsVertically) break
+                textSizeSp -= 1f
+            }
+            val lowestSafeTop = (output.height - measuredHeight).coerceAtLeast(0)
+            params.topMargin = bounds.top.coerceAtMost(lowestSafeTop)
             label.layoutParams = params
             output.bringChildToFront(label)
         }
