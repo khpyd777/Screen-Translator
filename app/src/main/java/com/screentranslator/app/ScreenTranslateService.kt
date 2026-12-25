@@ -960,8 +960,12 @@ class ScreenTranslateService : Service() {
                     screenWidth <= screenHeight &&
                     (lastPortraitDeepScanAt == 0L ||
                         now - lastPortraitDeepScanAt >= PORTRAIT_DEEP_SCAN_INTERVAL_MS)
-                val periodicRecheckTriggered = forceLandscapeDeepScan || forcePortraitDeepScan
-                if (hash == lastVisibleFrameHash && !forceLandscapeDeepScan && !forcePortraitDeepScan) {
+                val frameContentChanged = hash != lastVisibleFrameHash
+                // Only a timer-only pass is suppressible by the setting. A genuine
+                // visible frame change must still be OCR-processed even at the timer boundary.
+                val periodicRecheckTriggered = !frameContentChanged &&
+                    (forceLandscapeDeepScan || forcePortraitDeepScan)
+                if (!frameContentChanged && !forceLandscapeDeepScan && !forcePortraitDeepScan) {
                     return@withContext
                 }
                 lastVisibleFrameHash = hash
