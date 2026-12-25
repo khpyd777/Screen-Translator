@@ -148,6 +148,37 @@ class ScreenTranslateService : Service() {
         private const val MAX_BLOCKS_PER_FRAME = 32
         private const val MAX_JAPANESE_SENTENCES_PER_FRAME = 32
         private const val PROCESSING_WATCHDOG_MS = 12_000L
+        private val ENGLISH_SUBJECT_CUES = setOf(
+            "i", "you", "he", "she", "it", "we", "they", "there", "this", "that",
+            "these", "those", "who", "what", "which", "the", "a", "an",
+            "i'm", "you're", "we're", "they're", "it's", "that's", "there's"
+        )
+        private val ENGLISH_PREDICATE_CUES = setOf(
+            "am", "is", "are", "was", "were", "be", "been", "being", "do", "does",
+            "did", "have", "has", "had", "can", "could", "will", "would", "shall",
+            "should", "may", "might", "must", "like", "likes", "liked", "love",
+            "loves", "loved", "want", "wants", "need", "needs", "make", "makes",
+            "made", "take", "takes", "took", "get", "gets", "got", "go", "goes",
+            "went", "come", "comes", "came", "play", "plays", "played", "read",
+            "reads", "write", "writes", "watch", "watches", "see", "sees", "saw",
+            "know", "knows", "think", "thinks", "feel", "feels", "use", "uses",
+            "used", "find", "finds", "keep", "keeps", "try", "tries", "help",
+            "helps", "work", "works", "live", "lives", "move", "moves", "change",
+            "changes", "look", "looks", "give", "gives", "tell", "tells", "show",
+            "shows", "start", "starts", "stop", "stops", "open", "opens", "close",
+            "closes", "wait", "waits", "enjoy", "enjoys", "prefer", "prefers",
+            "mean", "means", "seem", "seems", "become", "becomes", "happen",
+            "happens", "arrive", "arrives", "leave", "leaves", "eat", "eats",
+            "drink", "drinks", "sleep", "sleeps", "walk", "walks", "run", "runs",
+            "study", "studies", "learn", "learns", "chase", "chases", "build",
+            "builds", "built", "create", "creates", "created", "include", "includes"
+        )
+        private val ENGLISH_CONNECTOR_CUES = setOf(
+            "to", "of", "in", "on", "at", "for", "with", "from", "by", "as",
+            "and", "but", "or", "because", "if", "while", "when", "where",
+            "which", "who", "what", "after", "before", "during", "until",
+            "since", "than", "so", "although", "about", "into", "through"
+        )
     }
 
     private lateinit var wm: WindowManager
@@ -2095,10 +2126,15 @@ class ScreenTranslateService : Service() {
                     val paragraphBounds = unionLineBounds(paragraphLines)
                         ?: return@paragraphLoop emptyList()
                     val keepAsParagraph = isLongParagraph(paragraphLines, selectedJapaneseSource)
+                    val languageSpecificWrappedSentence = if (selectedJapaneseSource) {
+                        isLikelyJapaneseWrappedSentence(paragraphLines)
+                    } else {
+                        isLikelyShortEnglishSentence(paragraphLines)
+                    }
                     val wrappedShortSentence = isSingleWrappedSentence(
                         paragraphLines,
                         selectedJapaneseSource
-                    ) || (!selectedJapaneseSource && isLikelyShortEnglishSentence(paragraphLines))
+                    ) || languageSpecificWrappedSentence
                     if (keepAsParagraph || wrappedShortSentence) {
                         listOf(
                             BlockItem(
@@ -2383,29 +2419,36 @@ class ScreenTranslateService : Service() {
      * Long, naturally wrapped prose is kept as one translation unit. A list of
      * short word-like rows is deliberately excluded so each entry stays separate.
      */
+
+    /**
+     * Keep naturally wrapped prose together while leaving genuine vocabulary rows
+     * independent. Japanese and English use separate language cues because Japanese
+     * does not normally place spaces between words.
+     */
     private fun isLongParagraph(lines: List<Text.Line>, japanese: Boolean): Boolean {
+        if (lines.isEmpty()) return false
         val text = lines.joinToString(if (japanese) "" else " ") { it.text.trim() }
         val meaningful = text.count {
             it.isLetterOrDigit() || isJapaneseKana(it) || it.code in 0x4E00..0x9FFF
         }
-        val looksLikeWordList = lines.size > 1 && lines.all { line ->
-            val value = line.text.trim()
-            val count = value.count {
-                it.isLetterOrDigit() || isJapaneseKana(it) || it.code in 0x4E00..0x9FFF
-            }
-            val wordCount = value.split(Regex("\\s+")).count { it.isNotBlank() }
-            count in 1..18 && wordCount <= 3 &&
-                value.none { if (japanese) isJapaneseSentenceTerminator(it) else isEnglishSentenceTerminator(it) }
+        val proseLike = if (japanese) {
+            isLikelyJapaneseProseText(text, lines.size)
+        } else {
+            isLikelyEnglishSentenceText(text)
+        }
+        val looksLikeWordList = if (japanese) {
+            isLikelyJapaneseVocabularyList(lines, text, proseLike)
+        } else {
+            isLikelyEnglishVocabularyList(lines, text, proseLike)
         }
         val minimum = if (japanese) 36 else 52
-        return !looksLikeWordList &&
-            ((lines.size >= 2 && meaningful >= minimum) || meaningful >= 90)
+        val structuredMinimum = if (japanese) 18 else 20
+        return !looksLikeWordList && (
+            (lines.size >= 2 && meaningful >= minimum) ||
+                meaningful >= 90 ||
+                (lines.size >= 2 && meaningful >= structuredMinimum && proseLike)
+            )
     }
-
-    /**
-     * A short sentence that merely wraps onto two OCR lines remains one sentence.
-     * Multiple short sentences in the same OCR region are translated separately.
-     */
     private fun isSingleWrappedSentence(lines: List<Text.Line>, japanese: Boolean): Boolean {
         if (lines.size < 2) return false
         val text = lines.joinToString(if (japanese) "" else " ") { it.text.trim() }
@@ -2425,8 +2468,13 @@ class ScreenTranslateService : Service() {
      * Merge short English sentences that ML Kit wraps onto a few lines without punctuation.
      * Clearly isolated vocabulary rows do not contain these common sentence cues.
      */
+
+    /**
+     * Join an English sentence or short paragraph that OCR wrapped across several
+     * rows without punctuation. Grammar cues protect ordinary prose from list splitting.
+     */
     private fun isLikelyShortEnglishSentence(lines: List<Text.Line>): Boolean {
-        if (lines.size !in 2..4) return false
+        if (lines.size !in 2..8) return false
         val text = lines.joinToString(" ") { it.text.trim() }
         if (text.count(::isEnglishSentenceTerminator) > 1) return false
         return isLikelyEnglishSentenceText(text)
@@ -2437,24 +2485,112 @@ class ScreenTranslateService : Service() {
             .findAll(text.lowercase())
             .map { it.value }
             .toList()
-        if (words.size !in 3..20) return false
-        val sentenceCues = setOf(
-            "a", "an", "the", "is", "are", "was", "were", "am", "be", "been",
-            "being", "do", "does", "did", "have", "has", "had", "can", "could",
-            "will", "would", "shall", "should", "may", "might", "must",
-            "this", "that", "these", "those", "i", "you", "he", "she", "it",
-            "we", "they", "me", "him", "her", "us", "them", "my", "your",
-            "his", "its", "our", "their", "to", "of", "in", "on", "at", "for",
-            "with", "from", "by", "as", "and", "but", "or", "because", "if",
-            "while", "when", "who", "what", "which", "where", "how"
-        )
-        return words.any { it in sentenceCues }
+        if (words.size !in 3..80) return false
+
+        val hasSubjectOrDeterminer = words.any { it in ENGLISH_SUBJECT_CUES }
+        val hasPredicate = words.any { word ->
+            word in ENGLISH_PREDICATE_CUES ||
+                (word.length >= 6 && (word.endsWith("ing") || word.endsWith("ed")))
+        }
+        val hasConnector = words.any { it in ENGLISH_CONNECTOR_CUES }
+        val distinctGrammarCues = words.distinct().count {
+            it in ENGLISH_SUBJECT_CUES ||
+                it in ENGLISH_PREDICATE_CUES ||
+                it in ENGLISH_CONNECTOR_CUES
+        }
+
+        return (hasSubjectOrDeterminer && hasPredicate) ||
+            (hasPredicate && hasConnector) ||
+            (words.size >= 6 && hasSubjectOrDeterminer && hasConnector && distinctGrammarCues >= 3)
     }
 
     /**
-     * English-only list detection. The spacing threshold is deliberately wider than
-     * normal inter-word gaps, so a sentence's word boxes remain one translation unit.
+     * Japanese prose is recognized through particles, kana/kanji composition and
+     * common predicate endings. A single Japanese word rarely has enough of these
+     * signals, while a sentence split across OCR rows normally does.
      */
+    private fun isLikelyJapaneseProseText(text: String, lineCount: Int = 1): Boolean {
+        val compact = text.filterNot { it.isWhitespace() }
+        val meaningful = compact.count {
+            it.isLetterOrDigit() || isJapaneseKana(it) || it.code in 0x4E00..0x9FFF
+        }
+        if (meaningful < 6) return false
+
+        val kanaCount = compact.count(::isJapaneseKana)
+        if (kanaCount < 2) return false
+
+        val particles = listOf(
+            "は", "が", "を", "に", "で", "と", "も", "の", "へ",
+            "から", "まで", "より", "って", "ね", "よ"
+        ).count { compact.contains(it) }
+        val predicateEndings = listOf(
+            "です", "ます", "でした", "ました", "ません", "だった", "である",
+            "している", "していた", "して", "する", "した", "いる", "いた",
+            "ない", "たい", "れる", "られる", "でしょう", "ください",
+            "ので", "けれど", "ながら"
+        ).count { compact.contains(it) }
+
+        return particles >= 2 ||
+            (particles >= 1 && predicateEndings >= 1) ||
+            (lineCount >= 2 && meaningful >= 7 && particles >= 1 && kanaCount >= 2) ||
+            (lineCount >= 2 && meaningful >= 30 && kanaCount >= 8)
+    }
+
+    /**
+     * A Japanese sentence without visible punctuation may still wrap onto several
+     * OCR rows. Keep it together when its particles and kana form a prose-like pattern.
+     */
+    private fun isLikelyJapaneseWrappedSentence(lines: List<Text.Line>): Boolean {
+        if (lines.size !in 2..8) return false
+        val text = lines.joinToString("") { it.text.trim() }
+        if (text.count(::isJapaneseSentenceTerminator) > 1) return false
+        return isLikelyJapaneseProseText(text, lines.size)
+    }
+
+    private fun isLikelyEnglishVocabularyList(
+        lines: List<Text.Line>,
+        text: String,
+        proseLike: Boolean
+    ): Boolean {
+        if (lines.size < 2 || proseLike) return false
+        return lines.all { line ->
+            val value = line.text.trim()
+            val meaningful = value.count { it.isLetterOrDigit() }
+            val wordCount = Regex("[A-Za-z]+(?:['’][A-Za-z]+)*")
+                .findAll(value)
+                .count()
+            meaningful in 1..18 && wordCount in 1..3 &&
+                value.none(::isEnglishSentenceTerminator)
+        }
+    }
+
+    private fun isLikelyJapaneseVocabularyList(
+        lines: List<Text.Line>,
+        text: String,
+        proseLike: Boolean
+    ): Boolean {
+        if (lines.size < 2) return false
+
+        val shortEntries = lines.all { line ->
+            val value = line.text.trim()
+            val meaningful = value.count {
+                it.isLetterOrDigit() || isJapaneseKana(it) || it.code in 0x4E00..0x9FFF
+            }
+            meaningful in 1..12 && value.none(::isJapaneseSentenceTerminator)
+        }
+        if (!shortEntries) return false
+
+        // Repeated particle endings are a common clue for aligned phrase/word lists.
+        val particleEndings = setOf('は', 'が', 'を', 'に', 'で', 'と', 'も', 'の', 'へ')
+        val endingCounts = lines.mapNotNull { it.text.trim().lastOrNull() }
+            .filter { it in particleEndings }
+            .groupingBy { it }
+            .eachCount()
+        val repeatedParticleEnding = lines.size >= 3 &&
+            (endingCounts.values.maxOrNull() ?: 0) >= 2
+
+        return repeatedParticleEnding || !proseLike
+    }
     private fun hasClearlySeparatedEnglishWords(
         elements: List<Text.Element>,
         lineAngle: Float
@@ -2610,7 +2746,9 @@ class ScreenTranslateService : Service() {
 
         val elements = line.elements.filter { it.text.isNotBlank() && it.boundingBox != null }
         if (lineText.none(::isJapaneseSentenceTerminator) &&
-            elements.size in 2..16 && hasWideElementSpacing(elements, line.angle)
+            elements.size in 2..16 &&
+            hasWideElementSpacing(elements, line.angle) &&
+            !isLikelyJapaneseProseText(lineText)
         ) {
             val words = elements.mapNotNull { element ->
                 val value = element.text.trim()
