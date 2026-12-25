@@ -147,7 +147,7 @@ class ScreenTranslateService : Service() {
         private const val CAPTURE_DEBOUNCE_MS = 120L
         private const val CLEAN_CAPTURE_WATCHDOG_MS = 2_000L
         private const val FRAME_COMPARE_WATCHDOG_MS = 4_000L
-        private const val MAX_PARALLEL_TRANSLATIONS = 4
+        private const val MAX_PARALLEL_TRANSLATIONS = 6
         private const val PROCESSING_WATCHDOG_MS = 12_000L
         private val ENGLISH_SUBJECT_CUES = setOf(
             "i", "you", "he", "she", "it", "we", "they", "there", "this", "that",

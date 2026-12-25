@@ -96,22 +96,22 @@ jobs:
         run: |
           set -euo pipefail
           APK_PATH="app/build/outputs/apk/release/app-release.apk"
-          APK_ASSET="ScreenTranslator-v3.1.23.apk"
-          RELEASE_TAG="v3.1.23"
+          APK_ASSET="ScreenTranslator-v3.1.24.apk"
+          RELEASE_TAG="v3.1.24"
           if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$RELEASE_TAG" "$APK_PATH#$APK_ASSET" --clobber --repo "$GITHUB_REPOSITORY"
           else
             gh release create "$RELEASE_TAG" "$APK_PATH#$APK_ASSET" \
               --repo "$GITHUB_REPOSITORY" \
-              --title "Screen Translator v3.1.23" \
-              --notes "翻译流程可靠性更新：更密集的画面检测、完整文字候选分批处理、长文本分块翻译、英文标点判断修正、竖屏译文边界保护及通知入口修复。"
+              --title "Screen Translator v3.1.24" \
+              --notes "在线翻译提速：6 路全局并行请求、长文本分块并行翻译、缩短网络失败等待时间；保持 OCR 与悬浮框不变。"
           fi
 
       - name: Upload permanently signed APK artifact
         uses: actions/upload-artifact@v4
         continue-on-error: true
         with:
-          name: ScreenTranslator-v3.1.23-release-apk
+          name: ScreenTranslator-v3.1.24-release-apk
           path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
           retention-days: 1
