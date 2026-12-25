@@ -1341,50 +1341,69 @@ class ScreenTranslateService : Service() {
      * call this method; it keeps its visual transform so there is no preview-to-layout
      * handoff when the finger is released.
      */
+    /**
+     * Apply committed base geometry. During resize release the scale preview may be
+     * preserved until the new bounds are measured, then cleared in the pre-draw callback.
+     */
     private fun applyFrameLayerGeometry(
         layer: View,
         width: Int,
         height: Int,
         x: Int,
-        y: Int
+        y: Int,
+        preservePreviewScale: Boolean = false
     ) {
         val layout = layer.layoutParams as? FrameLayout.LayoutParams ?: return
         layout.width = width
         layout.height = height
         layout.leftMargin = x
         layout.topMargin = y
+        // Commit a moved frame to the new base origin. Keep only the resize preview
+        // scale until the next pre-draw, so labels return to their original dp size.
         layer.translationX = 0f
         layer.translationY = 0f
-        layer.scaleX = 1f
-        layer.scaleY = 1f
+        if (!preservePreviewScale) {
+            layer.scaleX = 1f
+            layer.scaleY = 1f
+        }
         layer.pivotX = 0f
         layer.pivotY = 0f
         layer.layoutParams = layout
     }
 
     /**
-     * Apply a visual geometry preview relative to the unchanged base layout.
-     * These transforms remain in place after release and become the committed geometry.
-     * Both the border and translation layers receive exactly the same transform.
+     * Move both sibling layers with translation only. This keeps the translated text,
+     * white backing and corner controls at their original size while following the finger.
      */
-    private fun applyFramePreviewGeometry(
+    private fun applyMovePreviewGeometry(
         controlSurface: View,
         contentSurface: View,
-        width: Int,
-        height: Int,
         x: Int,
         y: Int
     ) {
         fun applyToLayer(layer: View) {
             val base = layer.layoutParams as? FrameLayout.LayoutParams ?: return
-            val baseWidth = base.width.coerceAtLeast(1)
-            val baseHeight = base.height.coerceAtLeast(1)
-            layer.pivotX = 0f
-            layer.pivotY = 0f
             layer.translationX = (x - base.leftMargin).toFloat()
             layer.translationY = (y - base.topMargin).toFloat()
-            layer.scaleX = width.toFloat() / baseWidth
-            layer.scaleY = height.toFloat() / baseHeight
+        }
+
+        applyToLayer(controlSurface)
+        applyToLayer(contentSurface)
+    }
+
+    /** Resize preview only; its scale is cleared after the new base layout is ready. */
+    private fun applyResizePreviewScale(
+        controlSurface: View,
+        contentSurface: View,
+        width: Int,
+        height: Int
+    ) {
+        fun applyToLayer(layer: View) {
+            val base = layer.layoutParams as? FrameLayout.LayoutParams ?: return
+            layer.pivotX = 0f
+            layer.pivotY = 0f
+            layer.scaleX = width.toFloat() / base.width.coerceAtLeast(1)
+            layer.scaleY = height.toFloat() / base.height.coerceAtLeast(1)
         }
 
         applyToLayer(controlSurface)
@@ -1445,10 +1464,11 @@ class ScreenTranslateService : Service() {
                         appliedDx = nextX - startFrameX
                         appliedDy = nextY - startFrameY
                         // Transform only: do not request a new layout on every touch event.
-                        applyFramePreviewGeometry(
-                            controlSurface, contentSurface,
-                            frameParams.width, frameParams.height,
-                            startFrameX + appliedDx, startFrameY + appliedDy
+                        applyMovePreviewGeometry(
+                            controlSurface,
+                            contentSurface,
+                            startFrameX + appliedDx,
+                            startFrameY + appliedDy
                         )
                     }
                     true
@@ -1469,10 +1489,11 @@ class ScreenTranslateService : Service() {
                         val maxY = (bounds.bottom - frameParams.height).coerceAtLeast(bounds.top)
                         appliedDx = (startFrameX + dx).coerceIn(bounds.left, maxX) - startFrameX
                         appliedDy = (startFrameY + dy).coerceIn(bounds.top, maxY) - startFrameY
-                        applyFramePreviewGeometry(
-                            controlSurface, contentSurface,
-                            frameParams.width, frameParams.height,
-                            startFrameX + appliedDx, startFrameY + appliedDy
+                        applyMovePreviewGeometry(
+                            controlSurface,
+                            contentSurface,
+                            startFrameX + appliedDx,
+                            startFrameY + appliedDy
                         )
                     }
 
@@ -1559,9 +1580,8 @@ class ScreenTranslateService : Service() {
                         val availableHeight = (bounds.bottom - frameParams.y).coerceAtLeast(1)
                         val minHeight = dp(150).coerceAtMost(availableHeight)
                         previewH = (startH + dy).coerceIn(minHeight, availableHeight)
-                        applyFramePreviewGeometry(
-                            controlSurface, contentSurface,
-                            previewW, previewH, frameParams.x, frameParams.y
+                        applyResizePreviewScale(
+                            controlSurface, contentSurface, previewW, previewH
                         )
                     }
                     true
@@ -1584,9 +1604,8 @@ class ScreenTranslateService : Service() {
                         val availableHeight = (bounds.bottom - frameParams.y).coerceAtLeast(1)
                         val minHeight = dp(150).coerceAtMost(availableHeight)
                         previewH = (startH + dy).coerceIn(minHeight, availableHeight)
-                        applyFramePreviewGeometry(
-                            controlSurface, contentSurface,
-                            previewW, previewH, frameParams.x, frameParams.y
+                        applyResizePreviewScale(
+                            controlSurface, contentSurface, previewW, previewH
                         )
                     }
 
@@ -1597,8 +1616,27 @@ class ScreenTranslateService : Service() {
                     if (wasDragging) {
                         frameParams.width = previewW
                         frameParams.height = previewH
-                        // Keep the scaled geometry in place and re-anchor both controls to it.
-                        syncGripWindowsToSurface(
+
+                        // Commit the new base dimensions while keeping the visual scale
+                        // until pre-draw. Clearing scale and syncing hit windows in that
+                        // same traversal prevents a one-frame jump after release.
+                        applyFrameLayerGeometry(
+                            controlSurface,
+                            frameParams.width,
+                            frameParams.height,
+                            frameParams.x,
+                            frameParams.y,
+                            preservePreviewScale = true
+                        )
+                        applyFrameLayerGeometry(
+                            contentSurface,
+                            frameParams.width,
+                            frameParams.height,
+                            frameParams.x,
+                            frameParams.y,
+                            preservePreviewScale = true
+                        )
+                        syncGripWindowsAfterNextLayout(
                             controlSurface,
                             frameParams.width,
                             frameParams.height,
@@ -1606,9 +1644,16 @@ class ScreenTranslateService : Service() {
                             moveParams,
                             handle,
                             resizeParams
-                        )
+                        ) {
+                            controlSurface.scaleX = 1f
+                            controlSurface.scaleY = 1f
+                            contentSurface.scaleX = 1f
+                            contentSurface.scaleY = 1f
+                            finishGeometryAdjustment()
+                        }
+                    } else {
+                        finishGeometryAdjustment()
                     }
-                    finishGeometryAdjustment()
                     true
                 }
                 else -> true
