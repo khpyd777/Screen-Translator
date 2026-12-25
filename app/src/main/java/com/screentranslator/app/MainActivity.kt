@@ -633,8 +633,6 @@ private fun TranslatorHome(activity: MainActivity) {
                     }
                 }
 
-            }
-
             if (selectedTab == "about") {
                 LiquidGlassPanel {
                     Column {
