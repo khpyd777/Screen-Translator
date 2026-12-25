@@ -1,15 +1,17 @@
-## v1.1.11 Glasmio 液态玻璃界面
+## v1.1.12 Glasmio 交互与透明度优化
 
-- 接入 Glasmio 0.1.7 原生 Jetpack Compose Liquid Glass 组件，更新按钮、开关、分段选择、滑块和底部玻璃导航栏。
-- 底部三页为“主页 / 调节 / 关于”；保留 v1.1.10 的 OCR、在线翻译、定时复查与悬浮框服务逻辑。
-- versionName 1.1.11，versionCode 111；最低 Android 15（API 35）。
+- 主操作按钮使用 Glasmio 合并材质组，相邻按钮共享连续液态玻璃表面。
+- 顶部标题随“主页 / 调节 / 关于”当前页面切换；当前状态仅显示在主页，并加入通知栏关闭提示。
+- 关于页增加 Glasmio 官方项目跳转按钮。
+- 三种透明度调节响应增强，以已保存值作为当前基准，避免启动时改变现有外观。
+- 保留 OCR、在线翻译、画面定时复查与悬浮框服务逻辑；versionName 1.1.12，versionCode 112，最低 Android 15。
 
 # 屏幕翻译器（Screen Translator）
 
 Android Kotlin 屏幕翻译应用。仅保留在线翻译，支持英文→简体中文与日文→简体中文。
 
-当前开发版本：**v1.1.11**（versionCode 111）  
-上一版稳定基线：**v1.1.10**（versionCode 110）。
+当前开发版本：**v1.1.12**（versionCode 112）  
+上一版稳定基线：**v1.1.11**（versionCode 111）。
 
 ## v3.1.34 译文显示稳定性修复
 

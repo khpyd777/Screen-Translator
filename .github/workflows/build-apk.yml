@@ -109,22 +109,22 @@ jobs:
         run: |
           set -euo pipefail
           APK_PATH="app/build/outputs/apk/release/app-release.apk"
-          APK_ASSET="ScreenTranslator-v1.1.11.apk"
-          RELEASE_TAG="v1.1.11"
+          APK_ASSET="ScreenTranslator-v1.1.12.apk"
+          RELEASE_TAG="v1.1.12"
           if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$RELEASE_TAG" "$APK_PATH#$APK_ASSET" --clobber --repo "$GITHUB_REPOSITORY"
           else
             gh release create "$RELEASE_TAG" "$APK_PATH#$APK_ASSET" \
               --repo "$GITHUB_REPOSITORY" \
-              --title "Screen Translator v1.1.11" \
-              --notes "使用 Glasmio 0.1.7 完成主界面组件与底部导航升级（主页／调节／关于）；保留 v1.1.10 的 OCR、在线翻译、画面定时复查、全屏捕获与悬浮框服务逻辑。版本 1.1.11（versionCode 111），最低 Android 15。"
+              --title "Screen Translator v1.1.12" \
+              --notes "修正 Glasmio 相邻操作按钮融合；顶部标题随当前页面切换；当前状态仅在主页显示，并增加关闭翻译框的通知栏提示；关于页增加 Glasmio 官方项目跳转按钮；增强三项透明度滑动响应。保留 OCR、在线翻译、全屏捕获与悬浮框服务逻辑。版本 1.1.12（versionCode 112），最低 Android 15。"
           fi
 
       - name: Upload permanently signed APK artifact
         uses: actions/upload-artifact@v4
         continue-on-error: true
         with:
-          name: ScreenTranslator-v1.1.11-release-apk
+          name: ScreenTranslator-v1.1.12-release-apk
           path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
           retention-days: 1

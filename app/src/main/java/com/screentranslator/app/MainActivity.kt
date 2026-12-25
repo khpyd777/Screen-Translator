@@ -118,6 +118,9 @@ private fun Modifier.observeSliderDragging(onDragging: (Boolean) -> Unit): Modif
         }
     }
 
+private fun amplifiedOpacity(value: Float, neutralValue: Float, gain: Float = 1.8f): Float =
+    (neutralValue + (value - neutralValue) * gain).coerceIn(0f, 1f)
+
 @Composable
 private fun ink(): Color = MaterialTheme.colorScheme.onSurface
 
@@ -159,6 +162,15 @@ private fun TranslatorHome(activity: MainActivity) {
     var glassTransparency by remember {
         mutableFloatStateOf(prefs.getFloat("liquid_glass_transparency", 0.85f))
     }
+    val translationOpacityNeutral = remember { translationBackgroundOpacity }
+    val frameBorderOpacityNeutral = remember { frameBorderTransparency }
+    val glassOpacityNeutral = remember { glassTransparency }
+    val effectiveTranslationBackgroundOpacity =
+        amplifiedOpacity(translationBackgroundOpacity, translationOpacityNeutral)
+    val effectiveFrameBorderTransparency =
+        amplifiedOpacity(frameBorderTransparency, frameBorderOpacityNeutral)
+    val effectiveGlassTransparency =
+        amplifiedOpacity(glassTransparency, glassOpacityNeutral)
     var translationOpacitySliderDragging by remember { mutableStateOf(false) }
     var frameBorderTransparencySliderDragging by remember { mutableStateOf(false) }
     var glassTransparencySliderDragging by remember { mutableStateOf(false) }
@@ -220,11 +232,11 @@ private fun TranslatorHome(activity: MainActivity) {
                 putExtra(ScreenTranslateService.EXTRA_SOURCE_JAPANESE, selectedJapaneseSource)
                 putExtra(
                     ScreenTranslateService.EXTRA_TRANSLATION_BACKGROUND_OPACITY,
-                    translationBackgroundOpacity
+                    effectiveTranslationBackgroundOpacity
                 )
                 putExtra(
                     ScreenTranslateService.EXTRA_FRAME_BORDER_TRANSPARENCY,
-                    frameBorderTransparency
+                    effectiveFrameBorderTransparency
                 )
                 putExtra(
                     ScreenTranslateService.EXTRA_PERIODIC_FRAME_RECHECK_ENABLED,
@@ -243,10 +255,10 @@ private fun TranslatorHome(activity: MainActivity) {
         isDark = isDarkAppearance,
         colorScheme = glasmioColorScheme(isDarkAppearance),
         appearance = GlassAppearance(
-            glassDiffusion = (1f - glassTransparency).coerceIn(0f, 1f),
+            glassDiffusion = (1f - effectiveGlassTransparency).coerceIn(0f, 1f),
         ),
     ) {
-      CompositionLocalProvider(LocalGlassTransparency provides glassTransparency) {
+      CompositionLocalProvider(LocalGlassTransparency provides effectiveGlassTransparency) {
         GlasmioBackdropHost(
             modifier = Modifier.fillMaxSize(),
             sampledContent = {
@@ -279,7 +291,16 @@ private fun TranslatorHome(activity: MainActivity) {
                             fontWeight = FontWeight.Bold
                         )
                         Spacer(Modifier.height(7.dp))
-                        Text("屏幕翻译器", color = ink(), fontSize = 29.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            when (selectedTab) {
+                                "home" -> "主页"
+                                "adjust" -> "调节"
+                                else -> "关于"
+                            },
+                            color = ink(),
+                            fontSize = 29.sp,
+                            fontWeight = FontWeight.Bold
+                        )
                         Spacer(Modifier.height(4.dp))
                         Text("英文 / 日文在线翻译 · Glasmio Liquid Glass。", color = muted(), fontSize = 11.sp)
                     }
@@ -391,7 +412,7 @@ private fun TranslatorHome(activity: MainActivity) {
                             SectionTitle("译文白底覆盖透明度", "TRANSLATION BACKGROUND OPACITY")
                             Spacer(Modifier.weight(1f))
                             Text(
-                                (displayedTranslationBackgroundOpacity * 100).toInt().toString() + "%",
+                                (amplifiedOpacity(displayedTranslationBackgroundOpacity, translationOpacityNeutral) * 100).toInt().toString() + "%",
                                 color = ink(),
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Bold
@@ -407,12 +428,15 @@ private fun TranslatorHome(activity: MainActivity) {
                                 activity.startService(
                                     Intent(activity, ScreenTranslateService::class.java)
                                         .setAction(ScreenTranslateService.ACTION_UPDATE_TRANSLATION_BACKGROUND_OPACITY)
-                                        .putExtra(ScreenTranslateService.EXTRA_TRANSLATION_BACKGROUND_OPACITY, it)
+                                        .putExtra(
+                                            ScreenTranslateService.EXTRA_TRANSLATION_BACKGROUND_OPACITY,
+                                            amplifiedOpacity(it, translationOpacityNeutral)
+                                        )
                                 )
                             },
                             valueRange = 0f..1f
                         )
-                        Text("调整译文下方白色底层的不透明度；默认 70%，不影响悬浮框边框。", color = muted(), fontSize = 10.sp)
+                        Text("默认 70%；透明度滑动响应已增强，调整效果更明显。", color = muted(), fontSize = 10.sp)
                     }
                 }
 
@@ -422,7 +446,7 @@ private fun TranslatorHome(activity: MainActivity) {
                             SectionTitle("悬浮框边框透明度", "FRAME BORDER TRANSPARENCY")
                             Spacer(Modifier.weight(1f))
                             Text(
-                                (displayedFrameBorderTransparency * 100).toInt().toString() + "%",
+                                (amplifiedOpacity(displayedFrameBorderTransparency, frameBorderOpacityNeutral) * 100).toInt().toString() + "%",
                                 color = ink(),
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Bold
@@ -440,13 +464,16 @@ private fun TranslatorHome(activity: MainActivity) {
                                 activity.startService(
                                     Intent(activity, ScreenTranslateService::class.java)
                                         .setAction(ScreenTranslateService.ACTION_UPDATE_FRAME_BORDER_TRANSPARENCY)
-                                        .putExtra(ScreenTranslateService.EXTRA_FRAME_BORDER_TRANSPARENCY, it)
+                                        .putExtra(
+                                            ScreenTranslateService.EXTRA_FRAME_BORDER_TRANSPARENCY,
+                                            amplifiedOpacity(it, frameBorderOpacityNeutral)
+                                        )
                                 )
                             },
                             valueRange = 0f..1f
                         )
                         Text(
-                            "同时调整外边框与两个玻璃三角按键；默认 40%，滑杆越往右越透明。",
+                            "同时调整外边框与两个玻璃三角按键；默认 40%，滑动响应增强，越往右越透明。",
                             color = muted(),
                             fontSize = 10.sp,
                             lineHeight = 15.sp
@@ -460,7 +487,7 @@ private fun TranslatorHome(activity: MainActivity) {
                             SectionTitle("液态玻璃透明度", "LIQUID GLASS TRANSPARENCY")
                             Spacer(Modifier.weight(1f))
                             Text(
-                                (displayedGlassTransparency * 100).toInt().toString() + "%",
+                                (amplifiedOpacity(displayedGlassTransparency, glassOpacityNeutral) * 100).toInt().toString() + "%",
                                 color = ink(),
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Bold
@@ -477,7 +504,7 @@ private fun TranslatorHome(activity: MainActivity) {
                             valueRange = 0f..1f
                         )
                         Text(
-                            "数值越高，玻璃底色越透明；边缘反射、折射和镜面高光始终保留。",
+                            "数值越高，玻璃底色越透明；滑动响应增强，边缘反射与折射仍保留。",
                             color = muted(),
                             fontSize = 10.sp,
                             lineHeight = 15.sp
@@ -514,10 +541,9 @@ private fun TranslatorHome(activity: MainActivity) {
                     }
                 }
 
-                Row(
+                GlasmioToolbarActionGroup(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    style = GlasmioToolbarActionStyle.Merged,
                 ) {
                     GlasmioButton(
                         modifier = Modifier.weight(1.38f),
@@ -547,8 +573,14 @@ private fun TranslatorHome(activity: MainActivity) {
                         emphasis = GlassEmphasis.Prominent,
                     ) {
                         SfIcon(SfSymbol.PlayFilled, contentDescription = null, tint = ink(), size = 20.dp)
-                        Text("开始实时翻译", color = ink(), fontWeight = FontWeight.Bold, fontSize = 14.sp,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            "开始实时翻译",
+                            color = ink(),
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                     GlasmioButton(
                         modifier = Modifier.weight(0.72f),
@@ -611,6 +643,14 @@ private fun TranslatorHome(activity: MainActivity) {
 
             }
 
+            if (selectedTab == "home") {
+                Text(
+                    "关闭翻译框可在顶上状态栏中关闭。",
+                    modifier = Modifier.fillMaxWidth(),
+                    color = muted(),
+                    fontSize = 10.sp,
+                    lineHeight = 14.sp
+                )
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -631,6 +671,7 @@ private fun TranslatorHome(activity: MainActivity) {
                         )
                     }
                 }
+            }
 
             if (selectedTab == "about") {
                 LiquidGlassPanel {
@@ -645,7 +686,27 @@ private fun TranslatorHome(activity: MainActivity) {
                 }
                 LiquidGlassPanel {
                     Column {
-                        SectionTitle("Glasmio 液态玻璃", "GLASMIO LIQUID GLASS UI")
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                SectionTitle("液态玻璃使用于 Glasmio。", "GLASMIO LIQUID GLASS UI")
+                            }
+                            GlasmioButton(
+                                onClick = {
+                                    activity.startActivity(
+                                        Intent(
+                                            Intent.ACTION_VIEW,
+                                            Uri.parse("https://github.com/NEORUAA/Glasmio")
+                                        )
+                                    )
+                                },
+                                size = GlasmioButtonSize.Small,
+                            ) {
+                                Text("点击前往", color = ink(), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
                         Spacer(Modifier.height(10.dp))
                         Text(
                             "界面使用 Glasmio 0.1.7 Jetpack Compose 组件：Liquid Glass 材质、按钮、开关、分段选择、滑块、图标与底部导航。Glasmio 是独立第三方 Android 实现，并非 Apple 官方软件。",
@@ -664,7 +725,7 @@ private fun TranslatorHome(activity: MainActivity) {
                         Spacer(Modifier.height(10.dp))
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text("当前版本", color = muted(), fontSize = 12.sp)
-                            Text("1.1.11", color = ink(), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            Text("1.1.12", color = ink(), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                         }
                         Spacer(Modifier.height(8.dp))
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -679,7 +740,7 @@ private fun TranslatorHome(activity: MainActivity) {
                     }
                 }
                 Text(
-                    "SCREEN TRANSLATOR  ·  GLASMIO  ·  V1.1.11",
+                    "SCREEN TRANSLATOR  ·  GLASMIO  ·  V1.1.12",
                     modifier = Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 12.dp),
                     color = muted().copy(alpha = 0.65f),
                     fontSize = 8.sp,
