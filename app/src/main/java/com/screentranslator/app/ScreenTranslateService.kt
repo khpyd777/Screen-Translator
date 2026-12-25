@@ -130,8 +130,8 @@ class ScreenTranslateService : Service() {
         private const val NOTIFICATION_ID = 19
         // Sample lightly and wait for a short stable interval before OCR.
         private const val FRAME_INTERVAL_MS = 40L
-        private const val LANDSCAPE_DEEP_SCAN_INTERVAL_MS = 2_000L
-        private const val PORTRAIT_DEEP_SCAN_INTERVAL_MS = 5_000L
+        private const val LANDSCAPE_DEEP_SCAN_INTERVAL_MS = 8_000L
+        private const val PORTRAIT_DEEP_SCAN_INTERVAL_MS = 12_000L
         private const val MAX_TRANSLATION_WORKERS = 6
         private const val CAPTURE_DEBOUNCE_MS = 120L
         private const val CLEAN_CAPTURE_WATCHDOG_MS = 2_000L
@@ -2352,9 +2352,9 @@ class ScreenTranslateService : Service() {
             activeTranslationJob?.cancel()
             activeTranslationJob = null
             activeTranslationSignature = null
-            // OCR has confirmed new source text; remove the previous page translation now.
-            clearTranslationOverlay()
-            updateHeaderStatus("识别到文字变化 · 正在更新对应译文")
+            // Keep the completed page visible until replacement translations are ready.
+            // The renderer overlays completed paragraphs and prunes stale labels only at commit.
+            updateHeaderStatus("识别到文字变化 · 保留旧译文并更新对应段落")
         }
 
         val requestId = translationGeneration.get()
@@ -2370,7 +2370,12 @@ class ScreenTranslateService : Service() {
             .distinctBy { translationCacheKey(it) }
             .filter { translationCacheKey(it) !in cachedKeys }
 
-        if (cachedItems.isNotEmpty()) renderTranslations(crop, cachedItems, captureRegion)
+        if (cachedItems.isNotEmpty()) {
+            renderTranslations(
+                crop, cachedItems, captureRegion,
+                pruneObsoleteLabels = missingItems.isEmpty()
+            )
+        }
 
         if (missingItems.isEmpty()) {
             updateHeaderStatus(if (textChanged) "已从本地译文缓存即时显示中文" else "文字未变 · 复用译文缓存")
@@ -2458,7 +2463,12 @@ class ScreenTranslateService : Service() {
                         ?.let { candidate.copy(translated = it) }
                 }.sortedWith(compareBy<BlockItem> { it.bounds.top }.thenBy { it.bounds.left })
                 val missingCount = (candidates.size - allTranslated.size).coerceAtLeast(0)
-                if (allTranslated.isNotEmpty()) renderTranslations(crop, allTranslated, captureRegion)
+                if (allTranslated.isNotEmpty()) {
+                    renderTranslations(
+                        crop, allTranslated, captureRegion,
+                        pruneObsoleteLabels = missingCount == 0
+                    )
+                }
 
                 if (missingCount == 0) {
                     clearTranslationRetry()
@@ -3183,6 +3193,15 @@ class ScreenTranslateService : Service() {
         frame?.output?.invalidate()
     }
 
+    /** Skip redundant TextView size changes during incremental paragraph renders. */
+    private fun setTranslationTextSizeIfChanged(label: TextView, sizeSp: Float) {
+        val scaledDensity = resources.displayMetrics.scaledDensity.coerceAtLeast(0.1f)
+        val currentSizeSp = label.textSize / scaledDensity
+        if (kotlin.math.abs(currentSizeSp - sizeSp) > 0.05f) {
+            label.setTextSize(TypedValue.COMPLEX_UNIT_SP, sizeSp)
+        }
+    }
+
     /** Apply one transparency value to the frame stroke and both visible glass corner controls. */
     private fun applyFrameBorderTransparency() {
         val visibleAlpha = (1f - frameBorderTransparency).coerceIn(0f, 1f)
@@ -3197,7 +3216,8 @@ class ScreenTranslateService : Service() {
     private fun renderTranslations(
         crop: Bitmap,
         items: List<BlockItem>,
-        captureRegion: CaptureRegion
+        captureRegion: CaptureRegion,
+        pruneObsoleteLabels: Boolean = false
     ) {
         val snapshot = captureRegion.orientationSnapshot
         if (!isOrientationSnapshotCurrent(snapshot)) {
@@ -3213,9 +3233,9 @@ class ScreenTranslateService : Service() {
                 Log.w("ScreenTranslator", "Landscape render skipped: overlay output is missing")
                 return
             }
-            renderLandscapeTranslations(crop, displayItems, output, captureRegion)
+            renderLandscapeTranslations(crop, displayItems, output, captureRegion, pruneObsoleteLabels)
         } else {
-            renderPortraitTranslations(crop, displayItems)
+            renderPortraitTranslations(crop, displayItems, pruneObsoleteLabels)
         }
     }
 
@@ -3228,7 +3248,8 @@ class ScreenTranslateService : Service() {
         crop: Bitmap,
         items: List<BlockItem>,
         output: FrameLayout,
-        captureRegion: CaptureRegion
+        captureRegion: CaptureRegion,
+        pruneObsoleteLabels: Boolean
     ) {
         if (geometryAdjusting) return
         if (output.width <= 0 || output.height <= 0 || crop.width <= 0 || crop.height <= 0) {
@@ -3292,10 +3313,12 @@ class ScreenTranslateService : Service() {
             ceil(((cropOriginScreenY + pixel.toDouble() * displayHeight / bufferHeight) -
                 outputTopOnScreen.toDouble()) * localPerScreenY).toInt()
 
-        val desiredKeys = visibleItems.mapTo(mutableSetOf()) { translationViewKey(it) }
-        val obsoleteKeys = translationTextViews.keys.filter { it !in desiredKeys }
-        obsoleteKeys.forEach { key ->
-            translationTextViews.remove(key)?.let { output.removeView(it) }
+        if (pruneObsoleteLabels) {
+            val desiredKeys = visibleItems.mapTo(mutableSetOf()) { translationViewKey(it) }
+            val obsoleteKeys = translationTextViews.keys.filter { it !in desiredKeys }
+            obsoleteKeys.forEach { key ->
+                translationTextViews.remove(key)?.let { output.removeView(it) }
+            }
         }
 
         val backgroundAlpha = (translationBackgroundOpacity * 255f).toInt().coerceIn(0, 255)
@@ -3324,23 +3347,23 @@ class ScreenTranslateService : Service() {
                     textDirection = View.TEXT_DIRECTION_FIRST_STRONG
                     elevation = 0f
                     contentDescription = "独立中文译文段落"
+                    setTextColor(Color.rgb(28, 34, 40))
+                    setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
+                    setPadding(dp(6), dp(4), dp(6), dp(4))
+                    background = createTranslationBackground(backgroundAlpha)
                 }.also { created ->
                     output.addView(created)
                 }
             }
 
-            label.text = item.translated.trim()
-            label.background = createTranslationBackground(backgroundAlpha)
-            label.setTextColor(Color.rgb(28, 34, 40))
-            label.setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
-            label.setPadding(dp(6), dp(4), dp(6), dp(4))
+            val translatedText = item.translated.trim()
+            if (label.text.toString() != translatedText) label.text = translatedText
 
             // Text sizing follows the mapped output-space height, not the capture bitmap's scale.
             val sourceLineHeight = (
                 bounds.height().toFloat() / item.lineCount.coerceAtLeast(1)
             ) / density
             var textSizeSp = (sourceLineHeight * 0.88f).coerceIn(9f, 18f)
-            label.setTextSize(TypedValue.COMPLEX_UNIT_SP, textSizeSp)
 
             val groupedParagraph = item.paragraphGroupId != null
             val requestedWidth = if (groupedParagraph) {
@@ -3353,17 +3376,7 @@ class ScreenTranslateService : Service() {
                 output.width,
                 requestedWidth
             )
-            label.maxWidth = availableWidth
-            val params = (label.layoutParams as? FrameLayout.LayoutParams)
-                ?: FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.WRAP_CONTENT,
-                    FrameLayout.LayoutParams.WRAP_CONTENT
-                )
-            params.width = if (groupedParagraph) availableWidth else FrameLayout.LayoutParams.WRAP_CONTENT
-            params.height = FrameLayout.LayoutParams.WRAP_CONTENT
-            params.leftMargin = bounds.left
-            params.gravity = Gravity.TOP or Gravity.START
-
+            if (label.maxWidth != availableWidth) label.maxWidth = availableWidth
             // Grouped sentence requests share one paragraph label. Measure to the
             // original paragraph width and preserve its source height once complete.
             val widthMeasureSpec = View.MeasureSpec.makeMeasureSpec(
@@ -3376,7 +3389,7 @@ class ScreenTranslateService : Service() {
             )
             var measuredHeight = 1
             while (textSizeSp >= 8f) {
-                label.setTextSize(TypedValue.COMPLEX_UNIT_SP, textSizeSp)
+                setTranslationTextSizeIfChanged(label, textSizeSp)
                 label.measure(widthMeasureSpec, heightMeasureSpec)
                 measuredHeight = label.measuredHeight.coerceAtLeast(1)
                 val textFitsVertically =
@@ -3389,11 +3402,29 @@ class ScreenTranslateService : Service() {
             } else {
                 measuredHeight
             }
-            if (groupedParagraph) params.height = finalHeight
-            val lowestSafeTop = (output.height - finalHeight).coerceAtLeast(0)
-            params.topMargin = bounds.top.coerceAtMost(lowestSafeTop)
-            label.layoutParams = params
-            output.bringChildToFront(label)
+            val desiredWidth = if (groupedParagraph) availableWidth else FrameLayout.LayoutParams.WRAP_CONTENT
+            val desiredHeight = if (groupedParagraph) finalHeight else FrameLayout.LayoutParams.WRAP_CONTENT
+            val desiredTop = bounds.top.coerceAtMost((output.height - finalHeight).coerceAtLeast(0))
+            val desiredGravity = Gravity.TOP or Gravity.START
+            val currentParams = label.layoutParams as? FrameLayout.LayoutParams
+            if (currentParams == null || currentParams.width != desiredWidth ||
+                currentParams.height != desiredHeight || currentParams.leftMargin != bounds.left ||
+                currentParams.topMargin != desiredTop || currentParams.gravity != desiredGravity
+            ) {
+                val params = currentParams ?: FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT
+                )
+                params.width = desiredWidth
+                params.height = desiredHeight
+                params.leftMargin = bounds.left
+                params.topMargin = desiredTop
+                params.gravity = desiredGravity
+                label.layoutParams = params
+            }
+            if (output.childCount > 0 && output.getChildAt(output.childCount - 1) !== label) {
+                output.bringChildToFront(label)
+            }
         }
 
         if (output.visibility != View.VISIBLE) output.visibility = View.VISIBLE
@@ -3406,7 +3437,11 @@ class ScreenTranslateService : Service() {
         )
     }
 
-    private fun renderPortraitTranslations(crop: Bitmap, items: List<BlockItem>) {
+    private fun renderPortraitTranslations(
+        crop: Bitmap,
+        items: List<BlockItem>,
+        pruneObsoleteLabels: Boolean
+    ) {
         if (geometryAdjusting) return
         val output = frame?.output ?: run {
             Log.w("ScreenTranslator", "Translation render skipped: overlay output is missing")
@@ -3422,10 +3457,12 @@ class ScreenTranslateService : Service() {
 
         // During incremental translation callers pass all cached and completed items so far.
         // Remove labels that no longer belong to the current OCR result.
-        val desiredKeys = visibleItems.mapTo(mutableSetOf()) { translationViewKey(it) }
-        val obsoleteKeys = translationTextViews.keys.filter { it !in desiredKeys }
-        obsoleteKeys.forEach { key ->
-            translationTextViews.remove(key)?.let { output.removeView(it) }
+        if (pruneObsoleteLabels) {
+            val desiredKeys = visibleItems.mapTo(mutableSetOf()) { translationViewKey(it) }
+            val obsoleteKeys = translationTextViews.keys.filter { it !in desiredKeys }
+            obsoleteKeys.forEach { key ->
+                translationTextViews.remove(key)?.let { output.removeView(it) }
+            }
         }
 
         val backgroundAlpha = (translationBackgroundOpacity * 255f).toInt().coerceIn(0, 255)
@@ -3448,24 +3485,22 @@ class ScreenTranslateService : Service() {
                     textDirection = View.TEXT_DIRECTION_FIRST_STRONG
                     elevation = 0f
                     contentDescription = "独立中文译文段落"
+                    setTextColor(Color.rgb(28, 34, 40))
+                    setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
+                    setPadding(dp(6), dp(4), dp(6), dp(4))
+                    background = createTranslationBackground(backgroundAlpha)
                 }.also { created ->
                     output.addView(created)
                 }
             }
 
-            label.text = item.translated.trim()
-            label.background = createTranslationBackground(backgroundAlpha)
-            label.setTextColor(Color.rgb(28, 34, 40))
-            label.setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
-            label.setPadding(dp(6), dp(4), dp(6), dp(4))
+            val translatedText = item.translated.trim()
+            if (label.text.toString() != translatedText) label.text = translatedText
 
             val sourceLineHeight = (
                 bounds.height().toFloat() / item.lineCount.coerceAtLeast(1)
             ) / density
-            label.setTextSize(
-                TypedValue.COMPLEX_UNIT_SP,
-                (sourceLineHeight * 0.88f).coerceIn(9f, 18f)
-            )
+
 
             val groupedParagraph = item.paragraphGroupId != null
             val requestedWidth = if (groupedParagraph) {
@@ -3478,17 +3513,7 @@ class ScreenTranslateService : Service() {
                 crop.width,
                 requestedWidth
             )
-            label.maxWidth = availableWidth
-            val params = (label.layoutParams as? FrameLayout.LayoutParams)
-                ?: FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.WRAP_CONTENT,
-                    FrameLayout.LayoutParams.WRAP_CONTENT
-                )
-            params.width = if (groupedParagraph) availableWidth else FrameLayout.LayoutParams.WRAP_CONTENT
-            params.height = FrameLayout.LayoutParams.WRAP_CONTENT
-            params.leftMargin = bounds.left
-            params.gravity = Gravity.TOP or Gravity.START
-
+            if (label.maxWidth != availableWidth) label.maxWidth = availableWidth
             val widthMeasureSpec = View.MeasureSpec.makeMeasureSpec(
                 availableWidth,
                 if (groupedParagraph) View.MeasureSpec.EXACTLY else View.MeasureSpec.AT_MOST
@@ -3500,7 +3525,7 @@ class ScreenTranslateService : Service() {
             var measuredHeight = 1
             var textSizeSp = (sourceLineHeight * 0.88f).coerceIn(9f, 18f)
             while (textSizeSp >= 8f) {
-                label.setTextSize(TypedValue.COMPLEX_UNIT_SP, textSizeSp)
+                setTranslationTextSizeIfChanged(label, textSizeSp)
                 label.measure(widthMeasureSpec, heightMeasureSpec)
                 measuredHeight = label.measuredHeight.coerceAtLeast(1)
                 val textFitsVertically =
@@ -3513,11 +3538,29 @@ class ScreenTranslateService : Service() {
             } else {
                 measuredHeight
             }
-            if (groupedParagraph) params.height = finalHeight
-            val safeTop = (crop.height - finalHeight).coerceAtLeast(0)
-            params.topMargin = bounds.top.coerceAtMost(safeTop)
-            label.layoutParams = params
-            output.bringChildToFront(label)
+            val desiredWidth = if (groupedParagraph) availableWidth else FrameLayout.LayoutParams.WRAP_CONTENT
+            val desiredHeight = if (groupedParagraph) finalHeight else FrameLayout.LayoutParams.WRAP_CONTENT
+            val desiredTop = bounds.top.coerceAtMost((crop.height - finalHeight).coerceAtLeast(0))
+            val desiredGravity = Gravity.TOP or Gravity.START
+            val currentParams = label.layoutParams as? FrameLayout.LayoutParams
+            if (currentParams == null || currentParams.width != desiredWidth ||
+                currentParams.height != desiredHeight || currentParams.leftMargin != bounds.left ||
+                currentParams.topMargin != desiredTop || currentParams.gravity != desiredGravity
+            ) {
+                val params = currentParams ?: FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT
+                )
+                params.width = desiredWidth
+                params.height = desiredHeight
+                params.leftMargin = bounds.left
+                params.topMargin = desiredTop
+                params.gravity = desiredGravity
+                label.layoutParams = params
+            }
+            if (output.childCount > 0 && output.getChildAt(output.childCount - 1) !== label) {
+                output.bringChildToFront(label)
+            }
         }
 
         if (output.visibility != View.VISIBLE) output.visibility = View.VISIBLE
