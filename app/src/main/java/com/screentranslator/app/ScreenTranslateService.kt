@@ -73,6 +73,7 @@ import kotlin.math.min
 import kotlin.math.abs
 import kotlin.math.sqrt
 import kotlin.math.ceil
+import kotlin.math.floor
 
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -600,7 +601,58 @@ class ScreenTranslateService : Service() {
      * Convert the frame's physical-display bounds to the actual MediaProjection buffer.
      * The two coordinate spaces normally match, but can differ on resized captures.
      */
+    /**
+     * Dispatch frame capture geometry by orientation. Portrait keeps its v3.1.10
+     * implementation unchanged; landscape uses its own display-to-buffer conversion.
+     */
     private fun captureRegionForView(view: View): CaptureRegion {
+        return if (screenWidth > screenHeight) {
+            captureRegionForLandscape(view)
+        } else {
+            captureRegionForPortrait(view)
+        }
+    }
+
+    /**
+     * Landscape capture mapping is deliberately independent from portrait.
+     * Map transformed view bounds from physical-display coordinates into the
+     * MediaProjection buffer, rounding outward so edge pixels remain inside the crop.
+     */
+    private fun captureRegionForLandscape(view: View): CaptureRegion {
+        val location = IntArray(2)
+        view.getLocationOnScreen(location)
+
+        val displayWidth = screenWidth.coerceAtLeast(1)
+        val displayHeight = screenHeight.coerceAtLeast(1)
+        val bufferWidth = captureWidth.coerceAtLeast(1)
+        val bufferHeight = captureHeight.coerceAtLeast(1)
+        val transformedParent = view.parent as? View
+        val visibleWidth = view.width * (transformedParent?.scaleX ?: 1f)
+        val visibleHeight = view.height * (transformedParent?.scaleY ?: 1f)
+
+        val scaleX = bufferWidth.toDouble() / displayWidth.toDouble()
+        val scaleY = bufferHeight.toDouble() / displayHeight.toDouble()
+
+        val left = floor(location[0].toDouble() * scaleX)
+            .toInt().coerceIn(0, bufferWidth - 1)
+        val top = floor(location[1].toDouble() * scaleY)
+            .toInt().coerceIn(0, bufferHeight - 1)
+        val right = ceil((location[0].toDouble() + visibleWidth.toDouble()) * scaleX)
+            .toInt().coerceIn(left + 1, bufferWidth)
+        val bottom = ceil((location[1].toDouble() + visibleHeight.toDouble()) * scaleY)
+            .toInt().coerceIn(top + 1, bufferHeight)
+
+        val region = CaptureRegion(left, top, right - left, bottom - top)
+        Log.d(
+            "ScreenTranslator",
+            "Landscape capture map display=${displayWidth}x${displayHeight} " +
+                "buffer=${bufferWidth}x${bufferHeight} view=${view.width}x${view.height} " +
+                "location=${location[0]},${location[1]} region=$region"
+        )
+        return region
+    }
+
+    private fun captureRegionForPortrait(view: View): CaptureRegion {
         val location = IntArray(2)
         view.getLocationOnScreen(location)
 
@@ -2525,7 +2577,134 @@ class ScreenTranslateService : Service() {
         glasmioGripOverlay?.view?.alpha = visibleAlpha
     }
 
+    /**
+     * OCR, text grouping and online translation remain shared. Only final coordinate
+     * conversion and text layout are selected independently by display orientation.
+     */
     private fun renderTranslations(crop: Bitmap, items: List<BlockItem>) {
+        if (screenWidth > screenHeight) {
+            val output = frame?.output ?: run {
+                Log.w("ScreenTranslator", "Landscape render skipped: overlay output is missing")
+                return
+            }
+            renderLandscapeTranslations(crop, items, output)
+        } else {
+            renderPortraitTranslations(crop, items)
+        }
+    }
+
+    /**
+     * Convert OCR crop-pixel bounds into landscape output-view pixels independently
+     * on each axis. MediaProjection buffer dimensions may differ from display metrics;
+     * direct use of crop coordinates in the output view can shift translated labels.
+     */
+    private fun renderLandscapeTranslations(
+        crop: Bitmap,
+        items: List<BlockItem>,
+        output: FrameLayout
+    ) {
+        if (geometryAdjusting) return
+        if (output.width <= 0 || output.height <= 0 || crop.width <= 0 || crop.height <= 0) {
+            Log.w(
+                "ScreenTranslator",
+                "Landscape render deferred: crop=${crop.width}x${crop.height} " +
+                    "output=${output.width}x${output.height}"
+            )
+            return
+        }
+
+        val visibleItems = items
+            .filter { it.translated.isNotBlank() && !it.translated.equals(it.text, ignoreCase = true) }
+            .sortedWith(compareBy<BlockItem> { it.bounds.top }.thenBy { it.bounds.left })
+        if (visibleItems.isEmpty()) {
+            Log.w("ScreenTranslator", "Landscape render skipped: no non-empty Chinese text")
+            return
+        }
+
+        val scaleX = output.width.toFloat() / crop.width.toFloat()
+        val scaleY = output.height.toFloat() / crop.height.toFloat()
+        val desiredKeys = visibleItems.mapTo(mutableSetOf()) { translationViewKey(it) }
+        val obsoleteKeys = translationTextViews.keys.filter { it !in desiredKeys }
+        obsoleteKeys.forEach { key ->
+            translationTextViews.remove(key)?.let { output.removeView(it) }
+        }
+
+        val backgroundAlpha = (translationBackgroundOpacity * 255f).toInt().coerceIn(0, 255)
+        visibleItems.forEach { item ->
+            val sourceBounds = Rect(item.bounds).apply {
+                left = left.coerceIn(0, crop.width - 1)
+                top = top.coerceIn(0, crop.height - 1)
+                right = right.coerceIn(left + 1, crop.width)
+                bottom = bottom.coerceIn(top + 1, crop.height)
+            }
+            val left = floor(sourceBounds.left * scaleX)
+                .toInt().coerceIn(0, output.width - 1)
+            val top = floor(sourceBounds.top * scaleY)
+                .toInt().coerceIn(0, output.height - 1)
+            val right = ceil(sourceBounds.right * scaleX)
+                .toInt().coerceIn(left + 1, output.width)
+            val bottom = ceil(sourceBounds.bottom * scaleY)
+                .toInt().coerceIn(top + 1, output.height)
+            val bounds = Rect(left, top, right, bottom)
+
+            val key = translationViewKey(item)
+            val label = translationTextViews.getOrPut(key) {
+                TextView(this).apply {
+                    includeFontPadding = false
+                    gravity = Gravity.TOP or Gravity.START
+                    setHorizontallyScrolling(false)
+                    setLineSpacing(dp(1).toFloat(), 1.04f)
+                    breakStrategy = Layout.BREAK_STRATEGY_SIMPLE
+                    hyphenationFrequency = Layout.HYPHENATION_FREQUENCY_NONE
+                    textDirection = View.TEXT_DIRECTION_FIRST_STRONG
+                    elevation = 0f
+                    contentDescription = "独立中文译文段落"
+                }.also { created ->
+                    output.addView(created)
+                }
+            }
+
+            label.text = item.translated.trim()
+            label.background = createTranslationBackground(backgroundAlpha)
+            label.setTextColor(Color.rgb(28, 34, 40))
+            label.setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
+            label.setPadding(dp(6), dp(4), dp(6), dp(4))
+
+            // Text sizing follows the mapped output-space height, not the capture bitmap's scale.
+            val sourceLineHeight = (
+                bounds.height().toFloat() / item.lineCount.coerceAtLeast(1)
+            ) / density
+            label.setTextSize(
+                TypedValue.COMPLEX_UNIT_SP,
+                (sourceLineHeight * 0.88f).coerceIn(9f, 18f)
+            )
+
+            val availableWidth = (output.width - bounds.left).coerceAtLeast(dp(48))
+            label.maxWidth = availableWidth
+            val params = (label.layoutParams as? FrameLayout.LayoutParams)
+                ?: FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT
+                )
+            params.width = FrameLayout.LayoutParams.WRAP_CONTENT
+            params.height = FrameLayout.LayoutParams.WRAP_CONTENT
+            params.leftMargin = bounds.left
+            params.topMargin = bounds.top
+            params.gravity = Gravity.TOP or Gravity.START
+            label.layoutParams = params
+            output.bringChildToFront(label)
+        }
+
+        if (output.visibility != View.VISIBLE) output.visibility = View.VISIBLE
+        output.invalidate()
+        Log.i(
+            "ScreenTranslator",
+            "Rendered ${visibleItems.size} separate Chinese paragraph blocks " +
+                "using landscape mapping scale=${scaleX}x${scaleY}"
+        )
+    }
+
+    private fun renderPortraitTranslations(crop: Bitmap, items: List<BlockItem>) {
         if (geometryAdjusting) return
         val output = frame?.output ?: run {
             Log.w("ScreenTranslator", "Translation render skipped: overlay output is missing")

@@ -47,7 +47,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.Icon
@@ -476,59 +475,69 @@ private fun TranslatorHome(activity: MainActivity) {
                     }
                 }
 
-                LiquidActionButton(
-                    modifier = Modifier.fillMaxWidth().height(58.dp),
-                    tint = Aqua,
-                    shape = RoundedCornerShape(22.dp),
-                    onClick = {
-                        if (!Settings.canDrawOverlays(activity)) {
-                            activity.startActivity(
-                                Intent(
-                                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                                    Uri.parse("package:" + activity.packageName)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    LiquidActionButton(
+                        modifier = Modifier.weight(1.38f).height(58.dp),
+                        tint = Aqua,
+                        shape = RoundedCornerShape(22.dp),
+                        onClick = {
+                            if (!Settings.canDrawOverlays(activity)) {
+                                activity.startActivity(
+                                    Intent(
+                                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                        Uri.parse("package:" + activity.packageName)
+                                    )
                                 )
+                                status = "请先允许显示在其他应用上层"
+                            } else {
+                                val manager = activity.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                                captureLauncher.launch(manager.createScreenCaptureIntent())
+                            }
+                        }
+                    ) {
+                        Row(
+                            Modifier.fillMaxSize(),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Default.PlayArrow, null, tint = ink(), modifier = Modifier.size(22.dp))
+                            Spacer(Modifier.width(7.dp))
+                            Text(
+                                "开始实时翻译",
+                                color = ink(),
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
-                            status = "请先允许显示在其他应用上层"
-                        } else {
-                            val manager = activity.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-                            captureLauncher.launch(manager.createScreenCaptureIntent())
                         }
                     }
-                ) {
-                    Row(
-                        Modifier.fillMaxSize(),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(Icons.Default.PlayArrow, null, tint = ink(), modifier = Modifier.size(22.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("开始实时翻译", color = ink(), fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                        Spacer(Modifier.width(8.dp))
-                        Text("· " + (if (selectedJapaneseSource) "日文变化触发" else "英文变化触发"), color = ink(), fontSize = 10.sp)
-                    }
-                }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    LiquidUtilityButton("暂停", Icons.Default.Pause, Modifier.weight(1f)) {
-                        activity.startService(
-                            Intent(activity, ScreenTranslateService::class.java)
-                                .setAction(ScreenTranslateService.ACTION_PAUSE)
-                        )
-                        status = "翻译已暂停"
-                    }
-                    LiquidUtilityButton("继续", Icons.Default.PlayArrow, Modifier.weight(1f)) {
-                        activity.startService(
-                            Intent(activity, ScreenTranslateService::class.java)
-                                .setAction(ScreenTranslateService.ACTION_RESUME)
-                        )
-                        status = "翻译已继续"
-                    }
-                    LiquidUtilityButton("停止", Icons.Default.Stop, Modifier.weight(1f), danger = true) {
-                        activity.startService(
-                            Intent(activity, ScreenTranslateService::class.java)
-                                .setAction(ScreenTranslateService.ACTION_STOP)
-                        )
-                        status = "悬浮框已关闭"
+                    LiquidActionButton(
+                        modifier = Modifier.weight(0.72f).height(58.dp),
+                        tint = Color(0xFFE48B98),
+                        shape = RoundedCornerShape(22.dp),
+                        onClick = {
+                            activity.startService(
+                                Intent(activity, ScreenTranslateService::class.java)
+                                    .setAction(ScreenTranslateService.ACTION_STOP)
+                            )
+                            status = "悬浮框已关闭"
+                        }
+                    ) {
+                        Row(
+                            Modifier.fillMaxSize(),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Default.Stop, null, tint = Color(0xFFD86E7B), modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text("关闭", color = ink(), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        }
                     }
                 }
 
