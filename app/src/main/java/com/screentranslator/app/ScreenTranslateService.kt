@@ -2,10 +2,12 @@ package com.screentranslator.app
 
 import android.app.Activity
 import android.app.Notification
+import android.app.PendingIntent
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
 import android.content.Context
+import android.content.pm.ServiceInfo
 import android.content.Intent
 import android.text.Layout
 import android.animation.ValueAnimator
@@ -20,8 +22,6 @@ import android.graphics.RectF
 import android.graphics.Region
 import android.graphics.Shader
 import android.graphics.Color
-import android.graphics.ColorMatrix
-import android.graphics.ColorMatrixColorFilter
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
@@ -50,7 +50,6 @@ import android.view.WindowInsets
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.TextView
-import com.google.android.gms.tasks.Tasks
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.Text
 import com.google.mlkit.vision.text.TextRecognition
@@ -143,7 +142,6 @@ class ScreenTranslateService : Service() {
         // Sample lightly and wait for a short stable interval before OCR.
         private const val FRAME_INTERVAL_MS = 40L
         private const val LANDSCAPE_DEEP_SCAN_INTERVAL_MS = 2_000L
-        private const val LANDSCAPE_OCR_FALLBACK_MAX_LINES = 3
         private const val CAPTURE_DEBOUNCE_MS = 120L
         private const val CLEAN_CAPTURE_WATCHDOG_MS = 2_000L
         private const val FRAME_COMPARE_WATCHDOG_MS = 4_000L
@@ -288,6 +286,7 @@ class ScreenTranslateService : Service() {
             }
             ACTION_STOP -> stopSelf()
         }
+        // Projection tokens are session-bound; after process death fresh user consent is required.
         return START_NOT_STICKY
     }
 
@@ -300,13 +299,28 @@ class ScreenTranslateService : Service() {
             @Suppress("DEPRECATION")
             Notification.Builder(this)
         }
+        val openAppIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP
+        }
+        val openAppPendingIntent = PendingIntent.getActivity(
+            this, NOTIFICATION_ID, openAppIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
         val notification = notificationBuilder
             .setSmallIcon(android.R.drawable.ic_menu_view)
             .setContentTitle("屏幕翻译器正在运行")
-            .setContentText("正在识别自由框内的文字")
+            .setContentText("正在识别整个屏幕中自由框内的文字")
+            .setCategory(Notification.CATEGORY_SERVICE)
+            .setContentIntent(openAppPendingIntent)
+            .setOnlyAlertOnce(true)
             .setOngoing(true)
             .build()
-        startForeground(NOTIFICATION_ID, notification)
+        startForeground(
+            NOTIFICATION_ID,
+            notification,
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+        )
 
         val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
         @Suppress("DEPRECATION")
@@ -1984,6 +1998,8 @@ class ScreenTranslateService : Service() {
             finishProcessing(crop, generation)
             return
         }
+        // Portrait and landscape use the same single-pass OCR and shared translation pipeline.
+        // Landscape keeps only its required screenshot orientation/crop and coordinate mapping.
         val recognizer = if (selectedJapaneseSource) japaneseRecognizer else latinRecognizer
         if (recognizer == null) {
             updateHeaderStatus("OCR 引擎未初始化")
@@ -1992,32 +2008,6 @@ class ScreenTranslateService : Service() {
             finishProcessing(crop, generation)
             return
         }
-
-        fun completeWithResults(availableResults: List<Pair<Text, Boolean>>) {
-            if (processingGeneration.get() != generation) {
-                finishProcessing(crop, generation)
-                return
-            }
-            if (availableResults.isEmpty()) {
-                Log.w("ScreenTranslator", "Selected OCR recognizer failed after landscape fallback")
-                updateHeaderStatus(if (selectedJapaneseSource) "日文识别失败，稍后重试" else "英文识别失败，稍后重试")
-                lastVisibleFrameHash = Long.MIN_VALUE
-                lastPixelHash = Long.MIN_VALUE
-                finishProcessing(crop, generation)
-                return
-            }
-            val recognizedBlockCount = availableResults.sumOf { it.first.textBlocks.size }
-            val recognizedLineCount = availableResults.sumOf {
-                it.first.textBlocks.sumOf { block -> block.lines.size }
-            }
-            Log.i(
-                "ScreenTranslator",
-                "OCR completed; recognizedBlocks=$recognizedBlockCount " +
-                    "recognizedLines=$recognizedLineCount japanese=$selectedJapaneseSource"
-            )
-            translateBlocks(crop, availableResults, generation, captureRegion)
-        }
-
         val input = try {
             InputImage.fromBitmap(crop, 0)
         } catch (error: Exception) {
@@ -2028,128 +2018,40 @@ class ScreenTranslateService : Service() {
             finishProcessing(crop, generation)
             return
         }
-        val primaryTask = try {
+        val task = try {
             recognizer.process(input)
         } catch (error: Exception) {
             Log.e("ScreenTranslator", "Selected OCR could not start", error)
             null
         }
-        if (primaryTask == null) {
+        if (task == null) {
             updateHeaderStatus("OCR 模型无法启动")
             lastVisibleFrameHash = Long.MIN_VALUE
             lastPixelHash = Long.MIN_VALUE
             finishProcessing(crop, generation)
             return
         }
-
-        primaryTask.addOnCompleteListener { primary ->
+        task.addOnCompleteListener { completed ->
             if (processingGeneration.get() != generation) {
                 finishProcessing(crop, generation)
                 return@addOnCompleteListener
             }
-            val primaryResults = if (primary.isSuccessful) {
-                listOf(primary.result to selectedJapaneseSource)
-            } else {
-                Log.w("ScreenTranslator", "Primary OCR pass failed", primary.exception)
-                emptyList()
-            }
-            val primaryLineCount = primaryResults.sumOf {
-                it.first.textBlocks.sumOf { block -> block.lines.size }
-            }
-            val shouldRunLandscapeFallback =
-                screenWidth > screenHeight &&
-                    crop.width >= dp(300) &&
-                    crop.height >= dp(180) &&
-                    primaryLineCount <= LANDSCAPE_OCR_FALLBACK_MAX_LINES
-
-            if (!shouldRunLandscapeFallback) {
-                completeWithResults(primaryResults)
+            if (!completed.isSuccessful) {
+                Log.w("ScreenTranslator", "Selected OCR recognizer failed", completed.exception)
+                updateHeaderStatus(if (selectedJapaneseSource) "日文识别失败，稍后重试" else "英文识别失败，稍后重试")
+                lastVisibleFrameHash = Long.MIN_VALUE
+                lastPixelHash = Long.MIN_VALUE
+                finishProcessing(crop, generation)
                 return@addOnCompleteListener
             }
-
-            updateHeaderStatus("横屏识别到的文字较少，正在增强复核")
-            val enhancedBitmap = try {
-                createLandscapeOcrFallbackBitmap(crop)
-            } catch (error: Exception) {
-                Log.w("ScreenTranslator", "Unable to create enhanced landscape OCR image", error)
-                completeWithResults(primaryResults)
-                return@addOnCompleteListener
-            }
-            val enhancedInput = try {
-                InputImage.fromBitmap(enhancedBitmap, 0)
-            } catch (error: Exception) {
-                enhancedBitmap.recycle()
-                Log.w("ScreenTranslator", "Unable to prepare enhanced landscape OCR image", error)
-                completeWithResults(primaryResults)
-                return@addOnCompleteListener
-            }
-            val enhancedTask = try {
-                recognizer.process(enhancedInput)
-            } catch (error: Exception) {
-                null
-            }
-            if (enhancedTask == null) {
-                enhancedBitmap.recycle()
-                completeWithResults(primaryResults)
-                return@addOnCompleteListener
-            }
-
-            enhancedTask.addOnCompleteListener { enhanced ->
-                try {
-                    if (processingGeneration.get() != generation) {
-                        finishProcessing(crop, generation)
-                        return@addOnCompleteListener
-                    }
-                    val extraResults = if (enhanced.isSuccessful) {
-                        listOf(enhanced.result to selectedJapaneseSource)
-                    } else {
-                        Log.w("ScreenTranslator", "Enhanced landscape OCR pass failed", enhanced.exception)
-                        emptyList()
-                    }
-                    val extraLineCount = extraResults.sumOf {
-                        it.first.textBlocks.sumOf { block -> block.lines.size }
-                    }
-                    Log.i(
-                        "ScreenTranslator",
-                        "Landscape OCR fallback merged primaryLines=$primaryLineCount " +
-                            "enhancedLines=$extraLineCount"
-                    )
-                    completeWithResults(primaryResults + extraResults)
-                } catch (error: Exception) {
-                    Log.e("ScreenTranslator", "Enhanced landscape OCR result handling failed", error)
-                    completeWithResults(primaryResults)
-                } finally {
-                    if (!enhancedBitmap.isRecycled) enhancedBitmap.recycle()
-                }
-            }
-        }
-    }
-
-    /**
-     * Same-size contrast enhancement used only when landscape OCR initially returns
-     * three or fewer lines. Coordinates remain identical to the original crop.
-     */
-    private fun createLandscapeOcrFallbackBitmap(source: Bitmap): Bitmap {
-        val enhanced = Bitmap.createBitmap(
-            source.width,
-            source.height,
-            Bitmap.Config.ARGB_8888
-        )
-        val contrast = 1.42f
-        val offset = 127.5f * (1f - contrast)
-        val matrix = ColorMatrix(
-            floatArrayOf(
-                contrast, 0f, 0f, 0f, offset,
-                0f, contrast, 0f, 0f, offset,
-                0f, 0f, contrast, 0f, offset,
-                0f, 0f, 0f, 1f, 0f
+            val result = completed.result
+            Log.i(
+                "ScreenTranslator",
+                "OCR completed; blocks=${result.textBlocks.size} " +
+                    "lines=${result.textBlocks.sumOf { it.lines.size }} japanese=$selectedJapaneseSource"
             )
-        )
-        val paint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
-            colorFilter = ColorMatrixColorFilter(matrix)
+            translateBlocks(crop, listOf(result to selectedJapaneseSource), generation, captureRegion)
         }
-        Canvas(enhanced).drawBitmap(source, 0f, 0f, paint)
-        return enhanced
     }
     private fun landscapeFrameBoundsInBitmap(
         captureRegion: CaptureRegion,
