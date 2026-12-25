@@ -140,6 +140,7 @@ class ScreenTranslateService : Service() {
         private const val NOTIFICATION_ID = 19
         // Sample lightly and wait for a short stable interval before OCR.
         private const val FRAME_INTERVAL_MS = 40L
+        private const val LANDSCAPE_DEEP_SCAN_INTERVAL_MS = 2_000L
         private const val CAPTURE_DEBOUNCE_MS = 120L
         private const val CLEAN_CAPTURE_WATCHDOG_MS = 2_000L
         private const val FRAME_COMPARE_WATCHDOG_MS = 4_000L
@@ -208,6 +209,7 @@ class ScreenTranslateService : Service() {
     private var frameCompareGeneration = 0L // Accessed only on main thread.
     private var frameCompareWatchdog: Runnable? = null // Accessed only on main thread.
     private var lastCaptureAt = 0L
+    private var lastLandscapeDeepScanAt = 0L
     @Volatile private var lastPixelHash = Long.MIN_VALUE
     private var lastVisibleFrameHash = Long.MIN_VALUE
     private val translationTextViews = mutableMapOf<String, TextView>()
@@ -299,6 +301,7 @@ class ScreenTranslateService : Service() {
         screenHeight = metrics.heightPixels
         captureWidth = screenWidth
         captureHeight = screenHeight
+        lastLandscapeDeepScanAt = 0L
         screenDensityDpi = metrics.densityDpi
         density = metrics.density
         portraitTopLimit = dp(44)
@@ -395,6 +398,7 @@ class ScreenTranslateService : Service() {
         beginGeometryAdjustment()
         screenWidth = width
         screenHeight = height
+        lastLandscapeDeepScanAt = 0L
 
         updateOverlayForScreenGeometry(orientationChanged)
         clearTranslationOverlay()
@@ -641,10 +645,32 @@ class ScreenTranslateService : Service() {
         val transformedParent = view.parent as? View
         val visibleWidth = (view.width * (transformedParent?.scaleX ?: 1f)).coerceAtLeast(1f)
         val visibleHeight = (view.height * (transformedParent?.scaleY ?: 1f)).coerceAtLeast(1f)
-        // Landscape OCR receives the complete current ImageReader frame.
-        // The frame rectangle is applied to OCR results after recognition.
+
+        val matchingOrientation = (displayWidth > displayHeight) == (bufferWidth > bufferHeight)
+        val scaleX = bufferWidth.toDouble() / displayWidth.toDouble()
+        val scaleY = bufferHeight.toDouble() / displayHeight.toDouble()
+        val left = if (matchingOrientation) {
+            floor(location[0].toDouble() * scaleX).toInt().coerceIn(0, bufferWidth - 1)
+        } else 0
+        val top = if (matchingOrientation) {
+            floor(location[1].toDouble() * scaleY).toInt().coerceIn(0, bufferHeight - 1)
+        } else 0
+        val right = if (matchingOrientation) {
+            ceil((location[0].toDouble() + visibleWidth) * scaleX).toInt()
+                .coerceIn(left + 1, bufferWidth)
+        } else bufferWidth
+        val bottom = if (matchingOrientation) {
+            ceil((location[1].toDouble() + visibleHeight) * scaleY).toInt()
+                .coerceIn(top + 1, bufferHeight)
+        } else bufferHeight
+
+        // Hash only the translation frame when the source and display orientations match.
+        // When ImageReader is still portrait, defer horizontal cropping until after rotation.
         val region = CaptureRegion(
-            left = 0, top = 0, width = bufferWidth, height = bufferHeight,
+            left = left,
+            top = top,
+            width = right - left,
+            height = bottom - top,
             landscapeDisplayWidth = displayWidth,
             landscapeDisplayHeight = displayHeight,
             landscapeBufferWidth = bufferWidth,
@@ -658,9 +684,9 @@ class ScreenTranslateService : Service() {
         )
         Log.i(
             "ScreenTranslator",
-            "Landscape full-frame capture display=${displayWidth}x${displayHeight} " +
-                "image=${bufferWidth}x${bufferHeight} output=${view.width}x${view.height} " +
-                "visible=${visibleWidth}x${visibleHeight} origin=${location[0]},${location[1]}"
+            "Landscape watch region display=${displayWidth}x${displayHeight} " +
+                "buffer=${bufferWidth}x${bufferHeight} matchingOrientation=$matchingOrientation " +
+                "region=$region"
         )
         return region
     }
@@ -784,8 +810,18 @@ class ScreenTranslateService : Service() {
                     lastPixelHash = Long.MIN_VALUE
                     return@withContext
                 }
-                if (hash == lastVisibleFrameHash) return@withContext
+                val forceLandscapeDeepScan = screenWidth > screenHeight &&
+                    now - lastLandscapeDeepScanAt >= LANDSCAPE_DEEP_SCAN_INTERVAL_MS
+                if (hash == lastVisibleFrameHash && !forceLandscapeDeepScan) return@withContext
                 lastVisibleFrameHash = hash
+                if (screenWidth > screenHeight) {
+                    lastLandscapeDeepScanAt = now
+                    if (forceLandscapeDeepScan) {
+                        // Do not let the previous crop hash suppress a scheduled clean OCR pass.
+                        lastPixelHash = Long.MIN_VALUE
+                        Log.i("ScreenTranslator", "Landscape periodic deep scan triggered")
+                    }
+                }
 
                 pendingCaptureRunnable?.let { mainHandler.removeCallbacks(it) }
                 val captureAfterSettling = Runnable {
@@ -1809,7 +1845,11 @@ class ScreenTranslateService : Service() {
                 "Captured ${if (landscapeFullFrame) "landscape frame crop" else "portrait crop"} " +
                     "bitmap=${cropped.width}x${cropped.height} region=$processedRegion"
             )
-            val pixelHash = quickFrameHash(cropped)
+            val pixelHash = if (landscapeFullFrame) {
+                quickLandscapeFrameHash(cropped)
+            } else {
+                quickFrameHash(cropped)
+            }
             if (pixelHash == lastPixelHash) {
                 finishProcessing(cropped, generation)
                 return@launch
@@ -1851,6 +1891,24 @@ class ScreenTranslateService : Service() {
                 val c2 = buffer.get(offset + 1).toInt() and 0xFF
                 val c3 = buffer.get(offset + 2).toInt() and 0xFF
                 val sample = ((c1 shr 3) shl 10) or ((c2 shr 3) shl 5) or (c3 shr 3)
+                hash = hash * 31L + sample
+            }
+        }
+        return hash
+    }
+
+    private fun quickLandscapeFrameHash(bitmap: Bitmap): Long {
+        val columns = min(72, bitmap.width).coerceAtLeast(1)
+        val rows = min(48, bitmap.height).coerceAtLeast(1)
+        var hash = 1125899906842597L
+        for (row in 0 until rows) {
+            val y = ((row + 0.5) * bitmap.height / rows).toInt().coerceIn(0, bitmap.height - 1)
+            for (column in 0 until columns) {
+                val x = ((column + 0.5) * bitmap.width / columns).toInt().coerceIn(0, bitmap.width - 1)
+                val pixel = bitmap.getPixel(x, y)
+                val sample = ((Color.red(pixel) shr 3) shl 10) or
+                    ((Color.green(pixel) shr 3) shl 5) or
+                    (Color.blue(pixel) shr 3)
                 hash = hash * 31L + sample
             }
         }
@@ -1988,16 +2046,18 @@ class ScreenTranslateService : Service() {
             .takeIf { it > 0f } ?: return null
         val scaleX = bufferWidth.toDouble() / displayWidth.toDouble()
         val scaleY = bufferHeight.toDouble() / displayHeight.toDouble()
-        val left = floor(captureRegion.landscapeOutputLeftOnScreen.toDouble() * scaleX).toInt() -
-            captureRegion.left
-        val top = floor(captureRegion.landscapeOutputTopOnScreen.toDouble() * scaleY).toInt() -
-            captureRegion.top
+        val left = floor(
+            captureRegion.landscapeOutputLeftOnScreen.toDouble() * scaleX
+        ).toInt()
+        val top = floor(
+            captureRegion.landscapeOutputTopOnScreen.toDouble() * scaleY
+        ).toInt()
         val right = ceil(
             (captureRegion.landscapeOutputLeftOnScreen.toDouble() + visibleWidth) * scaleX
-        ).toInt() - captureRegion.left
+        ).toInt()
         val bottom = ceil(
             (captureRegion.landscapeOutputTopOnScreen.toDouble() + visibleHeight) * scaleY
-        ).toInt() - captureRegion.top
+        ).toInt()
         val clippedLeft = left.coerceIn(0, bitmapWidth - 1)
         val clippedTop = top.coerceIn(0, bitmapHeight - 1)
         val clippedRight = right.coerceIn(clippedLeft + 1, bitmapWidth)
