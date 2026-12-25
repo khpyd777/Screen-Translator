@@ -37,6 +37,20 @@ class TranslationTextUtilsTest {
     }
 
     @Test
+    fun japaneseChunkerDoesNotSplitAsciiDecimalPoints() {
+        val text = "価格は3.14です。".repeat(20)
+        val chunks = TranslationTextUtils.splitForTranslation(text, maxChars = 32, japanese = true)
+        assertTrue(chunks.all { it.length <= 32 })
+        assertEquals(text, chunks.joinToString(""))
+        var offset = 0
+        chunks.dropLast(1).forEach { chunk ->
+            offset += chunk.length
+            assertFalse(offset > 0 && offset < text.length &&
+                text[offset - 1] == '.' && text[offset].isDigit())
+        }
+    }
+
+    @Test
     fun longJapaneseChunksRespectLimitAndPreserveSurrogatePairs() {
         val text = "これは翻訳テストです。".repeat(90) + "😀終わり"
         val chunks = TranslationTextUtils.splitForTranslation(text, maxChars = 400, japanese = true)

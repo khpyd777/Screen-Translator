@@ -81,7 +81,9 @@ internal object TranslationTextUtils {
                     val char = text[index]
                     val sentenceEnd = if (japanese) {
                         char == '。' || char == '！' || char == '？' || char == '!' ||
-                            char == '?' || char == '．' || char == '.' || char == '；' || char == ';'
+                            char == '?' || char == '．' ||
+                            (char == '.' && isEnglishSentenceTerminatorAt(text, index)) ||
+                            char == '；' || char == ';'
                     } else {
                         isEnglishSentenceTerminatorAt(text, index) || char == ';'
                     }
