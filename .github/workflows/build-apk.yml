@@ -35,20 +35,16 @@ jobs:
 
           echo "Listing Actions artifacts..."
           gh api --paginate "repos/$GITHUB_REPOSITORY/actions/artifacts?per_page=100" --jq '.artifacts[] | [.id, .name] | @tsv' > artifacts.tsv
-          deleted=0
-          kept=0
-          while IFS=$'\t' read -r artifact_id artifact_name; do
-            [ -z "$artifact_id" ] && continue
-            if [ "$artifact_name" = "$KEEP_ARTIFACT_NAME" ]; then
-              echo "Keeping latest successful fallback: $artifact_name ($artifact_id)"
-              kept=$((kept + 1))
-            else
-              echo "Deleting old artifact: $artifact_name ($artifact_id)"
-              gh api --method DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact_id" >/dev/null
-              deleted=$((deleted + 1))
-            fi
-          done < artifacts.tsv
-          echo "Cleanup complete: deleted=$deleted kept=$kept"
+          awk -F '\t' -v keep="$KEEP_ARTIFACT_NAME" '
+            $2 == keep { print "Keeping latest successful fallback: " $2 " (" $1 ")" > "/dev/stderr"; next }
+            { print $1 }
+          ' artifacts.tsv > artifacts-to-delete.txt
+          artifact_count=$(wc -l < artifacts-to-delete.txt | tr -d ' ')
+          echo "Deleting $artifact_count old artifacts in parallel (8 workers)..."
+          if [ "$artifact_count" -gt 0 ]; then
+            xargs -r -n 1 -P 8 -I '{}' gh api --method DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/{}" < artifacts-to-delete.txt
+          fi
+          echo "Cleanup complete: deleted=$artifact_count; latest successful fallback retained."
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
