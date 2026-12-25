@@ -187,8 +187,12 @@ class ScreenTranslateService : Service() {
 
     private var screenWidth = 0
     private var screenHeight = 0
-    // Insets reported by the actual display/window: system bars, cutout, gesture edges and rounded corners.
+    // Physical usable display edges: system bars, display cutout and rounded corners.
+    // Gesture-exclusion areas are deliberately not treated as physical display boundaries.
     private val deviceSafeInsets = Rect()
+    private var hasReceivedDeviceInsets = false
+    private var landscapeGeometryNeedsRefresh = false
+    private var recalculateLandscapeGeometryOnSafeBoundsUpdate = false
     private var captureWidth = 0
     private var captureHeight = 0
     private var screenDensityDpi = 0
@@ -393,6 +397,7 @@ class ScreenTranslateService : Service() {
         if (!changed) return
 
         val orientationChanged = (screenWidth > screenHeight) != (width > height)
+        if (orientationChanged) landscapeGeometryNeedsRefresh = width > height
         beginGeometryAdjustment()
         screenWidth = width
         screenHeight = height
@@ -583,16 +588,15 @@ class ScreenTranslateService : Service() {
      * keep the frame inside the physical display's usable corner radius.
      */
     private fun updateDeviceSafeInsets(windowInsets: WindowInsets) {
+        // These are actual display occlusions/reserved system bars. Gesture insets are
+        // intentionally excluded: they are touch-avoidance zones, not missing display area.
         val stable = windowInsets.getInsetsIgnoringVisibility(
             WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()
         )
-        val gestures = windowInsets.getInsets(
-            WindowInsets.Type.systemGestures() or WindowInsets.Type.mandatorySystemGestures()
-        )
-        var left = max(stable.left, gestures.left)
-        var top = max(stable.top, gestures.top)
-        var right = max(stable.right, gestures.right)
-        var bottom = max(stable.bottom, gestures.bottom)
+        var left = stable.left
+        var top = stable.top
+        var right = stable.right
+        var bottom = stable.bottom
 
         fun includeRoundedCorner(position: Int) {
             val corner = windowInsets.getRoundedCorner(position) ?: return
@@ -627,37 +631,54 @@ class ScreenTranslateService : Service() {
             right.coerceIn(0, (screenWidth - 1).coerceAtLeast(0)),
             bottom.coerceIn(0, (screenHeight - 1).coerceAtLeast(0))
         )
-        if (next == deviceSafeInsets) return
-        deviceSafeInsets.set(next)
-        Log.i(
-            "ScreenTranslator",
-            "Device-safe display edges updated: left=$left top=$top right=$right bottom=$bottom"
-        )
+        val firstInsets = !hasReceivedDeviceInsets
+        hasReceivedDeviceInsets = true
+        val changed = next != deviceSafeInsets
+        if (changed) deviceSafeInsets.set(next)
+
+        if (changed || firstInsets) {
+            Log.i(
+                "ScreenTranslator",
+                "Physical display-safe edges updated: left=$left top=$top right=$right bottom=$bottom"
+            )
+        }
 
         // Do not update WindowManager windows from inside the Insets dispatch traversal.
-        // Defer until that traversal has finished, then resync both independent grip windows.
-        if (screenWidth > screenHeight && frame != null) {
-            scheduleSafeBoundsUpdate()
+        // Initial landscape sizing and post-rotation sizing wait for these fresh physical bounds.
+        if (screenWidth > screenHeight && frame != null &&
+            (changed || firstInsets || landscapeGeometryNeedsRefresh)
+        ) {
+            scheduleSafeBoundsUpdate(
+                recalculateGeometry = firstInsets || landscapeGeometryNeedsRefresh
+            )
         }
     }
 
-    private fun scheduleSafeBoundsUpdate() {
+    private fun scheduleSafeBoundsUpdate(recalculateGeometry: Boolean = false) {
+        recalculateLandscapeGeometryOnSafeBoundsUpdate =
+            recalculateLandscapeGeometryOnSafeBoundsUpdate || recalculateGeometry
         safeBoundsUpdateRunnable?.let { mainHandler.removeCallbacks(it) }
         val update = object : Runnable {
             override fun run() {
                 safeBoundsUpdateRunnable = null
-                if (frame == null || screenWidth <= screenHeight) return
+                if (frame == null || screenWidth <= screenHeight) {
+                    recalculateLandscapeGeometryOnSafeBoundsUpdate = false
+                    return
+                }
                 // Never re-anchor a grip while its pointer stream is active.
                 if (glassInteractionActive) {
                     safeBoundsUpdateRunnable = this
                     mainHandler.postDelayed(this, 80L)
                     return
                 }
+                val refreshGeometry = recalculateLandscapeGeometryOnSafeBoundsUpdate
+                recalculateLandscapeGeometryOnSafeBoundsUpdate = false
                 if (!geometryAdjusting) beginGeometryAdjustment()
                 updateOverlayForScreenGeometry(
-                    orientationChanged = false,
+                    orientationChanged = refreshGeometry,
                     requestInsets = false
                 )
+                if (refreshGeometry) landscapeGeometryNeedsRefresh = false
                 scheduleGeometryAdjustmentFinish()
             }
         }
