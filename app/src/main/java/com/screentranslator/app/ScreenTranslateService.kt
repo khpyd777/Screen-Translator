@@ -473,7 +473,7 @@ class ScreenTranslateService : Service() {
         val landscape = screenWidth > screenHeight
         val safeWidth = (screenWidth - dp(32)).coerceAtLeast(1)
         val topInset = dp(44).coerceAtMost((screenHeight - 1).coerceAtLeast(0))
-        val bottomInset = dp(24).coerceAtMost((screenHeight - 1).coerceAtLeast(0))
+        val bottomInset = frameBottomInset().coerceAtMost((screenHeight - 1).coerceAtLeast(0))
         val safeHeight = (screenHeight - topInset - bottomInset).coerceAtLeast(1)
         val minWidth = dp(190).coerceAtMost(safeWidth)
         val minHeight = dp(150).coerceAtMost(safeHeight)
@@ -502,7 +502,7 @@ class ScreenTranslateService : Service() {
         val currentFrame = frame ?: return
         val params = currentFrame.params
         val topInset = dp(44).coerceAtMost((screenHeight - 1).coerceAtLeast(0))
-        val bottomInset = dp(24).coerceAtMost((screenHeight - 1).coerceAtLeast(0))
+        val bottomInset = frameBottomInset().coerceAtMost((screenHeight - 1).coerceAtLeast(0))
         val safeWidth = (screenWidth - dp(32)).coerceAtLeast(1)
         val safeHeight = (screenHeight - topInset - bottomInset).coerceAtLeast(1)
         val minWidth = dp(190).coerceAtMost(safeWidth)
@@ -551,6 +551,31 @@ class ScreenTranslateService : Service() {
     }
 
     /**
+     * Convert the frame's physical-display bounds to the actual MediaProjection buffer.
+     * The two coordinate spaces normally match, but can differ on resized captures.
+     */
+    private fun captureRegionForView(view: View): CaptureRegion {
+        val location = IntArray(2)
+        view.getLocationOnScreen(location)
+
+        val displayWidth = screenWidth.coerceAtLeast(1)
+        val displayHeight = screenHeight.coerceAtLeast(1)
+        val bufferWidth = captureWidth.coerceAtLeast(1)
+        val bufferHeight = captureHeight.coerceAtLeast(1)
+
+        val left = (location[0].toLong() * bufferWidth / displayWidth)
+            .toInt().coerceIn(0, bufferWidth - 1)
+        val top = (location[1].toLong() * bufferHeight / displayHeight)
+            .toInt().coerceIn(0, bufferHeight - 1)
+        val right = ((location[0] + view.width).toLong() * bufferWidth / displayWidth)
+            .toInt().coerceIn(left + 1, bufferWidth)
+        val bottom = ((location[1] + view.height).toLong() * bufferHeight / displayHeight)
+            .toInt().coerceIn(top + 1, bufferHeight)
+
+        return CaptureRegion(left, top, right - left, bottom - top)
+    }
+
+    /**
      * Compare the visible frame first. Unchanged frames keep the translation layer on-screen;
      * only a settled visual change or a periodic deep check briefly hides it for clean OCR.
      */
@@ -595,14 +620,7 @@ class ScreenTranslateService : Service() {
         val compareGeneration = ++frameCompareGeneration
         armFrameCompareWatchdog(compareGeneration)
         lastCaptureAt = now
-        val location = IntArray(2)
-        currentFrame.output.getLocationOnScreen(location)
-        val region = CaptureRegion(
-            left = location[0],
-            top = location[1],
-            width = currentFrame.output.width,
-            height = currentFrame.output.height
-        )
+        val region = captureRegionForView(currentFrame.output)
         // Hash the full frame. A translation label changing over source text must not
         // mask later changes in that same part of the screen.
 
@@ -647,14 +665,7 @@ class ScreenTranslateService : Service() {
                         return@Runnable
                     }
                     val activeFrame = frame ?: return@Runnable
-                    val activeLocation = IntArray(2)
-                    activeFrame.output.getLocationOnScreen(activeLocation)
-                    val settledRegion = CaptureRegion(
-                        left = activeLocation[0],
-                        top = activeLocation[1],
-                        width = activeFrame.output.width,
-                        height = activeFrame.output.height
-                    )
+                    val settledRegion = captureRegionForView(activeFrame.output)
                     // Our Chinese labels sit directly over the original source text.
                     // Hide only the text layer briefly so MediaProjection captures the
                     // unobstructed source, while keeping the frame outline visible.
@@ -1054,13 +1065,10 @@ class ScreenTranslateService : Service() {
     /** Retry failed online translations while the screen content remains unchanged. */
     private fun scheduleTranslationRetry(reason: String) {
         if (paused.get() || projection == null) return
-        val delays = longArrayOf(2_000L, 4_000L, 8_000L)
-        if (translationRetryAttempt >= delays.size) {
-            updateHeaderStatus("$reason；自动重试次数已用完，请检查网络后重新开始")
-            return
-        }
-
-        val delayMs = delays[translationRetryAttempt]
+        // Keep retrying a static untranslated frame after transient network/API failures.
+        // Back off progressively, then retry at a bounded 30-second interval.
+        val delays = longArrayOf(2_000L, 4_000L, 8_000L, 15_000L, 30_000L)
+        val delayMs = delays[translationRetryAttempt.coerceAtMost(delays.lastIndex)]
         translationRetryAttempt += 1
         translationRetryRunnable?.let { mainHandler.removeCallbacks(it) }
         val retry = Runnable {
@@ -1079,7 +1087,7 @@ class ScreenTranslateService : Service() {
     }
 
     /** Re-open frame and crop hash gates after a transient capture failure. */
-    private fun scheduleCaptureRetry(reason: String) {
+    private fun scheduleCaptureRetry(reason: String, delayMs: Long = 900L) {
         if (Looper.myLooper() != Looper.getMainLooper()) {
             mainHandler.post { scheduleCaptureRetry(reason) }
             return
@@ -1096,7 +1104,7 @@ class ScreenTranslateService : Service() {
             }
         }
         captureRetryRunnable = retry
-        mainHandler.postDelayed(retry, 900L)
+        mainHandler.postDelayed(retry, delayMs.coerceAtLeast(300L))
         updateHeaderStatus("$reason；稍后自动重试")
     }
 
@@ -1249,7 +1257,7 @@ class ScreenTranslateService : Service() {
                     if (dragging) {
                         val maxX = (screenWidth - frameParams.width).coerceAtLeast(0)
                         val minY = dp(44).coerceAtMost((screenHeight - frameParams.height).coerceAtLeast(0))
-                        val maxY = (screenHeight - frameParams.height - dp(24)).coerceAtLeast(minY)
+                        val maxY = (screenHeight - frameParams.height - frameBottomInset()).coerceAtLeast(minY)
                         val nextX = (startFrameX + dx).coerceIn(0, maxX)
                         val nextY = (startFrameY + dy).coerceIn(minY, maxY)
                         appliedDx = nextX - startFrameX
@@ -1272,7 +1280,7 @@ class ScreenTranslateService : Service() {
                     if (wasDragging) {
                         frameParams.x = (startFrameX + appliedDx).coerceIn(0, (screenWidth - frameParams.width).coerceAtLeast(0))
                         val minY = dp(44).coerceAtMost((screenHeight - frameParams.height).coerceAtLeast(0))
-                        val maxY = (screenHeight - frameParams.height - dp(24)).coerceAtLeast(minY)
+                        val maxY = (screenHeight - frameParams.height - frameBottomInset()).coerceAtLeast(minY)
                         frameParams.y = (startFrameY + appliedDy).coerceIn(minY, maxY)
                         applyFrameLayerGeometry(controlSurface, frameParams.width, frameParams.height, frameParams.x, frameParams.y, preservePreviewTransform = true)
                         applyFrameLayerGeometry(contentSurface, frameParams.width, frameParams.height, frameParams.x, frameParams.y, preservePreviewTransform = true)
@@ -1344,7 +1352,7 @@ class ScreenTranslateService : Service() {
                         val availableWidth = (screenWidth - frameParams.x).coerceAtLeast(1)
                         val minWidth = dp(190).coerceAtMost(availableWidth)
                         previewW = (startW + dx).coerceIn(minWidth, availableWidth)
-                        val availableHeight = (screenHeight - frameParams.y - dp(24)).coerceAtLeast(1)
+                        val availableHeight = (screenHeight - frameParams.y - frameBottomInset()).coerceAtLeast(1)
                         val minHeight = dp(150).coerceAtMost(availableHeight)
                         previewH = (startH + dy).coerceIn(minHeight, availableHeight)
                         val scaleX = previewW.toFloat() / startW.coerceAtLeast(1)
@@ -1651,6 +1659,10 @@ class ScreenTranslateService : Service() {
                 emptyCandidateRecheck = null
                 clearTranslationOverlay()
                 updateHeaderStatus("连续两次未识别到原文，已清除旧译文")
+                // A transient empty OCR result must not leave a static landscape screen blank.
+                if (screenWidth > screenHeight) {
+                    scheduleCaptureRetry("横屏未稳定识别到文字，正在重新扫描", 1_500L)
+                }
             } else {
                 updateHeaderStatus("本帧未稳定识别到文字，正在复核；暂时保留现有译文")
                 emptyCandidateRecheck?.let { mainHandler.removeCallbacks(it) }
@@ -1659,11 +1671,7 @@ class ScreenTranslateService : Service() {
                     if (paused.get() || processing.get()) return@Runnable
                     val activeFrame = frame ?: return@Runnable
                     val activeReader = reader ?: return@Runnable
-                    val location = IntArray(2)
-                    activeFrame.output.getLocationOnScreen(location)
-                    val retryRegion = CaptureRegion(
-                        location[0], location[1], activeFrame.output.width, activeFrame.output.height
-                    )
+                    val retryRegion = captureRegionForView(activeFrame.output)
                     val retryImage = try { activeReader.acquireLatestImage() } catch (error: Exception) {
                         Log.w("ScreenTranslator", "Unable to acquire OCR confirmation frame", error)
                         null
@@ -2000,6 +2008,9 @@ class ScreenTranslateService : Service() {
         }.sortedBy { if (vertical) it.second.top else it.second.left }
         if (ordered.size < 2) return false
 
+        var wideGapCount = 0
+        val gapCount = ordered.size - 1
+        val requiredWideGaps = ((gapCount + 2) / 2).coerceAtLeast(1)
         for (index in 1 until ordered.size) {
             val previous = ordered[index - 1].second
             val current = ordered[index].second
@@ -2009,9 +2020,10 @@ class ScreenTranslateService : Service() {
             } else {
                 max(previous.height(), current.height())
             }.coerceAtLeast(1)
-            if (gap > max(dp(4), (reference * 0.68f).toInt())) return true
+            // Ordinary spaces between words are smaller than the gaps in a laid-out word list.
+            if (gap > max(dp(6), (reference * 1.25f).toInt())) wideGapCount += 1
         }
-        return false
+        return wideGapCount >= requiredWideGaps
     }
 
     /**
@@ -2410,6 +2422,9 @@ class ScreenTranslateService : Service() {
             )
         }
     }
+
+    private fun frameBottomInset(): Int =
+        if (screenWidth > screenHeight) 0 else dp(24)
 
     private fun dp(value: Int): Int = (value * density).toInt()
 
