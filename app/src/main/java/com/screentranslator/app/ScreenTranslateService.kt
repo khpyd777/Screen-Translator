@@ -628,19 +628,19 @@ class ScreenTranslateService : Service() {
             try { source.acquireLatestImage()?.close() } catch (_: Exception) { }
             return
         }
-        // When a clean frame is pending, consume the first projection frame after
-        // the hidden output has passed pre-draw, then restore labels immediately.
+        // A user interaction freezes the whole recognition pipeline first.
+        // Do not let a stale clean-capture callback hide the translated text while dragging.
+        if (glassInteractionActive || geometryAdjusting) {
+            try { source.acquireLatestImage()?.close() } catch (_: Exception) { }
+            return
+        }
+        // Only process an armed clean frame when no gesture is active.
         if (cleanCapturePending) {
             if (cleanCaptureReady) {
                 pendingCleanCaptureRunnable?.run()
             } else {
                 try { source.acquireLatestImage()?.close() } catch (_: Exception) { }
             }
-            return
-        }
-        if (glassInteractionActive || geometryAdjusting) {
-            // The decoration is pixel-transparent; drain frames without OCR during gestures.
-            try { source.acquireLatestImage()?.close() } catch (_: Exception) { }
             return
         }
         if (capturePending) {
@@ -706,6 +706,7 @@ class ScreenTranslateService : Service() {
                 pendingCaptureRunnable?.let { mainHandler.removeCallbacks(it) }
                 val captureAfterSettling = Runnable {
                     pendingCaptureRunnable = null
+                    if (glassInteractionActive || geometryAdjusting) return@Runnable
                     if (paused.get()) return@Runnable
                     if (processing.get()) {
                         scheduleCaptureRetry("截图确认时识别任务仍在运行")
@@ -749,6 +750,10 @@ class ScreenTranslateService : Service() {
                     mainHandler.postDelayed(cleanWatchdog, CLEAN_CAPTURE_WATCHDOG_MS)
 
                     val captureWithoutTranslation = Runnable {
+                        if (glassInteractionActive || geometryAdjusting) {
+                            cancelPendingCleanCapture()
+                            return@Runnable
+                        }
                         if (!cleanCapturePending || !cleanCaptureReady) return@Runnable
                         pendingCleanCaptureRunnable = null
                         cleanCaptureWatchdog?.let { mainHandler.removeCallbacks(it) }
@@ -1246,6 +1251,9 @@ class ScreenTranslateService : Service() {
      * Keep the last valid translation visible until the gesture is finished.
      */
     private fun beginGeometryAdjustment() {
+        // A previous layout-finish callback must not resume OCR during a new gesture.
+        geometryFinishRunnable?.let { mainHandler.removeCallbacks(it) }
+        geometryFinishRunnable = null
         if (geometryAdjusting) return
         geometryAdjusting = true
 
@@ -1256,11 +1264,19 @@ class ScreenTranslateService : Service() {
         activeTranslationSignature = null
         lastRecognizedSignature = null
 
+        // Invalidate any OCR crop or recognizer callback already in flight.
+        processingGeneration.incrementAndGet()
+        processingWatchdog?.let { mainHandler.removeCallbacks(it) }
+        processingWatchdog = null
+        processing.set(false)
+
         pendingCaptureRunnable?.let { mainHandler.removeCallbacks(it) }
         pendingCaptureRunnable = null
         cancelPendingCleanCapture()
         captureRetryRunnable?.let { mainHandler.removeCallbacks(it) }
         captureRetryRunnable = null
+        emptyCandidateRecheck?.let { mainHandler.removeCallbacks(it) }
+        emptyCandidateRecheck = null
 
         frameCompareWatchdog?.let { mainHandler.removeCallbacks(it) }
         frameCompareWatchdog = null
@@ -1269,7 +1285,7 @@ class ScreenTranslateService : Service() {
         lastVisibleFrameHash = Long.MIN_VALUE
         lastPixelHash = Long.MIN_VALUE
         lastCaptureAt = 0L
-        // Intentionally keep the last completed translation visible during the gesture.
+        // Keep the last completed translation visible; only the frame follows the finger.
     }
 
     /** Resume detection once, after the final window geometry has been applied. */
@@ -1357,6 +1373,7 @@ class ScreenTranslateService : Service() {
                     appliedDx = 0
                     appliedDy = 0
                     glassInteractionActive = true
+                    beginGeometryAdjustment()
                     val visualTouch = handle.visualTouchPosition(event.x, event.y)
                     animateSlimePress(handle, true, visualTouch.first, visualTouch.second)
                     true
@@ -1366,7 +1383,6 @@ class ScreenTranslateService : Service() {
                     val dy = (event.rawY - downY).toInt()
                     if (!dragging && (abs(dx) > touchSlop || abs(dy) > touchSlop)) {
                         dragging = true
-                        beginGeometryAdjustment()
                     }
                     if (dragging) {
                         val bounds = frameMovementBounds()
@@ -1409,6 +1425,8 @@ class ScreenTranslateService : Service() {
                             finishFrameLayerCommit(controlSurface, contentSurface)
                             finishGeometryAdjustment()
                         }
+                    } else {
+                        finishGeometryAdjustment()
                     }
                     true
                 }
@@ -1458,6 +1476,7 @@ class ScreenTranslateService : Service() {
                     contentSurface.scaleX = 1f
                     contentSurface.scaleY = 1f
                     glassInteractionActive = true
+                    beginGeometryAdjustment()
                     val visualTouch = handle.visualTouchPosition(event.x, event.y)
                     animateSlimePress(handle, true, visualTouch.first, visualTouch.second)
                     true
@@ -1523,6 +1542,7 @@ class ScreenTranslateService : Service() {
                         controlSurface.scaleY = 1f
                         contentSurface.scaleX = 1f
                         contentSurface.scaleY = 1f
+                        finishGeometryAdjustment()
                     }
                     true
                 }
@@ -1532,6 +1552,10 @@ class ScreenTranslateService : Service() {
     }
 
     private fun processImage(image: Image, region: CaptureRegion) {
+        if (glassInteractionActive || geometryAdjusting) {
+            image.close()
+            return
+        }
         if (paused.get() || !processing.compareAndSet(false, true)) {
             image.close()
             return
@@ -1807,7 +1831,7 @@ class ScreenTranslateService : Service() {
                 emptyCandidateRecheck?.let { mainHandler.removeCallbacks(it) }
                 val recheck = Runnable {
                     emptyCandidateRecheck = null
-                    if (paused.get() || processing.get()) return@Runnable
+                    if (paused.get() || glassInteractionActive || geometryAdjusting || processing.get()) return@Runnable
                     val activeFrame = frame ?: return@Runnable
                     val activeReader = reader ?: return@Runnable
                     val retryRegion = captureRegionForView(activeFrame.output)
