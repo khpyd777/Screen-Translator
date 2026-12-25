@@ -879,6 +879,10 @@ class ScreenTranslateService : Service() {
             gravity = Gravity.TOP or Gravity.LEFT
             x = 0
             y = 0
+            // Keep child margins and screen coordinates on the same full-display origin.
+            setFitInsetsTypes(0)
+            layoutInDisplayCutoutMode =
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
             // Use the device-reported Android obscuring-touch limit, with a safety margin.
             // This full-screen NOT_TOUCHABLE window must stay below that limit or touches
             // to the underlying app can be blocked across the entire display.
@@ -903,6 +907,10 @@ class ScreenTranslateService : Service() {
             gravity = Gravity.TOP or Gravity.LEFT
             x = initialX + gripInset
             y = frameTop + gripInset
+            // Touch-window x/y must use the same full-display origin as raw touch coordinates.
+            setFitInsetsTypes(0)
+            layoutInDisplayCutoutMode =
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
             // Input-only window tightly aligned to its matching visible corner triangle.
             this.alpha = 0.92f
         }
@@ -919,6 +927,10 @@ class ScreenTranslateService : Service() {
             gravity = Gravity.TOP or Gravity.LEFT
             x = initialX + initialWidth - gripSize - gripInset
             y = frameTop + initialHeight - gripSize - gripInset
+            // Touch-window x/y must use the same full-display origin as raw touch coordinates.
+            setFitInsetsTypes(0)
+            layoutInDisplayCutoutMode =
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
             // Input-only window tightly aligned to its matching visible corner triangle.
             this.alpha = 0.92f
         }
