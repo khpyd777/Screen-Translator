@@ -634,33 +634,17 @@ class ScreenTranslateService : Service() {
     ): CaptureRegion {
         val location = IntArray(2)
         view.getLocationOnScreen(location)
-
         val displayWidth = screenWidth.coerceAtLeast(1)
         val displayHeight = screenHeight.coerceAtLeast(1)
-        // Use the dimensions of the Image currently being processed, not only the cached
-        // ImageReader size. Crop coordinates now belong to the exact frame being sampled.
         val bufferWidth = actualBufferWidth.coerceAtLeast(1)
         val bufferHeight = actualBufferHeight.coerceAtLeast(1)
         val transformedParent = view.parent as? View
         val visibleWidth = (view.width * (transformedParent?.scaleX ?: 1f)).coerceAtLeast(1f)
         val visibleHeight = (view.height * (transformedParent?.scaleY ?: 1f)).coerceAtLeast(1f)
-
-        val scaleX = bufferWidth.toDouble() / displayWidth.toDouble()
-        val scaleY = bufferHeight.toDouble() / displayHeight.toDouble()
-        val left = floor(location[0].toDouble() * scaleX)
-            .toInt().coerceIn(0, bufferWidth - 1)
-        val top = floor(location[1].toDouble() * scaleY)
-            .toInt().coerceIn(0, bufferHeight - 1)
-        val right = ceil((location[0].toDouble() + visibleWidth.toDouble()) * scaleX)
-            .toInt().coerceIn(left + 1, bufferWidth)
-        val bottom = ceil((location[1].toDouble() + visibleHeight.toDouble()) * scaleY)
-            .toInt().coerceIn(top + 1, bufferHeight)
-
+        // Landscape OCR receives the complete current ImageReader frame.
+        // The frame rectangle is applied to OCR results after recognition.
         val region = CaptureRegion(
-            left = left,
-            top = top,
-            width = right - left,
-            height = bottom - top,
+            left = 0, top = 0, width = bufferWidth, height = bufferHeight,
             landscapeDisplayWidth = displayWidth,
             landscapeDisplayHeight = displayHeight,
             landscapeBufferWidth = bufferWidth,
@@ -674,10 +658,9 @@ class ScreenTranslateService : Service() {
         )
         Log.i(
             "ScreenTranslator",
-            "Landscape capture geometry display=${displayWidth}x${displayHeight} " +
-                "image=${bufferWidth}x${bufferHeight} view=${view.width}x${view.height} " +
-                "visible=${visibleWidth}x${visibleHeight} " +
-                "origin=${location[0]},${location[1]} crop=$region"
+            "Landscape full-frame capture display=${displayWidth}x${displayHeight} " +
+                "image=${bufferWidth}x${bufferHeight} output=${view.width}x${view.height} " +
+                "visible=${visibleWidth}x${visibleHeight} origin=${location[0]},${location[1]}"
         )
         return region
     }
@@ -1752,6 +1735,23 @@ class ScreenTranslateService : Service() {
     }
 
     private fun processImage(image: Image, region: CaptureRegion) {
+        if (screenWidth > screenHeight) processLandscapeImage(image, region)
+        else processPortraitImage(image, region)
+    }
+
+    private fun processPortraitImage(image: Image, region: CaptureRegion) {
+        processCapturedImage(image, region, landscapeFullFrame = false)
+    }
+
+    private fun processLandscapeImage(image: Image, region: CaptureRegion) {
+        processCapturedImage(image, region, landscapeFullFrame = true)
+    }
+
+    private fun processCapturedImage(
+        image: Image,
+        region: CaptureRegion,
+        landscapeFullFrame: Boolean
+    ) {
         if (glassInteractionActive || geometryAdjusting) {
             image.close()
             return
@@ -1773,36 +1773,45 @@ class ScreenTranslateService : Service() {
         }
         processingWatchdog = watchdog
         mainHandler.postDelayed(watchdog, PROCESSING_WATCHDOG_MS)
-
         scope.launch(Dispatchers.Default) {
             var crop: Bitmap? = null
             try {
-                crop = imageToCropBitmap(image, region)
+                crop = if (landscapeFullFrame) imageToLandscapeBitmap(image)
+                else imageToCropBitmap(image, region)
             } catch (error: Exception) {
-                Log.e("ScreenTranslator", "Screen crop failed: region=$region image=${image.width}x${image.height}", error)
+                Log.e(
+                    "ScreenTranslator",
+                    "Screen image conversion failed: landscapeFullFrame=$landscapeFullFrame " +
+                        "region=$region image=${image.width}x${image.height}",
+                    error
+                )
                 updateHeaderStatus("截图区域异常，正在重试")
             } finally {
                 try { image.close() } catch (_: Exception) { }
             }
-
             val cropped = crop
             if (cropped == null || cropped.width < 80 || cropped.height < 60) {
                 val dimensions = cropped?.let { "${it.width}x${it.height}" } ?: "null"
-                Log.w("ScreenTranslator", "Captured crop is unusable: $dimensions")
+                Log.w("ScreenTranslator", "Captured image is unusable: $dimensions")
                 cropped?.recycle()
                 finishProcessing(cropped, generation)
                 scheduleCaptureRetry("截图区域无效，请检查自由框位置或大小")
                 return@launch
             }
-
-            Log.i("ScreenTranslator", "Captured OCR crop=${cropped.width}x${cropped.height} region=$region")
+            Log.i(
+                "ScreenTranslator",
+                "Captured ${if (landscapeFullFrame) "landscape full-frame" else "portrait crop"} " +
+                    "bitmap=${cropped.width}x${cropped.height} region=$region"
+            )
             val pixelHash = quickFrameHash(cropped)
             if (pixelHash == lastPixelHash) {
                 finishProcessing(cropped, generation)
                 return@launch
             }
             lastPixelHash = pixelHash
-            updateHeaderStatus("正在识别文字")
+            updateHeaderStatus(
+                if (landscapeFullFrame) "横屏整屏截图已获取，正在识别翻译框内文字" else "正在识别文字"
+            )
             withContext(Dispatchers.Main.immediate) {
                 if (processingGeneration.get() == generation) recognizeCrop(cropped, generation, region)
                 else finishProcessing(cropped, generation)
@@ -1947,6 +1956,45 @@ class ScreenTranslateService : Service() {
         }
     }
 
+    private fun landscapeFrameBoundsInBitmap(
+        captureRegion: CaptureRegion,
+        bitmapWidth: Int,
+        bitmapHeight: Int
+    ): Rect? {
+        if (screenWidth <= screenHeight || bitmapWidth <= 0 || bitmapHeight <= 0) return null
+        val displayWidth = captureRegion.landscapeDisplayWidth.takeIf { it > 0 }
+            ?: screenWidth.coerceAtLeast(1)
+        val displayHeight = captureRegion.landscapeDisplayHeight.takeIf { it > 0 }
+            ?: screenHeight.coerceAtLeast(1)
+        val bufferWidth = captureRegion.landscapeBufferWidth.takeIf { it > 0 } ?: bitmapWidth
+        val bufferHeight = captureRegion.landscapeBufferHeight.takeIf { it > 0 } ?: bitmapHeight
+        if ((displayWidth > displayHeight) != (bufferWidth > bufferHeight)) {
+            Log.e(
+                "ScreenTranslator",
+                "Landscape image orientation mismatch: display=${displayWidth}x${displayHeight} " +
+                    "buffer=${bufferWidth}x${bufferHeight}; frame filtering disabled for this pass"
+            )
+            return null
+        }
+        val visibleWidth = captureRegion.landscapeOutputVisibleWidthOnScreen
+            .takeIf { it > 0f } ?: return null
+        val visibleHeight = captureRegion.landscapeOutputVisibleHeightOnScreen
+            .takeIf { it > 0f } ?: return null
+        val scaleX = bufferWidth.toDouble() / displayWidth.toDouble()
+        val scaleY = bufferHeight.toDouble() / displayHeight.toDouble()
+        val left = floor(captureRegion.landscapeOutputLeftOnScreen.toDouble() * scaleX).toInt() - captureRegion.left
+        val top = floor(captureRegion.landscapeOutputTopOnScreen.toDouble() * scaleY).toInt() - captureRegion.top
+        val right = ceil((captureRegion.landscapeOutputLeftOnScreen.toDouble() + visibleWidth) * scaleX).toInt() -
+            captureRegion.left
+        val bottom = ceil((captureRegion.landscapeOutputTopOnScreen.toDouble() + visibleHeight) * scaleY).toInt() -
+            captureRegion.top
+        val clippedLeft = left.coerceIn(0, bitmapWidth - 1)
+        val clippedTop = top.coerceIn(0, bitmapHeight - 1)
+        val clippedRight = right.coerceIn(clippedLeft + 1, bitmapWidth)
+        val clippedBottom = bottom.coerceIn(clippedTop + 1, bitmapHeight)
+        return Rect(clippedLeft, clippedTop, clippedRight, clippedBottom)
+    }
+
     /** Fuse the two OCR recognizers by region and language instead of showing both copies. */
     /**
      * OCR stage ends as soon as text/positions are resolved. Translation runs under its
@@ -1966,9 +2014,23 @@ class ScreenTranslateService : Service() {
             finishProcessing(crop, generation)
             return
         }
+        val landscapeFrameBounds = landscapeFrameBoundsInBitmap(captureRegion, crop.width, crop.height)
+        if (screenWidth > screenHeight) {
+            Log.i(
+                "ScreenTranslator",
+                "Landscape OCR scope bitmap=${crop.width}x${crop.height} frameBounds=$landscapeFrameBounds"
+            )
+        }
         val rawCandidates = results.flatMap { (result, fromJapaneseRecognizer) ->
             result.textBlocks.flatMap blockLoop@{ block ->
-                paragraphLineGroups(block.lines).flatMap paragraphLoop@{ paragraphLines ->
+                val scopedLines = if (landscapeFrameBounds == null) block.lines else {
+                    block.lines.filter { line ->
+                        val lineBounds = line.boundingBox
+                        lineBounds != null && Rect.intersects(lineBounds, landscapeFrameBounds)
+                    }
+                }
+                if (scopedLines.isEmpty()) return@blockLoop emptyList()
+                paragraphLineGroups(scopedLines).flatMap paragraphLoop@{ paragraphLines ->
                     val paragraphText = paragraphLines.joinToString(
                         separator = if (selectedJapaneseSource) "" else " "
                     ) { it.text.trim() }.trim()
@@ -2002,8 +2064,15 @@ class ScreenTranslateService : Service() {
             }
         }
 
+        val frameCandidates = if (landscapeFrameBounds == null) rawCandidates else {
+            rawCandidates.mapNotNull { candidate ->
+                val clippedBounds = Rect(candidate.bounds)
+                if (!clippedBounds.intersect(landscapeFrameBounds)) null
+                else candidate.copy(bounds = clippedBounds)
+            }
+        }
         val uniqueCandidates = mutableListOf<BlockItem>()
-        rawCandidates.sortedByDescending { candidateQuality(it) }.forEach { candidate ->
+        frameCandidates.sortedByDescending { candidateQuality(it) }.forEach { candidate ->
             val overlapIndex = uniqueCandidates.indexOfFirst { existing ->
                 overlapRatio(candidate.bounds, existing.bounds) > 0.30f
             }
@@ -2017,7 +2086,11 @@ class ScreenTranslateService : Service() {
             .take(if (selectedJapaneseSource) MAX_JAPANESE_SENTENCES_PER_FRAME else MAX_BLOCKS_PER_FRAME)
             .sortedWith(compareBy<BlockItem> { it.bounds.top }.thenBy { it.bounds.left })
 
-        Log.i("ScreenTranslator", "OCR candidates=${candidates.size} rawBlocks=${rawCandidates.size} language=${if (selectedJapaneseSource) "ja" else "en"}")
+        Log.i(
+            "ScreenTranslator",
+            "OCR candidates=${candidates.size} frameCandidates=${frameCandidates.size} " +
+                "rawCandidates=${rawCandidates.size} language=${if (selectedJapaneseSource) "ja" else "en"}"
+        )
         if (candidates.isEmpty()) {
             emptyCandidateRounds++
             translationGeneration.incrementAndGet()
@@ -2036,7 +2109,13 @@ class ScreenTranslateService : Service() {
                     scheduleCaptureRetry("横屏未稳定识别到文字，正在重新扫描", 1_500L)
                 }
             } else {
-                updateHeaderStatus("本帧未稳定识别到文字，正在复核；暂时保留现有译文")
+                updateHeaderStatus(
+                    if (screenWidth > screenHeight) {
+                        "横屏截图已送入OCR，但翻译框内暂未发现文字，正在复核"
+                    } else {
+                        "本帧未稳定识别到文字，正在复核；暂时保留现有译文"
+                    }
+                )
                 emptyCandidateRecheck?.let { mainHandler.removeCallbacks(it) }
                 val recheck = Runnable {
                     emptyCandidateRecheck = null
@@ -2936,6 +3015,29 @@ class ScreenTranslateService : Service() {
                 processing.set(false)
             }
             if (Looper.myLooper() == Looper.getMainLooper()) cleanup.run() else mainHandler.post(cleanup)
+        }
+    }
+
+    private fun imageToLandscapeBitmap(image: Image): Bitmap {
+        val plane = image.planes[0]
+        val buffer = plane.buffer
+        val pixelStride = plane.pixelStride
+        val rowStride = plane.rowStride
+        val rowPadding = rowStride - pixelStride * image.width
+        val paddedWidth = image.width + rowPadding / pixelStride
+        val padded = Bitmap.createBitmap(paddedWidth, image.height, Bitmap.Config.ARGB_8888)
+        try {
+            buffer.rewind()
+            padded.copyPixelsFromBuffer(buffer)
+            val fullFrame = Bitmap.createBitmap(padded, 0, 0, image.width, image.height)
+            return if (fullFrame === padded) {
+                padded.copy(Bitmap.Config.ARGB_8888, false)
+                    ?: throw IllegalStateException("Unable to copy landscape screenshot bitmap")
+            } else {
+                fullFrame
+            }
+        } finally {
+            padded.recycle()
         }
     }
 
