@@ -121,11 +121,13 @@ class ScreenTranslateService : Service() {
         const val ACTION_STOP = "screen.stop"
         const val ACTION_UPDATE_TRANSLATION_BACKGROUND_OPACITY = "screen.update_translation_background_opacity"
         const val ACTION_UPDATE_FRAME_BORDER_TRANSPARENCY = "screen.update_frame_border_transparency"
+        const val ACTION_UPDATE_PERIODIC_FRAME_RECHECK = "screen.update_periodic_frame_recheck"
         const val EXTRA_RESULT_CODE = "resultCode"
         const val EXTRA_DATA = "projectionData"
         const val EXTRA_SOURCE_JAPANESE = "sourceJapanese"
         const val EXTRA_TRANSLATION_BACKGROUND_OPACITY = "translationBackgroundOpacity"
         const val EXTRA_FRAME_BORDER_TRANSPARENCY = "frameBorderTransparency"
+        const val EXTRA_PERIODIC_FRAME_RECHECK_ENABLED = "periodicFrameRecheckEnabled"
         private const val CHANNEL = "screen_translator"
         private const val NOTIFICATION_ID = 19
         // Sample lightly and wait for a short stable interval before OCR.
@@ -223,6 +225,7 @@ class ScreenTranslateService : Service() {
     private var selectedJapaneseSource = false
     private var translationBackgroundOpacity = 0.70f
     private var frameBorderTransparency = 0.40f
+    private var periodicFrameRecheckEnabled = true
     private var latinRecognizer: TextRecognizer? = null
     private var japaneseRecognizer: TextRecognizer? = null
     private var capturePending = false // Accessed only on main thread.
@@ -281,6 +284,26 @@ class ScreenTranslateService : Service() {
                 applyFrameBorderTransparency()
                 if (projection == null) stopSelf(startId)
             }
+            ACTION_UPDATE_PERIODIC_FRAME_RECHECK -> {
+                val enabled = intent?.getBooleanExtra(
+                    EXTRA_PERIODIC_FRAME_RECHECK_ENABLED,
+                    periodicFrameRecheckEnabled
+                ) ?: periodicFrameRecheckEnabled
+                if (enabled != periodicFrameRecheckEnabled) {
+                    periodicFrameRecheckEnabled = enabled
+                    if (enabled) {
+                        // Start a fresh interval when the user turns timed review back on.
+                        val now = android.os.SystemClock.elapsedRealtime()
+                        lastLandscapeDeepScanAt = now
+                        lastPortraitDeepScanAt = now
+                    }
+                    updateHeaderStatus(
+                        if (enabled) "画面定时复查已开启"
+                        else "画面定时复查已关闭 · 画面变化检测仍运行"
+                    )
+                }
+                if (projection == null) stopSelf(startId)
+            }
             ACTION_STOP -> stopSelf()
         }
         // Projection tokens are session-bound; after process death fresh user consent is required.
@@ -325,6 +348,10 @@ class ScreenTranslateService : Service() {
         }
 
         selectedJapaneseSource = intent.getBooleanExtra(EXTRA_SOURCE_JAPANESE, false)
+        periodicFrameRecheckEnabled = intent.getBooleanExtra(
+            EXTRA_PERIODIC_FRAME_RECHECK_ENABLED,
+            true
+        )
         engine = TranslatorEngine().also { translator ->
             translator.onStatus = { message -> updateHeaderStatus(message) }
         }
@@ -925,12 +952,15 @@ class ScreenTranslateService : Service() {
                 // Deep-scan timing must be independent of ordinary pixel changes.
                 // A blinking cursor or animation must not keep resetting the timer and
                 // indefinitely postpone the clean OCR pass that reveals text under labels.
-                val forceLandscapeDeepScan = screenWidth > screenHeight &&
+                val forceLandscapeDeepScan = periodicFrameRecheckEnabled &&
+                    screenWidth > screenHeight &&
                     (lastLandscapeDeepScanAt == 0L ||
                         now - lastLandscapeDeepScanAt >= LANDSCAPE_DEEP_SCAN_INTERVAL_MS)
-                val forcePortraitDeepScan = screenWidth <= screenHeight &&
+                val forcePortraitDeepScan = periodicFrameRecheckEnabled &&
+                    screenWidth <= screenHeight &&
                     (lastPortraitDeepScanAt == 0L ||
                         now - lastPortraitDeepScanAt >= PORTRAIT_DEEP_SCAN_INTERVAL_MS)
+                val periodicRecheckTriggered = forceLandscapeDeepScan || forcePortraitDeepScan
                 if (hash == lastVisibleFrameHash && !forceLandscapeDeepScan && !forcePortraitDeepScan) {
                     return@withContext
                 }
@@ -948,6 +978,7 @@ class ScreenTranslateService : Service() {
                 pendingCaptureRunnable?.let { mainHandler.removeCallbacks(it) }
                 val captureAfterSettling = Runnable {
                     pendingCaptureRunnable = null
+                    if (periodicRecheckTriggered && !periodicFrameRecheckEnabled) return@Runnable
                     if (glassInteractionActive || geometryAdjusting) return@Runnable
                     if (paused.get()) return@Runnable
                     if (processing.get()) {

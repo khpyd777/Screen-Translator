@@ -49,6 +49,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -151,6 +152,9 @@ private fun TranslatorHome(activity: MainActivity) {
     var frameBorderTransparency by remember {
         mutableFloatStateOf(prefs.getFloat("frame_border_transparency", 0.40f))
     }
+    var periodicFrameRecheckEnabled by remember {
+        mutableStateOf(prefs.getBoolean("periodic_frame_recheck_enabled", true))
+    }
     var glassTransparency by remember {
         mutableFloatStateOf(prefs.getFloat("liquid_glass_transparency", 0.85f))
     }
@@ -218,6 +222,10 @@ private fun TranslatorHome(activity: MainActivity) {
                 putExtra(
                     ScreenTranslateService.EXTRA_FRAME_BORDER_TRANSPARENCY,
                     frameBorderTransparency
+                )
+                putExtra(
+                    ScreenTranslateService.EXTRA_PERIODIC_FRAME_RECHECK_ENABLED,
+                    periodicFrameRecheckEnabled
                 )
             }
             ContextCompat.startForegroundService(activity, service)
@@ -309,6 +317,45 @@ private fun TranslatorHome(activity: MainActivity) {
                             color = muted(),
                             fontSize = 10.sp,
                             lineHeight = 15.sp
+                        )
+                    }
+                }
+
+                LiquidGlassPanel {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("画面定时复查", color = ink(), fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                if (periodicFrameRecheckEnabled) {
+                                    "开启：横屏每 8 秒、竖屏每 12 秒额外复查原文。"
+                                } else {
+                                    "关闭：不做定时复查；画面变化检测仍保持每秒约 25 次。"
+                                },
+                                color = muted(),
+                                fontSize = 10.sp,
+                                lineHeight = 15.sp
+                            )
+                        }
+                        Switch(
+                            checked = periodicFrameRecheckEnabled,
+                            onCheckedChange = { enabled ->
+                                periodicFrameRecheckEnabled = enabled
+                                prefs.edit()
+                                    .putBoolean("periodic_frame_recheck_enabled", enabled)
+                                    .apply()
+                                activity.startService(
+                                    Intent(activity, ScreenTranslateService::class.java)
+                                        .setAction(ScreenTranslateService.ACTION_UPDATE_PERIODIC_FRAME_RECHECK)
+                                        .putExtra(
+                                            ScreenTranslateService.EXTRA_PERIODIC_FRAME_RECHECK_ENABLED,
+                                            enabled
+                                        )
+                                )
+                            }
                         )
                     }
                 }
@@ -598,7 +645,7 @@ private fun TranslatorHome(activity: MainActivity) {
                 }
 
                 Text(
-                    "SCREEN TRANSLATOR  ·  LIQUID GLASS  ·  V3.1.34",
+                    "SCREEN TRANSLATOR  ·  LIQUID GLASS  ·  V3.1.37",
                     modifier = Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 12.dp),
                     color = muted().copy(alpha = 0.65f),
                     fontSize = 8.sp,
