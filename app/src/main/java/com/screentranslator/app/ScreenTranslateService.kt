@@ -2136,14 +2136,10 @@ class ScreenTranslateService : Service() {
                         selectedJapaneseSource
                     ) || languageSpecificWrappedSentence
                     if (keepAsParagraph || wrappedShortSentence) {
-                        listOf(
-                            BlockItem(
-                                bounds = paragraphBounds,
-                                text = paragraphText,
-                                lineCount = paragraphLines.size,
-                                japaneseSource = selectedJapaneseSource,
-                                fromJapaneseRecognizer = fromJapaneseRecognizer
-                            )
+                        paragraphSentenceCandidates(
+                            paragraphLines,
+                            selectedJapaneseSource,
+                            fromJapaneseRecognizer
                         )
                     } else {
                         paragraphLines.flatMap { line ->
@@ -2413,6 +2409,88 @@ class ScreenTranslateService : Service() {
         val boxes = lines.mapNotNull { it.boundingBox }
         if (boxes.isEmpty()) return null
         return Rect(boxes.first()).apply { boxes.drop(1).forEach { union(it) } }
+    }
+
+
+    /**
+     * Split recognized prose into complete-sentence translation requests.
+     * A sentence may span several OCR lines; it is flushed only when its own
+     * language-specific sentence terminator is reached. Bounds are estimated
+     * from each sentence's text range, then unioned across wrapped lines.
+     */
+    private fun paragraphSentenceCandidates(
+        lines: List<Text.Line>,
+        japanese: Boolean,
+        fromJapaneseRecognizer: Boolean
+    ): List<BlockItem> {
+        val candidates = mutableListOf<BlockItem>()
+        val currentText = StringBuilder()
+        var currentBounds: Rect? = null
+        var currentLineCount = 0
+        var lastLineIndex = -1
+
+        fun flushSentence() {
+            val value = currentText.toString().trim()
+            val bounds = currentBounds
+            if (value.isNotBlank() && bounds != null) {
+                candidates += BlockItem(
+                    bounds = Rect(bounds),
+                    text = value,
+                    lineCount = currentLineCount.coerceAtLeast(1),
+                    japaneseSource = japanese,
+                    fromJapaneseRecognizer = fromJapaneseRecognizer
+                )
+            }
+            currentText.setLength(0)
+            currentBounds = null
+            currentLineCount = 0
+            lastLineIndex = -1
+        }
+
+        lines.forEachIndexed { lineIndex, line ->
+            val lineBounds = line.boundingBox ?: return@forEachIndexed
+            val lineText = line.text.trim()
+            if (lineText.isBlank()) return@forEachIndexed
+
+            val fragments = if (japanese) {
+                splitJapaneseTextByPunctuation(lineText)
+            } else {
+                splitEnglishTextByPunctuation(lineText)
+            }
+            fragments.forEach fragmentLoop@{ (value, start, end) ->
+                val fragment = value.trim()
+                if (fragment.isBlank()) return@fragmentLoop
+
+                if (currentText.isNotEmpty()) {
+                    currentText.append(if (japanese) "" else " ")
+                }
+                currentText.append(fragment)
+
+                if (lastLineIndex != lineIndex) {
+                    currentLineCount += 1
+                    lastLineIndex = lineIndex
+                }
+
+                val fragmentBounds = if (fragments.size == 1) {
+                    Rect(lineBounds)
+                } else {
+                    estimateTextBounds(lineBounds, start, end, lineText.length, line.angle)
+                }
+                if (currentBounds == null) {
+                    currentBounds = Rect(fragmentBounds)
+                } else {
+                    currentBounds = Rect(currentBounds!!).apply { union(fragmentBounds) }
+                }
+
+                val endsSentence = fragment.lastOrNull()?.let {
+                    if (japanese) isJapaneseSentenceTerminator(it) else isEnglishSentenceTerminator(it)
+                } ?: false
+                if (endsSentence) flushSentence()
+            }
+        }
+
+        flushSentence()
+        return candidates
     }
 
     /**
