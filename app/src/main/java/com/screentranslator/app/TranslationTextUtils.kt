@@ -2,6 +2,7 @@ package com.screentranslator.app
 
 /** Pure text helpers shared by OCR segmentation and the online translation engine. */
 internal object TranslationTextUtils {
+    private val cacheWhitespacePattern = Regex("\\s+")
     private val abbreviations = setOf(
         "mr", "mrs", "ms", "miss", "dr", "prof", "rev", "hon",
         "sr", "jr", "st", "vs", "etc", "e.g", "i.e", "a.m", "p.m",
@@ -59,7 +60,7 @@ internal object TranslationTextUtils {
 
     /** Normalize whitespace only; language-specific casing and punctuation stay intact. */
     fun normalizeForCache(text: String): String =
-        text.trim().replace(Regex("\\s+"), " ")
+        text.trim().replace(cacheWhitespacePattern, " ")
 
     fun translationCacheKey(text: String, japanese: Boolean): String =
         (if (japanese) "ja:" else "en:") + normalizeForCache(text)

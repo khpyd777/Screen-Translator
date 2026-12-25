@@ -9,6 +9,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -39,6 +40,11 @@ class TranslatorEngine {
         .readTimeout(1_800, TimeUnit.MILLISECONDS)
         .callTimeout(REQUEST_TIMEOUT_MS, TimeUnit.MILLISECONDS)
         .retryOnConnectionFailure(true)
+        .build()
+    // Shares the same dispatcher and connection pool, but preserves MyMemory's
+    // original 1.2s connect timeout (Google keeps its original 1.5s timeout).
+    private val myMemoryHttpClient = httpClient.newBuilder()
+        .connectTimeout(1_200, TimeUnit.MILLISECONDS)
         .build()
 
     @Volatile
@@ -151,7 +157,11 @@ class TranslatorEngine {
         }
 
     /** Execute GET requests through one client so keep-alive connections can be reused. */
-    private fun executeGet(url: String, userAgent: String): String? {
+    private fun executeGet(
+        url: String,
+        userAgent: String,
+        client: OkHttpClient = httpClient
+    ): String? {
         val request = Request.Builder()
             .url(url)
             .header("Accept", "application/json")
@@ -159,7 +169,7 @@ class TranslatorEngine {
             .get()
             .build()
 
-        return httpClient.newCall(request).execute().use { response ->
+        return client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) {
                 Log.w("ScreenTranslator", "Online endpoint returned HTTP ${response.code}")
                 null
@@ -195,7 +205,11 @@ class TranslatorEngine {
         val encoded = URLEncoder.encode(text, "UTF-8")
         val pair = URLEncoder.encode("$source|zh-CN", "UTF-8")
         val url = "https://api.mymemory.translated.net/get?q=$encoded&langpair=$pair"
-        val body = executeGet(url, "ScreenTranslator/3.1.26 Android") ?: return null
+        val body = executeGet(
+            url,
+            "ScreenTranslator/3.1.26 Android",
+            myMemoryHttpClient
+        ) ?: return null
         val response = JSONObject(body)
         val responseStatus = response.optInt("responseStatus", 0)
         val responseData = response.optJSONObject("responseData")
