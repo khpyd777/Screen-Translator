@@ -611,7 +611,6 @@ private fun TranslatorHome(activity: MainActivity) {
 
             }
 
-            if (selectedTab == "home") {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
