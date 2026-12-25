@@ -3128,20 +3128,25 @@ class ScreenTranslateService : Service() {
         groups.values.forEach { rawGroup ->
             val ordered = rawGroup.sortedBy { it.paragraphSequence }
             val first = ordered.first()
-            val bounds = first.paragraphBounds ?: unionRect(ordered.map { it.bounds })
-                ?: return@forEach
+            val bounds = unionRect(
+                ordered.mapNotNull { it.paragraphBounds } + ordered.map { it.bounds }
+            ) ?: return@forEach
             val originalText = first.paragraphSourceText
                 ?: ordered.joinToString(if (first.japaneseSource) "" else " ") { it.text }
             val targetText = ordered.joinToString("") { it.translated.trim() }
                 .trim()
             if (targetText.isBlank()) return@forEach
+            val paragraphLineCount = ordered.mapNotNull { it.paragraphLineCount }.maxOrNull()
+                ?: ordered.sumOf { it.lineCount }
+            val expectedSegmentCount = ordered.mapNotNull { it.paragraphSegmentCount }.maxOrNull()
+                ?: ordered.size
 
             merged += first.copy(
                 bounds = Rect(bounds),
                 text = originalText,
-                lineCount = first.paragraphLineCount ?: ordered.sumOf { it.lineCount },
+                lineCount = paragraphLineCount,
                 translated = targetText,
-                paragraphComplete = ordered.size >= (first.paragraphSegmentCount ?: ordered.size)
+                paragraphComplete = ordered.size >= expectedSegmentCount
             )
         }
 
