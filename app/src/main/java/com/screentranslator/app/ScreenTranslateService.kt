@@ -2257,9 +2257,12 @@ class ScreenTranslateService : Service() {
         val uniqueCandidates = mutableListOf<BlockItem>()
         rawCandidates.sortedByDescending { candidateQuality(it) }.forEach { candidate ->
             val overlapIndex = uniqueCandidates.indexOfFirst { existing ->
+                val overlap = overlapRatio(candidate.bounds, existing.bounds) > 0.30f
                 val sameParagraph = candidate.paragraphGroupId != null &&
                     candidate.paragraphGroupId == existing.paragraphGroupId
-                !sameParagraph && overlapRatio(candidate.bounds, existing.bounds) > 0.30f
+                val duplicateSentenceFromSecondOcrPass =
+                    sameParagraph && candidate.text == existing.text && overlap
+                if (sameParagraph) duplicateSentenceFromSecondOcrPass else overlap
             }
             if (overlapIndex < 0) uniqueCandidates.add(candidate)
             else if (candidateQuality(candidate) > candidateQuality(uniqueCandidates[overlapIndex])) {
