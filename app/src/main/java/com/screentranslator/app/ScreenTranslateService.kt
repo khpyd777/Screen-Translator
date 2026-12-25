@@ -605,10 +605,19 @@ class ScreenTranslateService : Service() {
      * Dispatch frame capture geometry by orientation. Portrait keeps its v3.1.10
      * implementation unchanged; landscape uses its own display-to-buffer conversion.
      */
-    private fun captureRegionForView(view: View): CaptureRegion {
+    private fun captureRegionForView(
+        view: View,
+        actualBufferWidth: Int? = null,
+        actualBufferHeight: Int? = null
+    ): CaptureRegion {
         return if (screenWidth > screenHeight) {
-            captureRegionForLandscape(view)
+            captureRegionForLandscape(
+                view,
+                actualBufferWidth ?: captureWidth,
+                actualBufferHeight ?: captureHeight
+            )
         } else {
+            // Keep the v3.1.10 portrait path unchanged.
             captureRegionForPortrait(view)
         }
     }
@@ -618,21 +627,26 @@ class ScreenTranslateService : Service() {
      * Map transformed view bounds from physical-display coordinates into the
      * MediaProjection buffer, rounding outward so edge pixels remain inside the crop.
      */
-    private fun captureRegionForLandscape(view: View): CaptureRegion {
+    private fun captureRegionForLandscape(
+        view: View,
+        actualBufferWidth: Int,
+        actualBufferHeight: Int
+    ): CaptureRegion {
         val location = IntArray(2)
         view.getLocationOnScreen(location)
 
         val displayWidth = screenWidth.coerceAtLeast(1)
         val displayHeight = screenHeight.coerceAtLeast(1)
-        val bufferWidth = captureWidth.coerceAtLeast(1)
-        val bufferHeight = captureHeight.coerceAtLeast(1)
+        // Use the dimensions of the Image currently being processed, not only the cached
+        // ImageReader size. Crop coordinates now belong to the exact frame being sampled.
+        val bufferWidth = actualBufferWidth.coerceAtLeast(1)
+        val bufferHeight = actualBufferHeight.coerceAtLeast(1)
         val transformedParent = view.parent as? View
-        val visibleWidth = view.width * (transformedParent?.scaleX ?: 1f)
-        val visibleHeight = view.height * (transformedParent?.scaleY ?: 1f)
+        val visibleWidth = (view.width * (transformedParent?.scaleX ?: 1f)).coerceAtLeast(1f)
+        val visibleHeight = (view.height * (transformedParent?.scaleY ?: 1f)).coerceAtLeast(1f)
 
         val scaleX = bufferWidth.toDouble() / displayWidth.toDouble()
         val scaleY = bufferHeight.toDouble() / displayHeight.toDouble()
-
         val left = floor(location[0].toDouble() * scaleX)
             .toInt().coerceIn(0, bufferWidth - 1)
         val top = floor(location[1].toDouble() * scaleY)
@@ -642,12 +656,28 @@ class ScreenTranslateService : Service() {
         val bottom = ceil((location[1].toDouble() + visibleHeight.toDouble()) * scaleY)
             .toInt().coerceIn(top + 1, bufferHeight)
 
-        val region = CaptureRegion(left, top, right - left, bottom - top)
-        Log.d(
+        val region = CaptureRegion(
+            left = left,
+            top = top,
+            width = right - left,
+            height = bottom - top,
+            landscapeDisplayWidth = displayWidth,
+            landscapeDisplayHeight = displayHeight,
+            landscapeBufferWidth = bufferWidth,
+            landscapeBufferHeight = bufferHeight,
+            landscapeOutputLeftOnScreen = location[0].toFloat(),
+            landscapeOutputTopOnScreen = location[1].toFloat(),
+            landscapeOutputVisibleWidthOnScreen = visibleWidth,
+            landscapeOutputVisibleHeightOnScreen = visibleHeight,
+            landscapeOutputWidth = view.width,
+            landscapeOutputHeight = view.height
+        )
+        Log.i(
             "ScreenTranslator",
-            "Landscape capture map display=${displayWidth}x${displayHeight} " +
-                "buffer=${bufferWidth}x${bufferHeight} view=${view.width}x${view.height} " +
-                "location=${location[0]},${location[1]} region=$region"
+            "Landscape capture geometry display=${displayWidth}x${displayHeight} " +
+                "image=${bufferWidth}x${bufferHeight} view=${view.width}x${view.height} " +
+                "visible=${visibleWidth}x${visibleHeight} " +
+                "origin=${location[0]},${location[1]} crop=$region"
         )
         return region
     }
@@ -734,10 +764,8 @@ class ScreenTranslateService : Service() {
         val compareGeneration = ++frameCompareGeneration
         armFrameCompareWatchdog(compareGeneration)
         lastCaptureAt = now
-        val region = captureRegionForView(currentFrame.output)
         // Hash the full frame. A translation label changing over source text must not
         // mask later changes in that same part of the screen.
-
         val visibleImage = try { source.acquireLatestImage() } catch (error: Exception) {
             Log.e("ScreenTranslator", "Unable to inspect visible screen frame", error)
             null
@@ -748,6 +776,12 @@ class ScreenTranslateService : Service() {
             scheduleCaptureRetry("屏幕截图暂不可用")
             return
         }
+
+        val region = captureRegionForView(
+            currentFrame.output,
+            visibleImage.width,
+            visibleImage.height
+        )
 
         scope.launch(Dispatchers.Default) {
             val visibleHash = try {
@@ -780,7 +814,6 @@ class ScreenTranslateService : Service() {
                         return@Runnable
                     }
                     val activeFrame = frame ?: return@Runnable
-                    val settledRegion = captureRegionForView(activeFrame.output)
                     // Our Chinese labels sit directly over the original source text.
                     // Hide only the text layer briefly so MediaProjection captures the
                     // unobstructed source, while keeping the frame outline visible.
@@ -840,6 +873,11 @@ class ScreenTranslateService : Service() {
                             Log.w("ScreenTranslator", "No clean OCR frame after hidden output was drawn")
                             scheduleCaptureRetry("正式截图帧获取失败")
                         } else {
+                            val settledRegion = captureRegionForView(
+                                output,
+                                cleanImage.width,
+                                cleanImage.height
+                            )
                             processImage(cleanImage, settledRegion)
                         }
                     }
@@ -1766,7 +1804,7 @@ class ScreenTranslateService : Service() {
             lastPixelHash = pixelHash
             updateHeaderStatus("正在识别文字")
             withContext(Dispatchers.Main.immediate) {
-                if (processingGeneration.get() == generation) recognizeCrop(cropped, generation)
+                if (processingGeneration.get() == generation) recognizeCrop(cropped, generation, region)
                 else finishProcessing(cropped, generation)
             }
         }
@@ -1827,7 +1865,11 @@ class ScreenTranslateService : Service() {
         return hash
     }
 
-    private fun recognizeCrop(crop: Bitmap, generation: Long) {
+    private fun recognizeCrop(
+        crop: Bitmap,
+        generation: Long,
+        captureRegion: CaptureRegion
+    ) {
         if (processingGeneration.get() != generation) {
             finishProcessing(crop, generation)
             return
@@ -1894,7 +1936,7 @@ class ScreenTranslateService : Service() {
                 }
                 val recognizedBlockCount = availableResults.sumOf { it.first.textBlocks.size }
                 Log.i("ScreenTranslator", "OCR completed; recognizedBlocks=$recognizedBlockCount japanese=$selectedJapaneseSource")
-                translateBlocks(crop, availableResults, generation)
+                translateBlocks(crop, availableResults, generation, captureRegion)
             } catch (error: Exception) {
                 Log.e("ScreenTranslator", "OCR result handling failed", error)
                 updateHeaderStatus("OCR 处理失败，正在重试")
@@ -1910,7 +1952,12 @@ class ScreenTranslateService : Service() {
      * OCR stage ends as soon as text/positions are resolved. Translation runs under its
      * own generation/job and cannot block the next recognition cycle.
      */
-    private fun translateBlocks(crop: Bitmap, results: List<Pair<Text, Boolean>>, generation: Long) {
+    private fun translateBlocks(
+        crop: Bitmap,
+        results: List<Pair<Text, Boolean>>,
+        generation: Long,
+        captureRegion: CaptureRegion
+    ) {
         if (geometryAdjusting) {
             finishProcessing(crop, generation)
             return
@@ -1996,7 +2043,6 @@ class ScreenTranslateService : Service() {
                     if (paused.get() || glassInteractionActive || geometryAdjusting || processing.get()) return@Runnable
                     val activeFrame = frame ?: return@Runnable
                     val activeReader = reader ?: return@Runnable
-                    val retryRegion = captureRegionForView(activeFrame.output)
                     val retryImage = try { activeReader.acquireLatestImage() } catch (error: Exception) {
                         Log.w("ScreenTranslator", "Unable to acquire OCR confirmation frame", error)
                         null
@@ -2005,6 +2051,11 @@ class ScreenTranslateService : Service() {
                         scheduleCaptureRetry("OCR 复核截图获取失败")
                         return@Runnable
                     }
+                    val retryRegion = captureRegionForView(
+                        activeFrame.output,
+                        retryImage.width,
+                        retryImage.height
+                    )
                     lastPixelHash = Long.MIN_VALUE
                     processImage(retryImage, retryRegion)
                 }
@@ -2054,7 +2105,7 @@ class ScreenTranslateService : Service() {
             key !in cachedKeys
         }
 
-        if (cachedItems.isNotEmpty()) renderTranslations(crop, cachedItems)
+        if (cachedItems.isNotEmpty()) renderTranslations(crop, cachedItems, captureRegion)
 
         if (missingItems.isEmpty()) {
             updateHeaderStatus(if (textChanged) "已从本地译文缓存即时显示中文" else "文字未变 · 复用译文缓存")
@@ -2107,7 +2158,7 @@ class ScreenTranslateService : Service() {
                         // the previous stable label or waiting for the slowest paragraph.
                         val visible = (cachedItems + translatedItems)
                             .sortedWith(compareBy<BlockItem> { it.bounds.top }.thenBy { it.bounds.left })
-                        renderTranslations(crop, visible)
+                        renderTranslations(crop, visible, captureRegion)
                         updateHeaderStatus("在线翻译处理中 · 已显示 " + translatedItems.size + "/" + missingItems.size + " 段")
                     } else {
                         val reason = result.exceptionOrNull()?.message
@@ -2124,7 +2175,7 @@ class ScreenTranslateService : Service() {
                     .sortedWith(compareBy<BlockItem> { it.bounds.top }.thenBy { it.bounds.left })
                 val missingCount = (candidates.size - allTranslated.size).coerceAtLeast(0)
                 if (allTranslated.isNotEmpty()) {
-                    renderTranslations(crop, allTranslated)
+                    renderTranslations(crop, allTranslated, captureRegion)
                 }
 
                 if (missingCount == 0) {
@@ -2581,14 +2632,19 @@ class ScreenTranslateService : Service() {
      * OCR, text grouping and online translation remain shared. Only final coordinate
      * conversion and text layout are selected independently by display orientation.
      */
-    private fun renderTranslations(crop: Bitmap, items: List<BlockItem>) {
+    private fun renderTranslations(
+        crop: Bitmap,
+        items: List<BlockItem>,
+        captureRegion: CaptureRegion
+    ) {
         if (screenWidth > screenHeight) {
             val output = frame?.output ?: run {
                 Log.w("ScreenTranslator", "Landscape render skipped: overlay output is missing")
                 return
             }
-            renderLandscapeTranslations(crop, items, output)
+            renderLandscapeTranslations(crop, items, output, captureRegion)
         } else {
+            // Keep portrait rendering implementation unchanged.
             renderPortraitTranslations(crop, items)
         }
     }
@@ -2601,7 +2657,8 @@ class ScreenTranslateService : Service() {
     private fun renderLandscapeTranslations(
         crop: Bitmap,
         items: List<BlockItem>,
-        output: FrameLayout
+        output: FrameLayout,
+        captureRegion: CaptureRegion
     ) {
         if (geometryAdjusting) return
         if (output.width <= 0 || output.height <= 0 || crop.width <= 0 || crop.height <= 0) {
@@ -2621,8 +2678,47 @@ class ScreenTranslateService : Service() {
             return
         }
 
-        val scaleX = output.width.toFloat() / crop.width.toFloat()
-        val scaleY = output.height.toFloat() / crop.height.toFloat()
+        val displayWidth = captureRegion.landscapeDisplayWidth.takeIf { it > 0 }
+            ?: screenWidth.coerceAtLeast(1)
+        val displayHeight = captureRegion.landscapeDisplayHeight.takeIf { it > 0 }
+            ?: screenHeight.coerceAtLeast(1)
+        val bufferWidth = captureRegion.landscapeBufferWidth.takeIf { it > 0 }
+            ?: crop.width.coerceAtLeast(1)
+        val bufferHeight = captureRegion.landscapeBufferHeight.takeIf { it > 0 }
+            ?: crop.height.coerceAtLeast(1)
+        val outputLeftOnScreen = captureRegion.landscapeOutputLeftOnScreen
+        val outputTopOnScreen = captureRegion.landscapeOutputTopOnScreen
+        val outputVisibleWidth = captureRegion.landscapeOutputVisibleWidthOnScreen
+            .takeIf { it > 0f } ?: output.width.toFloat()
+        val outputVisibleHeight = captureRegion.landscapeOutputVisibleHeightOnScreen
+            .takeIf { it > 0f } ?: output.height.toFloat()
+        val outputLocalWidth = captureRegion.landscapeOutputWidth
+            .takeIf { it > 0 } ?: output.width
+        val outputLocalHeight = captureRegion.landscapeOutputHeight
+            .takeIf { it > 0 } ?: output.height
+
+        // Restore OCR crop pixels to absolute buffer coordinates, then display pixels,
+        // then output-view local pixels. This retains crop origin and clipped edges.
+        val cropOriginScreenX = captureRegion.left.toDouble() *
+            displayWidth.toDouble() / bufferWidth.toDouble()
+        val cropOriginScreenY = captureRegion.top.toDouble() *
+            displayHeight.toDouble() / bufferHeight.toDouble()
+        val localPerScreenX = outputLocalWidth.toDouble() / outputVisibleWidth.toDouble()
+        val localPerScreenY = outputLocalHeight.toDouble() / outputVisibleHeight.toDouble()
+
+        fun mapLeft(pixel: Int): Int =
+            floor(((cropOriginScreenX + pixel.toDouble() * displayWidth / bufferWidth) -
+                outputLeftOnScreen.toDouble()) * localPerScreenX).toInt()
+        fun mapTop(pixel: Int): Int =
+            floor(((cropOriginScreenY + pixel.toDouble() * displayHeight / bufferHeight) -
+                outputTopOnScreen.toDouble()) * localPerScreenY).toInt()
+        fun mapRight(pixel: Int): Int =
+            ceil(((cropOriginScreenX + pixel.toDouble() * displayWidth / bufferWidth) -
+                outputLeftOnScreen.toDouble()) * localPerScreenX).toInt()
+        fun mapBottom(pixel: Int): Int =
+            ceil(((cropOriginScreenY + pixel.toDouble() * displayHeight / bufferHeight) -
+                outputTopOnScreen.toDouble()) * localPerScreenY).toInt()
+
         val desiredKeys = visibleItems.mapTo(mutableSetOf()) { translationViewKey(it) }
         val obsoleteKeys = translationTextViews.keys.filter { it !in desiredKeys }
         obsoleteKeys.forEach { key ->
@@ -2637,14 +2733,10 @@ class ScreenTranslateService : Service() {
                 right = right.coerceIn(left + 1, crop.width)
                 bottom = bottom.coerceIn(top + 1, crop.height)
             }
-            val left = floor(sourceBounds.left * scaleX)
-                .toInt().coerceIn(0, output.width - 1)
-            val top = floor(sourceBounds.top * scaleY)
-                .toInt().coerceIn(0, output.height - 1)
-            val right = ceil(sourceBounds.right * scaleX)
-                .toInt().coerceIn(left + 1, output.width)
-            val bottom = ceil(sourceBounds.bottom * scaleY)
-                .toInt().coerceIn(top + 1, output.height)
+            val left = mapLeft(sourceBounds.left).coerceIn(0, output.width - 1)
+            val top = mapTop(sourceBounds.top).coerceIn(0, output.height - 1)
+            val right = mapRight(sourceBounds.right).coerceIn(left + 1, output.width)
+            val bottom = mapBottom(sourceBounds.bottom).coerceIn(top + 1, output.height)
             val bounds = Rect(left, top, right, bottom)
 
             val key = translationViewKey(item)
@@ -2700,7 +2792,8 @@ class ScreenTranslateService : Service() {
         Log.i(
             "ScreenTranslator",
             "Rendered ${visibleItems.size} separate Chinese paragraph blocks " +
-                "using landscape mapping scale=${scaleX}x${scaleY}"
+                "using landscape crop-origin mapping display=${displayWidth}x${displayHeight} " +
+                "buffer=${bufferWidth}x${bufferHeight}"
         )
     }
 
@@ -2951,7 +3044,23 @@ class ScreenTranslateService : Service() {
         super.onDestroy()
     }
 
-    private data class CaptureRegion(val left: Int, val top: Int, val width: Int, val height: Int)
+    private data class CaptureRegion(
+        val left: Int,
+        val top: Int,
+        val width: Int,
+        val height: Int,
+        // Landscape-only mapping metadata. Portrait leaves these values at defaults.
+        val landscapeDisplayWidth: Int = 0,
+        val landscapeDisplayHeight: Int = 0,
+        val landscapeBufferWidth: Int = 0,
+        val landscapeBufferHeight: Int = 0,
+        val landscapeOutputLeftOnScreen: Float = 0f,
+        val landscapeOutputTopOnScreen: Float = 0f,
+        val landscapeOutputVisibleWidthOnScreen: Float = 0f,
+        val landscapeOutputVisibleHeightOnScreen: Float = 0f,
+        val landscapeOutputWidth: Int = 0,
+        val landscapeOutputHeight: Int = 0
+    )
     private data class BlockItem(
         val bounds: Rect,
         val text: String,
