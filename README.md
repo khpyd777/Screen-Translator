@@ -1,15 +1,15 @@
-## v1.1.10 定时复查开关
+## v1.1.11 Glasmio 液态玻璃界面
 
-- 以 v3.1.34 为完整代码基线，仅加入“画面定时复查”开关。
-- 默认开启时横屏每 8 秒、竖屏每 12 秒额外复查；关闭时普通 40ms 画面变化检测仍继续。
-- 最低 Android 15（API 35）；版本名称 1.1.10，versionCode 110。
+- 接入 Glasmio 0.1.7 原生 Jetpack Compose Liquid Glass 组件，更新按钮、开关、分段选择、滑块和底部玻璃导航栏。
+- 底部三页为“主页 / 调节 / 关于”；保留 v1.1.10 的 OCR、在线翻译、定时复查与悬浮框服务逻辑。
+- versionName 1.1.11，versionCode 111；最低 Android 15（API 35）。
 
 # 屏幕翻译器（Screen Translator）
 
 Android Kotlin 屏幕翻译应用。仅保留在线翻译，支持英文→简体中文与日文→简体中文。
 
-当前开发版本：**v1.1.10**（versionCode 110）  
-唯一回退基准：**v3.1.33**（versionCode 343）。
+当前开发版本：**v1.1.11**（versionCode 111）  
+上一版稳定基线：**v1.1.10**（versionCode 110）。
 
 ## v3.1.34 译文显示稳定性修复
 

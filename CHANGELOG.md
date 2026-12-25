@@ -1,3 +1,11 @@
+## v1.1.11 Glasmio 液态玻璃界面（versionCode 111）
+
+- 基于用户提供的 Glasmio 源码，接入 Glasmio 0.1.7 原生 Liquid Glass Compose 控件。
+- 将外观切换、开始／关闭、定时复查开关、语言分段选择和后台保护操作统一改为 Glasmio 控件；保留现有三条 Glasmio 滑块。
+- 主界面整理为“主页 / 调节 / 关于”三个页签，采用 Glasmio 原生液态玻璃底部导航栏。
+- 保留 v1.1.10 的 OCR、段落处理、在线翻译、全屏捕获、画面定时复查、悬浮框移动／缩放和横竖屏服务逻辑，不修改翻译与后台服务算法。
+- versionName 1.1.11，versionCode 111；最低 Android 15（API 35）。
+
 ## v1.1.10（versionCode 110）
 
 - 完整恢复 v3.1.34 的源码与功能基线。

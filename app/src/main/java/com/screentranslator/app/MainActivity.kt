@@ -39,6 +39,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -49,7 +50,6 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -82,6 +82,7 @@ import com.kyant.capsule.ContinuousRoundedRectangle
 import io.github.neoruaa.glasmio.core.*
 import io.github.neoruaa.glasmio.glass.*
 import io.github.neoruaa.glasmio.icons.SfIcon
+import io.github.neoruaa.glasmio.icons.SfSymbol
 import io.github.neoruaa.glasmio.ui.*
 
 /**
@@ -186,6 +187,8 @@ private fun TranslatorHome(activity: MainActivity) {
         label = "glass-transparency-track-settle"
     )
     var status by remember { mutableStateOf("准备就绪 · 在线翻译") }
+    var selectedTab by remember { mutableStateOf("home") }
+    val navigationCompactProgress = remember { mutableFloatStateOf(0f) }
 
     LaunchedEffect(isDarkAppearance) {
         val systemBarColor = if (isDarkAppearance) android.graphics.Color.BLACK else android.graphics.Color.WHITE
@@ -254,9 +257,11 @@ private fun TranslatorHome(activity: MainActivity) {
                 )
             },
             overlayContent = {
+            Column(modifier = Modifier.fillMaxSize()) {
             Column(
                 modifier = Modifier
-                    .fillMaxSize()
+                    .weight(1f)
+                    .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 17.dp, vertical = 15.dp),
                 verticalArrangement = Arrangement.spacedBy(13.dp)
@@ -274,30 +279,27 @@ private fun TranslatorHome(activity: MainActivity) {
                             fontWeight = FontWeight.Bold
                         )
                         Spacer(Modifier.height(7.dp))
-                        Text("屏幕译流", color = ink(), fontSize = 29.sp, fontWeight = FontWeight.Bold)
+                        Text("屏幕翻译器", color = ink(), fontSize = 29.sp, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.height(4.dp))
-                        Text("英文 / 日文在线翻译 · 清透液态玻璃界面。", color = muted(), fontSize = 11.sp)
+                        Text("英文 / 日文在线翻译 · Glasmio Liquid Glass。", color = muted(), fontSize = 11.sp)
                     }
-                    GlassSurface(
+                    GlasmioIconButton(
                         modifier = Modifier.size(44.dp),
-                        shape = ContinuousRoundedRectangle(22.dp),
-                        emphasis = GlassEmphasis.Regular,
                         onClick = {
                             isDarkAppearance = !isDarkAppearance
                             prefs.edit().putBoolean("dark_appearance", isDarkAppearance).apply()
                         },
                     ) {
-                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            SfIcon(
-                                if (isDarkAppearance) "sun.max" else "moon",
-                                if (isDarkAppearance) "切换浅色模式" else "切换深色模式",
-                                tint = ink(),
-                                size = 22.dp,
-                            )
-                        }
+                        SfIcon(
+                            if (isDarkAppearance) "sun.max" else "moon",
+                            if (isDarkAppearance) "切换浅色模式" else "切换深色模式",
+                            tint = ink(),
+                            size = 22.dp,
+                        )
                     }
                 }
 
+            if (selectedTab == "home") {
                 LiquidGlassPanel {
                     Column {
                         SectionTitle("识别系统", "TEXT DETECTION")
@@ -321,6 +323,9 @@ private fun TranslatorHome(activity: MainActivity) {
                     }
                 }
 
+            }
+
+            if (selectedTab == "adjust") {
                 LiquidGlassPanel {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -340,8 +345,9 @@ private fun TranslatorHome(activity: MainActivity) {
                                 lineHeight = 15.sp
                             )
                         }
-                        Switch(
+                        GlasmioSwitch(
                             checked = periodicFrameRecheckEnabled,
+                            backdrop = LocalGlassBackdrop.current,
                             onCheckedChange = { enabled ->
                                 periodicFrameRecheckEnabled = enabled
                                 prefs.edit()
@@ -360,6 +366,9 @@ private fun TranslatorHome(activity: MainActivity) {
                     }
                 }
 
+            }
+
+            if (selectedTab == "home") {
                 LiquidGlassPanel {
                     Column {
                         SectionTitle("在线翻译", "ONLINE TRANSLATION")
@@ -373,6 +382,9 @@ private fun TranslatorHome(activity: MainActivity) {
                     }
                 }
 
+            }
+
+            if (selectedTab == "adjust") {
                 LiquidGlassPanel {
                     Column {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -473,34 +485,25 @@ private fun TranslatorHome(activity: MainActivity) {
                     }
                 }
 
+            }
+
+            if (selectedTab == "home") {
                 LiquidGlassPanel {
                     Column {
                         SectionTitle("选择原文语言", "SOURCE LANGUAGE")
                         Spacer(Modifier.height(10.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                            LiquidModeButton(
-                                title = "英文",
-                                detail = "English → 中文",
-                                selected = !selectedJapaneseSource,
-                                tint = Sky,
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                selectedJapaneseSource = false
-                                prefs.edit().putBoolean("source_is_japanese", false).apply()
-                                status = "已选择英文→中文"
-                            }
-                            LiquidModeButton(
-                                title = "日文",
-                                detail = "日本語 → 中文",
-                                selected = selectedJapaneseSource,
-                                tint = Aqua,
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                selectedJapaneseSource = true
-                                prefs.edit().putBoolean("source_is_japanese", true).apply()
-                                status = "已选择日文→中文"
-                            }
-                        }
+                        GlasmioSegmentedControl(
+                            items = listOf(false to "英文 → 中文", true to "日文 → 中文"),
+                            selected = selectedJapaneseSource,
+                            onSelected = { japanese ->
+                                selectedJapaneseSource = japanese
+                                prefs.edit().putBoolean("source_is_japanese", japanese).apply()
+                                status = if (japanese) "已选择日文→中文" else "已选择英文→中文"
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            height = 46.dp,
+                            backdrop = LocalGlassBackdrop.current,
+                        )
                         Spacer(Modifier.height(5.dp))
                         Text(
                             "开始后只识别所选语言，不再自动判断英文或日文。",
@@ -516,10 +519,8 @@ private fun TranslatorHome(activity: MainActivity) {
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    LiquidActionButton(
-                        modifier = Modifier.weight(1.38f).height(58.dp),
-                        tint = Aqua,
-                        shape = RoundedCornerShape(22.dp),
+                    GlasmioButton(
+                        modifier = Modifier.weight(1.38f),
                         onClick = {
                             if (!Settings.canDrawOverlays(activity)) {
                                 activity.startActivity(
@@ -541,95 +542,83 @@ private fun TranslatorHome(activity: MainActivity) {
                                 }
                                 captureLauncher.launch(captureIntent)
                             }
-                        }
+                        },
+                        size = GlasmioButtonSize.Large,
+                        emphasis = GlassEmphasis.Prominent,
                     ) {
-                        Row(
-                            Modifier.fillMaxSize(),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(Icons.Default.PlayArrow, null, tint = ink(), modifier = Modifier.size(22.dp))
-                            Spacer(Modifier.width(7.dp))
-                            Text(
-                                "开始实时翻译",
-                                color = ink(),
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 14.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
+                        SfIcon(SfSymbol.PlayFilled, contentDescription = null, tint = ink(), size = 20.dp)
+                        Text("开始实时翻译", color = ink(), fontWeight = FontWeight.Bold, fontSize = 14.sp,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-
-                    LiquidActionButton(
-                        modifier = Modifier.weight(0.72f).height(58.dp),
-                        tint = Color(0xFFE48B98),
-                        shape = RoundedCornerShape(22.dp),
+                    GlasmioButton(
+                        modifier = Modifier.weight(0.72f),
                         onClick = {
                             activity.startService(
                                 Intent(activity, ScreenTranslateService::class.java)
                                     .setAction(ScreenTranslateService.ACTION_STOP)
                             )
                             status = "悬浮框已关闭"
-                        }
+                        },
+                        size = GlasmioButtonSize.Large,
+                        destructive = true,
                     ) {
-                        Row(
-                            Modifier.fillMaxSize(),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(Icons.Default.Stop, null, tint = Color(0xFFD86E7B), modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(5.dp))
-                            Text("关闭", color = ink(), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                        }
+                        SfIcon("stop.fill", contentDescription = null, tint = ink(), size = 18.dp)
+                        Text("关闭", color = ink(), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
 
-                GlassSurface(
-                    modifier = Modifier.fillMaxWidth().height(52.dp),
-                    shape = ContinuousRoundedRectangle(17.dp),
-                    emphasis = GlassEmphasis.Regular,
-                    onClick = {
-                        val powerManager = activity.getSystemService(Context.POWER_SERVICE) as PowerManager
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
-                            !powerManager.isIgnoringBatteryOptimizations(activity.packageName)
-                        ) {
-                            try {
-                                activity.startActivity(
-                                    Intent(
-                                        Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-                                        Uri.parse("package:" + activity.packageName)
-                                    )
-                                )
-                                status = "请允许屏幕翻译器不受电池优化限制"
-                            } catch (error: Exception) {
-                                activity.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
-                                status = "请在电池设置中将屏幕翻译器设为不受限制"
-                            }
-                        } else {
-                            status = "系统电池优化豁免已开启；若仍被清理，请在手机管家允许后台活动与自启动"
-                        }
-                    }
-                ) {
+            }
+
+            if (selectedTab == "adjust") {
+                LiquidGlassPanel {
                     Row(
-                        Modifier.fillMaxSize().padding(horizontal = 15.dp),
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(Modifier.weight(1f)) {
                             Text("后台运行保护", color = ink(), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                             Text("减少切换应用后被系统省电策略暂停的概率", color = muted(), fontSize = 9.sp)
                         }
-                        Text("设置", color = Aqua, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        GlasmioButton(
+                            onClick = {
+                                val powerManager = activity.getSystemService(Context.POWER_SERVICE) as PowerManager
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
+                                    !powerManager.isIgnoringBatteryOptimizations(activity.packageName)
+                                ) {
+                                    try {
+                                        activity.startActivity(
+                                            Intent(
+                                                Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                                Uri.parse("package:" + activity.packageName)
+                                            )
+                                        )
+                                        status = "请允许屏幕翻译器不受电池优化限制"
+                                    } catch (error: Exception) {
+                                        activity.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                                        status = "请在电池设置中将屏幕翻译器设为不受限制"
+                                    }
+                                } else {
+                                    status = "系统电池优化豁免已开启；若仍被清理，请在手机管家允许后台活动与自启动"
+                                }
+                            },
+                            size = GlasmioButtonSize.Small,
+                        ) {
+                            SfIcon("gearshape", contentDescription = null, tint = Aqua, size = 16.dp)
+                            Text("设置", color = ink(), fontSize = 12.sp)
+                        }
                     }
                 }
 
+            }
+
+            if (selectedTab == "home") {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(Icons.Default.CheckCircle, null, tint = Aqua, modifier = Modifier.size(16.dp))
+                    SfIcon("checkmark.circle.fill", contentDescription = null, tint = Aqua, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(8.dp))
                     Column(Modifier.weight(1f)) {
                         Text("当前状态", color = ink(), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
@@ -644,14 +633,82 @@ private fun TranslatorHome(activity: MainActivity) {
                     }
                 }
 
+            }
+
+            if (selectedTab == "about") {
+                LiquidGlassPanel {
+                    Column {
+                        SectionTitle("关于屏幕翻译器", "ABOUT SCREEN TRANSLATOR")
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            "屏幕翻译器可在其他应用上方实时显示译文，支持英文→简体中文与日文→简体中文在线翻译。文字识别与翻译在后台运行，切换应用后仍可继续捕获整个屏幕。",
+                            color = muted(), fontSize = 11.sp, lineHeight = 18.sp
+                        )
+                    }
+                }
+                LiquidGlassPanel {
+                    Column {
+                        SectionTitle("Glasmio 液态玻璃", "GLASMIO LIQUID GLASS UI")
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            "界面使用 Glasmio 0.1.7 Jetpack Compose 组件：Liquid Glass 材质、按钮、开关、分段选择、滑块、图标与底部导航。Glasmio 是独立第三方 Android 实现，并非 Apple 官方软件。",
+                            color = muted(), fontSize = 11.sp, lineHeight = 18.sp
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            "Glasmio 采用 Apache License 2.0；第三方依赖遵循各自的许可声明。",
+                            color = muted(), fontSize = 10.sp, lineHeight = 16.sp
+                        )
+                    }
+                }
+                LiquidGlassPanel {
+                    Column {
+                        SectionTitle("应用信息", "APPLICATION INFO")
+                        Spacer(Modifier.height(10.dp))
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("当前版本", color = muted(), fontSize = 12.sp)
+                            Text("1.1.11", color = ink(), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("最低系统版本", color = muted(), fontSize = 12.sp)
+                            Text("Android 15", color = ink(), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("翻译方式", color = muted(), fontSize = 12.sp)
+                            Text("在线翻译", color = ink(), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
                 Text(
-                    "SCREEN TRANSLATOR  ·  LIQUID GLASS  ·  V1.1.10",
+                    "SCREEN TRANSLATOR  ·  GLASMIO  ·  V1.1.11",
                     modifier = Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 12.dp),
                     color = muted().copy(alpha = 0.65f),
                     fontSize = 8.sp,
                     letterSpacing = 1.05.sp
                 )
             }
+            }
+            GlasmioNavigationBar(
+                items = listOf(
+                    GlasmioTabItem("home", "主页", if (selectedTab == "home") SfSymbol.HouseFilled else SfSymbol.House),
+                    GlasmioTabItem("adjust", "调节", SfSymbol.Gearshape),
+                    GlasmioTabItem("about", "关于", SfSymbol.InfoCircle),
+                ),
+                selectedKey = selectedTab,
+                onSelected = { selectedTab = it },
+                onExpand = { navigationCompactProgress.floatValue = 0f },
+                compactProgress = navigationCompactProgress,
+                compactSize = 44.dp,
+                backdrop = LocalGlassBackdrop.current,
+                style = GlasmioNavigationBarStyle.Portrait,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 26.dp)
+                    .padding(top = 4.dp, bottom = 6.dp)
+                    .navigationBarsPadding(),
+            )
         }
         )
     }
