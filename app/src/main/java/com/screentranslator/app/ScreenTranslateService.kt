@@ -526,15 +526,15 @@ class ScreenTranslateService : Service() {
         currentFrame.rootParams.height = screenHeight
         try {
             wm.updateViewLayout(currentFrame.root, currentFrame.rootParams)
-            currentFrame.controlSurface.postOnAnimation {
-                val moveView = headerOverlay ?: return@postOnAnimation
-                val moveParams = moveHandleParams ?: return@postOnAnimation
-                val resizeView = resizeOverlay ?: return@postOnAnimation
-                val resizeParams = resizeHandleParams ?: return@postOnAnimation
-                syncGripWindowsToSurface(
-                    currentFrame.controlSurface, moveView, moveParams, resizeView, resizeParams
-                )
-            }
+            // Wait for the rotated frame's child layout before reading its screen coordinates.
+            // postOnAnimation can run before traversal and leave the separate touch windows at old bounds.
+            val moveView = headerOverlay ?: return
+            val moveParams = moveHandleParams ?: return
+            val resizeView = resizeOverlay ?: return
+            val resizeParams = resizeHandleParams ?: return
+            syncGripWindowsAfterNextLayout(
+                currentFrame.controlSurface, moveView, moveParams, resizeView, resizeParams
+            ) { }
         } catch (error: Exception) {
             Log.e("ScreenTranslator", "Unable to reposition overlay after display rotation", error)
         }
