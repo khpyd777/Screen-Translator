@@ -429,9 +429,10 @@ class ScreenTranslateService : Service() {
         val nextOrientation = ScreenOrientationDispatcher.detectDisplayOrientation(width, height)
         val orientationChanged = previousOrientation != nextOrientation
         beginGeometryAdjustment()
-        screenGeometryGeneration += 1L
         screenWidth = width
         screenHeight = height
+        // Publish the new dimensions before the volatile generation token.
+        screenGeometryGeneration += 1L
         lastLandscapeDeepScanAt = 0L
         lastPortraitDeepScanAt = 0L
 
