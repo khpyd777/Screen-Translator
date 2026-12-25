@@ -193,4 +193,24 @@ class TranslationTextUtilsTest {
         )
     }
 
+    @Test
+    fun selectedEnglishModeRejectsJapaneseAndOtherWritingSystems() {
+        assertTrue(TranslationTextUtils.matchesSelectedSourceLanguage("Hello, world!", japanese = false))
+        assertTrue(TranslationTextUtils.matchesSelectedSourceLanguage("I", japanese = false))
+        assertFalse(TranslationTextUtils.matchesSelectedSourceLanguage("こんにちは", japanese = false))
+        assertFalse(TranslationTextUtils.matchesSelectedSourceLanguage("Hello 日本語", japanese = false))
+        assertFalse(TranslationTextUtils.matchesSelectedSourceLanguage("Привет", japanese = false))
+        assertFalse(TranslationTextUtils.matchesSelectedSourceLanguage("1234 %", japanese = false))
+    }
+
+    @Test
+    fun selectedJapaneseModeRequiresKanaAndRejectsUnrelatedScripts() {
+        assertTrue(TranslationTextUtils.matchesSelectedSourceLanguage("これは日本語です", japanese = true))
+        assertTrue(TranslationTextUtils.matchesSelectedSourceLanguage("このGameは面白い", japanese = true))
+        assertFalse(TranslationTextUtils.matchesSelectedSourceLanguage("Hello world", japanese = true))
+        assertFalse(TranslationTextUtils.matchesSelectedSourceLanguage("这是中文", japanese = true))
+        assertFalse(TranslationTextUtils.matchesSelectedSourceLanguage("設定", japanese = true))
+        assertFalse(TranslationTextUtils.matchesSelectedSourceLanguage("こんにちは Привет", japanese = true))
+    }
+
 }

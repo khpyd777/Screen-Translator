@@ -119,6 +119,37 @@ internal object TranslationTextUtils {
     }
 
     /**
+     * Accept OCR text only when its writing system matches the source-language choice.
+     *
+     * English mode accepts Latin-script letters only. Japanese mode requires at least
+     * one Hiragana/Katakana character (the distinguishing signal that Han-only Chinese
+     * text does not provide), while allowing Kanji and embedded Latin words in the same
+     * Japanese passage. Other alphabetic scripts are rejected in both modes.
+     */
+    fun matchesSelectedSourceLanguage(text: String, japanese: Boolean): Boolean {
+        val letters = text.filter { it.isLetter() }
+        if (letters.isEmpty()) return false
+
+        val scripts = letters.map { Character.UnicodeScript.of(it.code) }
+        if (!japanese) {
+            return scripts.all { it == Character.UnicodeScript.LATIN }
+        }
+
+        val hasKana = text.any { char ->
+            char.code in 0x3040..0x309F ||
+                char.code in 0x30A0..0x30FF ||
+                char.code == 0x30FC
+        }
+        val allowedJapaneseScripts = setOf(
+            Character.UnicodeScript.LATIN,
+            Character.UnicodeScript.HAN,
+            Character.UnicodeScript.HIRAGANA,
+            Character.UnicodeScript.KATAKANA
+        )
+        return hasKana && scripts.all { it in allowedJapaneseScripts }
+    }
+
+    /**
      * Identify a recognized page by language and text only. Sorting removes OCR
      * position/order noise; retaining duplicates still detects added/removed copies.
      */

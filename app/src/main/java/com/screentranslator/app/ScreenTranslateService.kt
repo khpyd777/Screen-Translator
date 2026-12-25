@@ -2214,9 +2214,14 @@ class ScreenTranslateService : Service() {
             }
 
             val result = completed.result
-            val sourceSignature = TranslationTextUtils.recognitionContentSignature(
-                listOf(result.text to selectedJapaneseSource)
-            )
+            val selectedSourceText = selectedLanguageRecognitionText(result)
+            val sourceSignature = if (selectedSourceText.isBlank()) {
+                ""
+            } else {
+                TranslationTextUtils.recognitionContentSignature(
+                    listOf(selectedSourceText to selectedJapaneseSource)
+                )
+            }
             Log.i(
                 "ScreenTranslator",
                 "Crop OCR completed; blocks=${result.textBlocks.size} " +
@@ -2333,6 +2338,25 @@ class ScreenTranslateService : Service() {
         }
     }
 
+    /**
+     * Build the OCR content signature from text that belongs to the selected source
+     * language only. The full-screen OCR pass must never let unrelated scripts trigger
+     * a paragraph-layout refresh.
+     */
+    private fun selectedLanguageRecognitionText(result: Text): String =
+        result.textBlocks.flatMap { block ->
+            paragraphLineGroups(block.lines).mapNotNull { lines ->
+                val text = lines.joinToString(
+                    separator = if (selectedJapaneseSource) "" else " "
+                ) { it.text.trim() }.trim()
+                text.takeIf {
+                    TranslationTextUtils.matchesSelectedSourceLanguage(
+                        it, selectedJapaneseSource
+                    )
+                }
+            }
+        }.joinToString("\n")
+
     private fun buildFullScreenLayoutHints(result: Text): List<FullScreenLayoutHint> =
         result.textBlocks.flatMap { block ->
             paragraphLineGroups(block.lines).mapNotNull { lines ->
@@ -2340,7 +2364,11 @@ class ScreenTranslateService : Service() {
                     separator = if (selectedJapaneseSource) "" else " "
                 ) { it.text.trim() }.trim()
                 val lineTexts = lines.map { it.text.trim() }
-                if (TranslationTextUtils.isParagraphLayout(
+                if (
+                    TranslationTextUtils.matchesSelectedSourceLanguage(
+                        text, selectedJapaneseSource
+                    ) &&
+                    TranslationTextUtils.isParagraphLayout(
                         text, lines.size, selectedJapaneseSource, lineTexts
                     )
                 ) {
@@ -2424,6 +2452,12 @@ class ScreenTranslateService : Service() {
                     val paragraphText = paragraphLines.joinToString(
                         separator = if (selectedJapaneseSource) "" else " "
                     ) { it.text.trim() }.trim()
+                    if (!TranslationTextUtils.matchesSelectedSourceLanguage(
+                            paragraphText, selectedJapaneseSource
+                        )
+                    ) {
+                        return@paragraphLoop emptyList()
+                    }
                     val paragraphBounds = unionLineBounds(paragraphLines)
                         ?: return@paragraphLoop emptyList()
                     val fullScreenConfirmedParagraph = fullScreenLayoutHints.any { hint ->
