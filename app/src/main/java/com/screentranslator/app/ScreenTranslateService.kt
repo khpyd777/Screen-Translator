@@ -2241,9 +2241,7 @@ class ScreenTranslateService : Service() {
                 item.copy(translated = value)
             } else null
         }
-        val cachedKeys = cachedItems.map {
-            (if (it.japaneseSource) "ja:" else "en:") + it.text
-        }.toSet()
+        val cachedKeys = cachedItems.map { translationCacheKey(it) }.toSet()
         val missingItems = candidates
             .distinctBy { translationCacheKey(it) }
             .filter { translationCacheKey(it) !in cachedKeys }

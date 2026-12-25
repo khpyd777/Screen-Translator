@@ -71,7 +71,7 @@ class TranslationTextUtilsTest {
     @Test
     fun translationCacheKeyNormalizesWhitespaceButKeepsLanguageAndCaseSeparate() {
         assertEquals(
-            TranslationTextUtils.translationCacheKey("  Hello\\n world  ", false),
+            TranslationTextUtils.translationCacheKey("  Hello\n world  ", false),
             TranslationTextUtils.translationCacheKey("Hello   world", false)
         )
         assertFalse(

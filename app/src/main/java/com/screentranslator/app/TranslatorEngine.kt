@@ -56,8 +56,8 @@ class TranslatorEngine {
             japanese = japaneseSource
         )
 
-        // Short sentences remain a single request. Long paragraphs are translated in
-        // ordered waves; requests within each wave run concurrently, with a global cap.
+        // Short sentences remain a single request. Long paragraphs use a continuous
+        // worker queue with a shared adaptive cap across all active translations.
         val translatedChunks = coroutineScope {
             val output = arrayOfNulls<String>(chunks.size)
             val workChannel = Channel<Int>(Channel.UNLIMITED)
@@ -79,9 +79,9 @@ class TranslatorEngine {
                             continue
                         }
 
-                        val startedAt = SystemClock.elapsedRealtime()
-                        val translated = requestLimiter.withPermit {
-                            withTimeoutOrNull(REQUEST_TIMEOUT_MS) {
+                        val (translated, requestDurationMs) = requestLimiter.withPermit {
+                            val startedAt = SystemClock.elapsedRealtime()
+                            val value = withTimeoutOrNull(REQUEST_TIMEOUT_MS) {
                                 try {
                                     onlineTranslate(requestText, if (japaneseSource) "ja" else "en")
                                 } catch (cancelled: CancellationException) {
@@ -91,12 +91,13 @@ class TranslatorEngine {
                                     null
                                 }
                             }?.trim().orEmpty()
+                            value to (SystemClock.elapsedRealtime() - startedAt)
                         }
                         val valid = translated.isNotBlank() &&
                             !translated.equals(requestText, ignoreCase = true)
                         requestLimiter.recordResult(
                             success = valid,
-                            elapsedMs = SystemClock.elapsedRealtime() - startedAt
+                            elapsedMs = requestDurationMs
                         )
                         output[index] = if (valid) {
                             leadingWhitespace + translated + trailingWhitespace
