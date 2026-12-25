@@ -955,6 +955,12 @@ class ScreenTranslateService : Service() {
                 // Deep-scan timing must be independent of ordinary pixel changes.
                 // A blinking cursor or animation must not keep resetting the timer and
                 // indefinitely postpone the clean OCR pass that reveals text under labels.
+                if (overlayHashBaselinePending) {
+                    overlayHashBaselinePending = false
+                    lastVisibleFrameHash = hash
+                    Log.d("ScreenTranslator", "Baselined one frame after translation overlay composition")
+                    return@withContext
+                }
                 val forceLandscapeDeepScan = periodicFrameRecheckEnabled &&
                     screenWidth > screenHeight &&
                     (lastLandscapeDeepScanAt == 0L ||
@@ -963,12 +969,6 @@ class ScreenTranslateService : Service() {
                     screenWidth <= screenHeight &&
                     (lastPortraitDeepScanAt == 0L ||
                         now - lastPortraitDeepScanAt >= PORTRAIT_DEEP_SCAN_INTERVAL_MS)
-                if (overlayHashBaselinePending) {
-                    overlayHashBaselinePending = false
-                    lastVisibleFrameHash = hash
-                    Log.d("ScreenTranslator", "Baselined one frame after translation overlay composition")
-                    return@withContext
-                }
                 val frameContentChanged = hash != lastVisibleFrameHash
                 // Only a timer-only pass is suppressible by the setting. A genuine
                 // visible frame change must still be OCR-processed even at the timer boundary.
