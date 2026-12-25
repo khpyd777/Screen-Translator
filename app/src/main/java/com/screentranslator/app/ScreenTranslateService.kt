@@ -236,9 +236,6 @@ class ScreenTranslateService : Service() {
     private var lastPortraitDeepScanAt = 0L
     @Volatile private var lastPixelHash = Long.MIN_VALUE
     private var lastVisibleFrameHash = Long.MIN_VALUE
-    // The next composited frame reflects our own overlay restore/render; baseline it once
-    // so the overlay itself cannot recursively trigger another clean OCR capture.
-    private var overlayHashBaselinePending = false
     private val translationTextViews = mutableMapOf<String, TextView>()
     // Visual-only sampling remains active while OCR is intentionally paused for gestures.
     private var glassInteractionActive = false
@@ -955,12 +952,6 @@ class ScreenTranslateService : Service() {
                 // Deep-scan timing must be independent of ordinary pixel changes.
                 // A blinking cursor or animation must not keep resetting the timer and
                 // indefinitely postpone the clean OCR pass that reveals text under labels.
-                if (overlayHashBaselinePending) {
-                    overlayHashBaselinePending = false
-                    lastVisibleFrameHash = hash
-                    Log.d("ScreenTranslator", "Baselined one frame after translation overlay composition")
-                    return@withContext
-                }
                 val forceLandscapeDeepScan = periodicFrameRecheckEnabled &&
                     screenWidth > screenHeight &&
                     (lastLandscapeDeepScanAt == 0L ||
@@ -1022,7 +1013,6 @@ class ScreenTranslateService : Service() {
                         removeCleanCapturePreDrawListener()
                         output.visibility = previousVisibility
                         output.invalidate()
-                        overlayHashBaselinePending = true
                         cleanCaptureOutput = null
                         cleanCapturePending = false
                         cleanCaptureReady = false
@@ -1051,7 +1041,6 @@ class ScreenTranslateService : Service() {
                         }
                         output.visibility = previousVisibility
                         output.invalidate()
-                        overlayHashBaselinePending = true
                         if (cleanCaptureOutput === output) cleanCaptureOutput = null
                         cleanCapturePending = false
                         cleanCaptureReady = false
@@ -1541,7 +1530,6 @@ class ScreenTranslateService : Service() {
         cleanCaptureOutput?.let { output ->
             output.visibility = cleanCapturePreviousVisibility
             output.invalidate()
-            overlayHashBaselinePending = true
         }
         cleanCaptureOutput = null
         cleanCapturePending = false
@@ -2214,14 +2202,9 @@ class ScreenTranslateService : Service() {
             }
 
             val result = completed.result
-            val selectedSourceText = selectedLanguageRecognitionText(result)
-            val sourceSignature = if (selectedSourceText.isBlank()) {
-                ""
-            } else {
-                TranslationTextUtils.recognitionContentSignature(
-                    listOf(selectedSourceText to selectedJapaneseSource)
-                )
-            }
+            val sourceSignature = TranslationTextUtils.recognitionContentSignature(
+                listOf(result.text to selectedJapaneseSource)
+            )
             Log.i(
                 "ScreenTranslator",
                 "Crop OCR completed; blocks=${result.textBlocks.size} " +
@@ -2338,52 +2321,20 @@ class ScreenTranslateService : Service() {
         }
     }
 
-    /**
-     * Build the OCR content signature from text that belongs to the selected source
-     * language only. The full-screen OCR pass must never let unrelated scripts trigger
-     * a paragraph-layout refresh.
-     */
-    private fun selectedLanguageRecognitionText(result: Text): String =
-        result.textBlocks.flatMap { block ->
-            paragraphLineGroups(block.lines).mapNotNull { lines ->
-                val selectedLines = lines.filter { line ->
-                    TranslationTextUtils.matchesSelectedSourceLanguage(
-                        line.text, selectedJapaneseSource
-                    )
-                }
-                if (selectedLines.isEmpty()) {
-                    null
-                } else {
-                    selectedLines.joinToString(
-                        separator = if (selectedJapaneseSource) "" else " "
-                    ) { it.text.trim() }.trim()
-                }
-            }
-        }.joinToString("\n")
-
     private fun buildFullScreenLayoutHints(result: Text): List<FullScreenLayoutHint> =
         result.textBlocks.flatMap { block ->
             paragraphLineGroups(block.lines).mapNotNull { lines ->
-                val selectedLines = lines.filter { line ->
-                    TranslationTextUtils.matchesSelectedSourceLanguage(
-                        line.text, selectedJapaneseSource
+                val text = lines.joinToString(
+                    separator = if (selectedJapaneseSource) "" else " "
+                ) { it.text.trim() }.trim()
+                val lineTexts = lines.map { it.text.trim() }
+                if (TranslationTextUtils.isParagraphLayout(
+                        text, lines.size, selectedJapaneseSource, lineTexts
                     )
-                }
-                if (selectedLines.isEmpty()) {
-                    null
+                ) {
+                    FullScreenLayoutHint(text, lines.size, lineTexts)
                 } else {
-                    val text = selectedLines.joinToString(
-                        separator = if (selectedJapaneseSource) "" else " "
-                    ) { it.text.trim() }.trim()
-                    val lineTexts = selectedLines.map { it.text.trim() }
-                    if (TranslationTextUtils.isParagraphLayout(
-                            text, selectedLines.size, selectedJapaneseSource, lineTexts
-                        )
-                    ) {
-                        FullScreenLayoutHint(text, selectedLines.size, lineTexts)
-                    } else {
-                        null
-                    }
+                    null
                 }
             }
         }
@@ -2458,32 +2409,24 @@ class ScreenTranslateService : Service() {
         val rawCandidates = results.flatMap { (result, fromJapaneseRecognizer) ->
             result.textBlocks.flatMap blockLoop@{ block ->
                 paragraphLineGroups(block.lines).flatMap paragraphLoop@{ paragraphLines ->
-                    val selectedParagraphLines = paragraphLines.filter { line ->
-                        TranslationTextUtils.matchesSelectedSourceLanguage(
-                            line.text, selectedJapaneseSource
-                        )
-                    }
-                    if (selectedParagraphLines.isEmpty()) {
-                        return@paragraphLoop emptyList()
-                    }
-                    val paragraphText = selectedParagraphLines.joinToString(
+                    val paragraphText = paragraphLines.joinToString(
                         separator = if (selectedJapaneseSource) "" else " "
                     ) { it.text.trim() }.trim()
-                    val paragraphBounds = unionLineBounds(selectedParagraphLines)
+                    val paragraphBounds = unionLineBounds(paragraphLines)
                         ?: return@paragraphLoop emptyList()
                     val fullScreenConfirmedParagraph = fullScreenLayoutHints.any { hint ->
                         TranslationTextUtils.isParagraphLayout(
                             hint.text, hint.lineCount, selectedJapaneseSource, hint.lineTexts
                         ) && TranslationTextUtils.matchesParagraphContext(paragraphText, hint.text)
                     }
-                    val keepAsParagraph = isLongParagraph(selectedParagraphLines, selectedJapaneseSource)
+                    val keepAsParagraph = isLongParagraph(paragraphLines, selectedJapaneseSource)
                     val languageSpecificWrappedSentence = if (selectedJapaneseSource) {
-                        isLikelyJapaneseWrappedSentence(selectedParagraphLines)
+                        isLikelyJapaneseWrappedSentence(paragraphLines)
                     } else {
-                        isLikelyShortEnglishSentence(selectedParagraphLines)
+                        isLikelyShortEnglishSentence(paragraphLines)
                     }
                     val wrappedShortSentence = isSingleWrappedSentence(
-                        selectedParagraphLines,
+                        paragraphLines,
                         selectedJapaneseSource
                     ) || languageSpecificWrappedSentence
                     if (fullScreenConfirmedParagraph) {
@@ -2493,21 +2436,21 @@ class ScreenTranslateService : Service() {
                             BlockItem(
                                 bounds = Rect(paragraphBounds),
                                 text = paragraphText,
-                                lineCount = selectedParagraphLines.size,
+                                lineCount = paragraphLines.size,
                                 japaneseSource = selectedJapaneseSource,
                                 fromJapaneseRecognizer = fromJapaneseRecognizer
                             )
                         )
                     } else if (keepAsParagraph || wrappedShortSentence) {
                         paragraphSentenceCandidates(
-                            selectedParagraphLines,
+                            paragraphLines,
                             selectedJapaneseSource,
                             fromJapaneseRecognizer,
                             paragraphBounds,
                             paragraphText
                         )
                     } else {
-                        selectedParagraphLines.flatMap { line ->
+                        paragraphLines.flatMap { line ->
                             if (selectedJapaneseSource) {
                                 japaneseLineCandidates(line, fromJapaneseRecognizer)
                             } else {
@@ -3554,10 +3497,7 @@ class ScreenTranslateService : Service() {
         obsoleteKeys.forEach { key ->
             translationTextViews.remove(key)?.let { output.removeView(it) }
         }
-        if (obsoleteKeys.isNotEmpty()) {
-            output.invalidate()
-            overlayHashBaselinePending = true
-        }
+        if (obsoleteKeys.isNotEmpty()) output.invalidate()
     }
 
     private fun createTranslationBackground(alpha: Int): GradientDrawable =
@@ -3634,7 +3574,6 @@ class ScreenTranslateService : Service() {
         } else {
             renderPortraitTranslations(crop, displayItems, pruneObsoleteLabels)
         }
-        overlayHashBaselinePending = true
     }
 
     /**
@@ -3982,10 +3921,8 @@ class ScreenTranslateService : Service() {
     private fun clearTranslationOverlay() {
         val output = frame?.output
         translationTextViews.values.toList().forEach { label -> output?.removeView(label) }
-        val hadTranslations = translationTextViews.isNotEmpty()
         translationTextViews.clear()
         output?.invalidate()
-        if (hadTranslations) overlayHashBaselinePending = true
     }
 
     private fun isJapaneseKana(char: Char): Boolean =

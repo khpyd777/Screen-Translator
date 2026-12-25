@@ -109,22 +109,22 @@ jobs:
         run: |
           set -euo pipefail
           APK_PATH="app/build/outputs/apk/release/app-release.apk"
-          APK_ASSET="ScreenTranslator-v3.1.40.apk"
-          RELEASE_TAG="v3.1.40"
+          APK_ASSET="ScreenTranslator-v1.1.10.apk"
+          RELEASE_TAG="v1.1.10"
           if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$RELEASE_TAG" "$APK_PATH#$APK_ASSET" --clobber --repo "$GITHUB_REPOSITORY"
           else
             gh release create "$RELEASE_TAG" "$APK_PATH#$APK_ASSET" \
               --repo "$GITHUB_REPOSITORY" \
-              --title "Screen Translator v3.1.40" \
-              --notes "按当前选择的英文／日文原文语种严格过滤 OCR 候选；不符合语种的内容不进入翻译队列，也不参与全屏段落提示。仅增加语种过滤与测试，保留原有译文显示、40ms 画面检测、在线翻译、横竖屏及悬浮框行为；最低 Android 15。"
+              --title "Screen Translator v1.1.10" \
+              --notes "以 v3.1.34 为完整代码基线，增加“画面定时复查”独立开关，默认开启；横屏每 8 秒、竖屏每 12 秒复查。关闭只停用定时复查，40ms 画面变化检测仍运行。版本 1.1.10（versionCode 110），最低 Android 15。"
           fi
 
       - name: Upload permanently signed APK artifact
         uses: actions/upload-artifact@v4
         continue-on-error: true
         with:
-          name: ScreenTranslator-v3.1.40-release-apk
+          name: ScreenTranslator-v1.1.10-release-apk
           path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
           retention-days: 1
