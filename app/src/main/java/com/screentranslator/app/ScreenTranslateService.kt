@@ -10,17 +10,13 @@ import android.content.Context
 import android.content.pm.ServiceInfo
 import android.content.Intent
 import android.text.Layout
-import android.animation.ValueAnimator
 import android.graphics.Bitmap
 import android.graphics.Canvas
-import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PointF
-import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Region
-import android.graphics.Shader
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Rect
@@ -41,7 +37,6 @@ import android.util.DisplayMetrics
 import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
-import android.view.animation.DecelerateInterpolator
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
@@ -1164,13 +1159,6 @@ class ScreenTranslateService : Service() {
             frameComposeOwner = null
             glasmioGripOverlay = null
             stopSelf()
-        }
-    }
-
-    private fun glassDrawable(colors: IntArray, strokeColor: Int, radius: Float): GradientDrawable {
-        return GradientDrawable(GradientDrawable.Orientation.TL_BR, colors).apply {
-            cornerRadius = radius
-            setStroke(dp(1), strokeColor)
         }
     }
 
@@ -2702,9 +2690,6 @@ class ScreenTranslateService : Service() {
         return wideGapCount >= requiredWideGaps
     }
 
-    private fun isEnglishSentenceTerminator(char: Char): Boolean =
-        char == '.' || char == '!' || char == '?'
-
     /**
      * English short rows are separated by sentence punctuation. Visually spaced
      * vocabulary items are split by their OCR element bounds rather than joined.
@@ -3215,14 +3200,16 @@ class ScreenTranslateService : Service() {
             label.setTextSize(TypedValue.COMPLEX_UNIT_SP, textSizeSp)
 
             val groupedParagraph = item.paragraphGroupId != null
-            val availableWidth = if (groupedParagraph) {
-                min(
-                    bounds.width().coerceAtLeast(dp(48)),
-                    (output.width - bounds.left).coerceAtLeast(dp(48))
-                )
+            val requestedWidth = if (groupedParagraph) {
+                bounds.width().coerceAtLeast(1)
             } else {
-                (output.width - bounds.left).coerceAtLeast(dp(48))
+                (output.width - bounds.left).coerceAtLeast(1)
             }
+            val availableWidth = TranslationTextUtils.availableLabelWidth(
+                bounds.left,
+                output.width,
+                requestedWidth
+            )
             label.maxWidth = availableWidth
             val params = (label.layoutParams as? FrameLayout.LayoutParams)
                 ?: FrameLayout.LayoutParams(
@@ -3338,14 +3325,16 @@ class ScreenTranslateService : Service() {
             )
 
             val groupedParagraph = item.paragraphGroupId != null
-            val availableWidth = if (groupedParagraph) {
-                min(
-                    bounds.width().coerceAtLeast(dp(48)),
-                    (crop.width - bounds.left).coerceAtLeast(dp(48))
-                )
+            val requestedWidth = if (groupedParagraph) {
+                bounds.width().coerceAtLeast(1)
             } else {
-                (crop.width - bounds.left).coerceAtLeast(dp(48))
+                (crop.width - bounds.left).coerceAtLeast(1)
             }
+            val availableWidth = TranslationTextUtils.availableLabelWidth(
+                bounds.left,
+                crop.width,
+                requestedWidth
+            )
             label.maxWidth = availableWidth
             val params = (label.layoutParams as? FrameLayout.LayoutParams)
                 ?: FrameLayout.LayoutParams(
@@ -3401,38 +3390,6 @@ class ScreenTranslateService : Service() {
         translationTextViews.values.toList().forEach { label -> output?.removeView(label) }
         translationTextViews.clear()
         output?.invalidate()
-    }
-
-    /** Sample the border around a text block; using a median reduces contamination by glyph pixels. */
-    private fun estimateBackground(bitmap: Bitmap, rect: Rect): Int {
-        val samples = ArrayList<Int>(24)
-        val stepX = max(1, rect.width() / 6)
-        val stepY = max(1, rect.height() / 4)
-        for (x in rect.left until rect.right step stepX) {
-            val top = (rect.top - dp(3)).coerceIn(0, bitmap.height - 1)
-            val bottom = (rect.bottom + dp(3)).coerceIn(0, bitmap.height - 1)
-            samples.add(bitmap.getPixel(x.coerceIn(0, bitmap.width - 1), top))
-            samples.add(bitmap.getPixel(x.coerceIn(0, bitmap.width - 1), bottom))
-        }
-        for (y in rect.top until rect.bottom step stepY) {
-            val left = (rect.left - dp(3)).coerceIn(0, bitmap.width - 1)
-            val right = (rect.right + dp(3)).coerceIn(0, bitmap.width - 1)
-            samples.add(bitmap.getPixel(left, y.coerceIn(0, bitmap.height - 1)))
-            samples.add(bitmap.getPixel(right, y.coerceIn(0, bitmap.height - 1)))
-        }
-        if (samples.isEmpty()) return Color.WHITE
-        fun median(channel: (Int) -> Int): Int = samples.map { color -> channel(color) }.sorted()[samples.size / 2]
-        val r = median { Color.red(it) }
-        val g = median { Color.green(it) }
-        val b = median { Color.blue(it) }
-        return Color.rgb(r, g, b)
-    }
-
-    private fun withAlpha(color: Int, alpha: Int): Int = Color.argb(alpha, Color.red(color), Color.green(color), Color.blue(color))
-
-    private fun contrastText(background: Int): Int {
-        val luminance = 0.299 * Color.red(background) + 0.587 * Color.green(background) + 0.114 * Color.blue(background)
-        return if (luminance < 138) Color.WHITE else Color.rgb(24, 30, 44)
     }
 
     private fun isJapaneseKana(char: Char): Boolean =

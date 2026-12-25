@@ -60,4 +60,11 @@ class TranslationTextUtilsTest {
         assertEquals(text, chunks.joinToString(""))
         assertFalse(chunks.any { it.isNotEmpty() && it.last().isHighSurrogate() })
     }
+
+    @Test
+    fun translationLabelWidthNeverExtendsPastRightEdge() {
+        assertEquals(80, TranslationTextUtils.availableLabelWidth(20, 100, 80))
+        assertEquals(5, TranslationTextUtils.availableLabelWidth(95, 100, 40))
+        assertEquals(1, TranslationTextUtils.availableLabelWidth(120, 100, 40))
+    }
 }

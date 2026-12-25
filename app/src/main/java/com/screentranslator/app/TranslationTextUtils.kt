@@ -58,6 +58,15 @@ internal object TranslationTextUtils {
     }
 
     /**
+     * Keep a translation label inside the visible output area, even when OCR detects
+     * source text close to the right edge of the free frame.
+     */
+    fun availableLabelWidth(left: Int, outputWidth: Int, requestedWidth: Int): Int {
+        val remaining = (outputWidth - left).coerceAtLeast(1)
+        return requestedWidth.coerceAtLeast(1).coerceAtMost(remaining)
+    }
+
+    /**
      * Split long requests at sentence punctuation first, then word/phrase boundaries.
      * Every piece stays below maxChars and joining the pieces reproduces the source.
      */

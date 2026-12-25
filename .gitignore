@@ -1,0 +1,19 @@
+# Gradle and Android build outputs
+.gradle/
+**/build/
+local.properties
+*.iml
+
+# IDE and operating-system files
+.idea/
+.DS_Store
+Thumbs.db
+
+# Signing material and local credentials (never commit release keys)
+*.jks
+*.keystore
+*.p12
+*.pfx
+signing-credentials.txt
+certificate-info.txt
+keystore-base64.txt

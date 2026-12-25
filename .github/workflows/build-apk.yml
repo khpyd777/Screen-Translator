@@ -33,7 +33,7 @@ jobs:
           done < <(gh run list --repo "$GITHUB_REPOSITORY" --branch "$GITHUB_REF_NAME" --status in_progress --limit 100 --json databaseId --jq '.[].databaseId')
 
           echo "Listing Actions artifacts..."
-          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/artifacts?per_page=100" --jq '.artifacts[] | [.id, .name] | @tsv' > artifacts.tsv
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/artifacts?per_page=100" --jq '.artifacts[] | select(.name | startswith("ScreenTranslator")) | [.id, .name] | @tsv' > artifacts.tsv
           cut -f1 artifacts.tsv > artifacts-to-delete.txt
           artifact_count=$(wc -l < artifacts-to-delete.txt | tr -d ' ')
           echo "Deleting $artifact_count old artifacts in parallel (8 workers)..."
@@ -89,6 +89,19 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: gradle --no-daemon testDebugUnitTest assembleRelease
 
+      - name: Verify APK signature
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK_PATH="app/build/outputs/apk/release/app-release.apk"
+          test -s "$APK_PATH"
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner -print | sort -V | tail -n 1)"
+          if [ -z "$APKSIGNER" ] || [ ! -x "$APKSIGNER" ]; then
+            echo "::error::Android apksigner was not found."
+            exit 1
+          fi
+          "$APKSIGNER" verify --verbose --print-certs "$APK_PATH"
+
       - name: Publish signed APK as private release asset
         env:
           GH_TOKEN: ${{ github.token }}
@@ -96,22 +109,22 @@ jobs:
         run: |
           set -euo pipefail
           APK_PATH="app/build/outputs/apk/release/app-release.apk"
-          APK_ASSET="ScreenTranslator-v3.1.24.apk"
-          RELEASE_TAG="v3.1.24"
+          APK_ASSET="ScreenTranslator-v3.1.25.apk"
+          RELEASE_TAG="v3.1.25"
           if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$RELEASE_TAG" "$APK_PATH#$APK_ASSET" --clobber --repo "$GITHUB_REPOSITORY"
           else
             gh release create "$RELEASE_TAG" "$APK_PATH#$APK_ASSET" \
               --repo "$GITHUB_REPOSITORY" \
-              --title "Screen Translator v3.1.24" \
-              --notes "在线翻译提速：6 路全局并行请求、长文本分块并行翻译、缩短网络失败等待时间；保持 OCR 与悬浮框不变。"
+              --title "Screen Translator v3.1.25" \
+              --notes "代码维护更新：修正译文边缘宽度保护，清理未使用辅助代码，限制构建清理范围并增加 APK 签名验证；不改动 OCR 与悬浮框手势。"
           fi
 
       - name: Upload permanently signed APK artifact
         uses: actions/upload-artifact@v4
         continue-on-error: true
         with:
-          name: ScreenTranslator-v3.1.24-release-apk
+          name: ScreenTranslator-v3.1.25-release-apk
           path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
           retention-days: 1
