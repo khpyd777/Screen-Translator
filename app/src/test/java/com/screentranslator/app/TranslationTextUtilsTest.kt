@@ -213,4 +213,21 @@ class TranslationTextUtilsTest {
         assertFalse(TranslationTextUtils.matchesSelectedSourceLanguage("こんにちは Привет", japanese = true))
     }
 
+    @Test
+    fun selectedLanguageFilteringIsAppliedToEachLineOfMixedParagraphs() {
+        val lines = listOf(
+            "Hello world",
+            "こんにちは日本語",
+            "Welcome こんにちは"
+        )
+        assertEquals(
+            listOf("Hello world"),
+            lines.filter { TranslationTextUtils.matchesSelectedSourceLanguage(it, japanese = false) }
+        )
+        assertEquals(
+            listOf("こんにちは日本語", "Welcome こんにちは"),
+            lines.filter { TranslationTextUtils.matchesSelectedSourceLanguage(it, japanese = true) }
+        )
+    }
+
 }

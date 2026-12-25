@@ -2346,13 +2346,17 @@ class ScreenTranslateService : Service() {
     private fun selectedLanguageRecognitionText(result: Text): String =
         result.textBlocks.flatMap { block ->
             paragraphLineGroups(block.lines).mapNotNull { lines ->
-                val text = lines.joinToString(
-                    separator = if (selectedJapaneseSource) "" else " "
-                ) { it.text.trim() }.trim()
-                text.takeIf {
+                val selectedLines = lines.filter { line ->
                     TranslationTextUtils.matchesSelectedSourceLanguage(
-                        it, selectedJapaneseSource
+                        line.text, selectedJapaneseSource
                     )
+                }
+                if (selectedLines.isEmpty()) {
+                    null
+                } else {
+                    selectedLines.joinToString(
+                        separator = if (selectedJapaneseSource) "" else " "
+                    ) { it.text.trim() }.trim()
                 }
             }
         }.joinToString("\n")
@@ -2360,21 +2364,26 @@ class ScreenTranslateService : Service() {
     private fun buildFullScreenLayoutHints(result: Text): List<FullScreenLayoutHint> =
         result.textBlocks.flatMap { block ->
             paragraphLineGroups(block.lines).mapNotNull { lines ->
-                val text = lines.joinToString(
-                    separator = if (selectedJapaneseSource) "" else " "
-                ) { it.text.trim() }.trim()
-                val lineTexts = lines.map { it.text.trim() }
-                if (
+                val selectedLines = lines.filter { line ->
                     TranslationTextUtils.matchesSelectedSourceLanguage(
-                        text, selectedJapaneseSource
-                    ) &&
-                    TranslationTextUtils.isParagraphLayout(
-                        text, lines.size, selectedJapaneseSource, lineTexts
+                        line.text, selectedJapaneseSource
                     )
-                ) {
-                    FullScreenLayoutHint(text, lines.size, lineTexts)
-                } else {
+                }
+                if (selectedLines.isEmpty()) {
                     null
+                } else {
+                    val text = selectedLines.joinToString(
+                        separator = if (selectedJapaneseSource) "" else " "
+                    ) { it.text.trim() }.trim()
+                    val lineTexts = selectedLines.map { it.text.trim() }
+                    if (TranslationTextUtils.isParagraphLayout(
+                            text, selectedLines.size, selectedJapaneseSource, lineTexts
+                        )
+                    ) {
+                        FullScreenLayoutHint(text, selectedLines.size, lineTexts)
+                    } else {
+                        null
+                    }
                 }
             }
         }
@@ -2448,31 +2457,33 @@ class ScreenTranslateService : Service() {
         }
         val rawCandidates = results.flatMap { (result, fromJapaneseRecognizer) ->
             result.textBlocks.flatMap blockLoop@{ block ->
-                paragraphLineGroups(block.lines).flatMap paragraphLoop@{ paragraphLines ->
-                    val paragraphText = paragraphLines.joinToString(
-                        separator = if (selectedJapaneseSource) "" else " "
-                    ) { it.text.trim() }.trim()
-                    if (!TranslationTextUtils.matchesSelectedSourceLanguage(
-                            paragraphText, selectedJapaneseSource
+                paragraphLineGroups(block.lines).flatMap paragraphLoop@{ selectedParagraphLines ->
+                    val selectedParagraphLines = selectedParagraphLines.filter { line ->
+                        TranslationTextUtils.matchesSelectedSourceLanguage(
+                            line.text, selectedJapaneseSource
                         )
-                    ) {
+                    }
+                    if (selectedParagraphLines.isEmpty()) {
                         return@paragraphLoop emptyList()
                     }
-                    val paragraphBounds = unionLineBounds(paragraphLines)
+                    val paragraphText = selectedParagraphLines.joinToString(
+                        separator = if (selectedJapaneseSource) "" else " "
+                    ) { it.text.trim() }.trim()
+                    val paragraphBounds = unionLineBounds(selectedParagraphLines)
                         ?: return@paragraphLoop emptyList()
                     val fullScreenConfirmedParagraph = fullScreenLayoutHints.any { hint ->
                         TranslationTextUtils.isParagraphLayout(
                             hint.text, hint.lineCount, selectedJapaneseSource, hint.lineTexts
                         ) && TranslationTextUtils.matchesParagraphContext(paragraphText, hint.text)
                     }
-                    val keepAsParagraph = isLongParagraph(paragraphLines, selectedJapaneseSource)
+                    val keepAsParagraph = isLongParagraph(selectedParagraphLines, selectedJapaneseSource)
                     val languageSpecificWrappedSentence = if (selectedJapaneseSource) {
-                        isLikelyJapaneseWrappedSentence(paragraphLines)
+                        isLikelyJapaneseWrappedSentence(selectedParagraphLines)
                     } else {
-                        isLikelyShortEnglishSentence(paragraphLines)
+                        isLikelyShortEnglishSentence(selectedParagraphLines)
                     }
                     val wrappedShortSentence = isSingleWrappedSentence(
-                        paragraphLines,
+                        selectedParagraphLines,
                         selectedJapaneseSource
                     ) || languageSpecificWrappedSentence
                     if (fullScreenConfirmedParagraph) {
@@ -2482,21 +2493,21 @@ class ScreenTranslateService : Service() {
                             BlockItem(
                                 bounds = Rect(paragraphBounds),
                                 text = paragraphText,
-                                lineCount = paragraphLines.size,
+                                lineCount = selectedParagraphLines.size,
                                 japaneseSource = selectedJapaneseSource,
                                 fromJapaneseRecognizer = fromJapaneseRecognizer
                             )
                         )
                     } else if (keepAsParagraph || wrappedShortSentence) {
                         paragraphSentenceCandidates(
-                            paragraphLines,
+                            selectedParagraphLines,
                             selectedJapaneseSource,
                             fromJapaneseRecognizer,
                             paragraphBounds,
                             paragraphText
                         )
                     } else {
-                        paragraphLines.flatMap { line ->
+                        selectedParagraphLines.flatMap { line ->
                             if (selectedJapaneseSource) {
                                 japaneseLineCandidates(line, fromJapaneseRecognizer)
                             } else {
