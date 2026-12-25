@@ -197,6 +197,8 @@ class ScreenTranslateService : Service() {
     private var displayListener: DisplayManager.DisplayListener? = null
     private var displayMetricsRefresh: Runnable? = null
     private var geometryFinishRunnable: Runnable? = null
+    // Apply display insets only after their dispatch traversal has completed.
+    private var safeBoundsUpdateRunnable: Runnable? = null
     private var moveHandleParams: WindowManager.LayoutParams? = null
     private var resizeHandleParams: WindowManager.LayoutParams? = null
     private var selectedJapaneseSource = false
@@ -506,7 +508,10 @@ class ScreenTranslateService : Service() {
         return FrameGeometry(width, height, x, y)
     }
 
-    private fun updateOverlayForScreenGeometry(orientationChanged: Boolean) {
+    private fun updateOverlayForScreenGeometry(
+        orientationChanged: Boolean,
+        requestInsets: Boolean = true
+    ) {
         val currentFrame = frame ?: return
         val params = currentFrame.params
         if (screenWidth > screenHeight) {
@@ -564,7 +569,9 @@ class ScreenTranslateService : Service() {
             syncGripWindowsAfterNextLayout(
                 currentFrame.controlSurface, moveView, moveParams, resizeView, resizeParams
             ) { }
-            currentFrame.root.post { currentFrame.root.requestApplyInsets() }
+            if (requestInsets) {
+                currentFrame.root.post { currentFrame.root.requestApplyInsets() }
+            }
         } catch (error: Exception) {
             Log.e("ScreenTranslator", "Unable to reposition overlay after display rotation", error)
         }
@@ -627,12 +634,35 @@ class ScreenTranslateService : Service() {
             "Device-safe display edges updated: left=$left top=$top right=$right bottom=$bottom"
         )
 
-        // Re-clamp an existing landscape frame when the OS reports a new device boundary.
-        if (screenWidth > screenHeight && frame != null && !glassInteractionActive) {
-            if (!geometryAdjusting) beginGeometryAdjustment()
-            updateOverlayForScreenGeometry(orientationChanged = false)
-            scheduleGeometryAdjustmentFinish()
+        // Do not update WindowManager windows from inside the Insets dispatch traversal.
+        // Defer until that traversal has finished, then resync both independent grip windows.
+        if (screenWidth > screenHeight && frame != null) {
+            scheduleSafeBoundsUpdate()
         }
+    }
+
+    private fun scheduleSafeBoundsUpdate() {
+        safeBoundsUpdateRunnable?.let { mainHandler.removeCallbacks(it) }
+        val update = object : Runnable {
+            override fun run() {
+                safeBoundsUpdateRunnable = null
+                if (frame == null || screenWidth <= screenHeight) return
+                // Never re-anchor a grip while its pointer stream is active.
+                if (glassInteractionActive) {
+                    safeBoundsUpdateRunnable = this
+                    mainHandler.postDelayed(this, 80L)
+                    return
+                }
+                if (!geometryAdjusting) beginGeometryAdjustment()
+                updateOverlayForScreenGeometry(
+                    orientationChanged = false,
+                    requestInsets = false
+                )
+                scheduleGeometryAdjustmentFinish()
+            }
+        }
+        safeBoundsUpdateRunnable = update
+        mainHandler.post(update)
     }
 
     private fun landscapeSafeBounds(): Rect {
@@ -2649,6 +2679,8 @@ class ScreenTranslateService : Service() {
         displayMetricsRefresh = null
         geometryFinishRunnable?.let { mainHandler.removeCallbacks(it) }
         geometryFinishRunnable = null
+        safeBoundsUpdateRunnable?.let { mainHandler.removeCallbacks(it) }
+        safeBoundsUpdateRunnable = null
         try {
             displayListener?.let { displayManager?.unregisterDisplayListener(it) }
         } catch (error: Exception) {
