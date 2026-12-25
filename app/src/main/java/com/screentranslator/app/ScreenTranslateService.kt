@@ -205,8 +205,9 @@ class ScreenTranslateService : Service() {
     private var translationRetryAttempt = 0
     private var translationRetryRunnable: Runnable? = null
 
-    private var screenWidth = 0
-    private var screenHeight = 0
+    @Volatile private var screenWidth = 0
+    @Volatile private var screenHeight = 0
+    @Volatile private var screenGeometryGeneration = 0L
     // Portrait alone excludes the top status bar / display cutout. Landscape uses the full display.
     private var portraitTopLimit = 0
     private var captureWidth = 0
@@ -426,6 +427,7 @@ class ScreenTranslateService : Service() {
 
         val orientationChanged = (screenWidth > screenHeight) != (width > height)
         beginGeometryAdjustment()
+        screenGeometryGeneration += 1L
         screenWidth = width
         screenHeight = height
         lastLandscapeDeepScanAt = 0L
@@ -500,6 +502,7 @@ class ScreenTranslateService : Service() {
         reader = nextReader
         captureWidth = width
         captureHeight = height
+        screenGeometryGeneration += 1L
         previousReader?.setOnImageAvailableListener(null, null)
         try {
             previousReader?.close()
@@ -645,34 +648,53 @@ class ScreenTranslateService : Service() {
         actualBufferWidth: Int? = null,
         actualBufferHeight: Int? = null
     ): CaptureRegion {
-        return if (screenWidth > screenHeight) {
-            captureRegionForLandscape(
-                view,
-                actualBufferWidth ?: captureWidth,
-                actualBufferHeight ?: captureHeight
-            )
-        } else {
-            // Keep the v3.1.10 portrait path unchanged.
-            captureRegionForPortrait(view)
+        val displayWidth = screenWidth.coerceAtLeast(1)
+        val displayHeight = screenHeight.coerceAtLeast(1)
+        val bufferWidth = (actualBufferWidth ?: captureWidth).coerceAtLeast(1)
+        val bufferHeight = (actualBufferHeight ?: captureHeight).coerceAtLeast(1)
+        val displayRotation = try {
+            @Suppress("DEPRECATION")
+            wm.defaultDisplay.rotation
+        } catch (_: Exception) {
+            android.view.Surface.ROTATION_0
+        }
+        val snapshot = ScreenOrientationDispatcher.createSnapshot(
+            displayWidth = displayWidth,
+            displayHeight = displayHeight,
+            bufferWidth = bufferWidth,
+            bufferHeight = bufferHeight,
+            displayRotation = displayRotation,
+            geometryGeneration = screenGeometryGeneration
+        ) ?: throw IllegalStateException("Invalid screen orientation geometry")
+
+        Log.d(
+            "ScreenTranslator",
+            "Orientation dispatch: ${snapshot.orientation} " +
+                "display=${snapshot.displayWidth}x${snapshot.displayHeight} " +
+                "buffer=${snapshot.bufferWidth}x${snapshot.bufferHeight} " +
+                "generation=${snapshot.geometryGeneration}"
+        )
+
+        return when (snapshot.orientation) {
+            ScreenOrientation.LANDSCAPE -> captureRegionForLandscape(view, snapshot)
+            ScreenOrientation.PORTRAIT -> captureRegionForPortrait(view, snapshot)
         }
     }
 
     /**
-     * Landscape capture mapping is deliberately independent from portrait.
-     * Map transformed view bounds from physical-display coordinates into the
-     * MediaProjection buffer, rounding outward so edge pixels remain inside the crop.
+     * Landscape capture mapping is independent from portrait. Every capture carries
+     * the exact display/buffer geometry and orientation generation selected at capture time.
      */
     private fun captureRegionForLandscape(
         view: View,
-        actualBufferWidth: Int,
-        actualBufferHeight: Int
+        snapshot: ScreenOrientationSnapshot
     ): CaptureRegion {
         val location = IntArray(2)
         view.getLocationOnScreen(location)
-        val displayWidth = screenWidth.coerceAtLeast(1)
-        val displayHeight = screenHeight.coerceAtLeast(1)
-        val bufferWidth = actualBufferWidth.coerceAtLeast(1)
-        val bufferHeight = actualBufferHeight.coerceAtLeast(1)
+        val displayWidth = snapshot.displayWidth
+        val displayHeight = snapshot.displayHeight
+        val bufferWidth = snapshot.bufferWidth
+        val bufferHeight = snapshot.bufferHeight
         val transformedParent = view.parent as? View
         val visibleWidth = (view.width * (transformedParent?.scaleX ?: 1f)).coerceAtLeast(1f)
         val visibleHeight = (view.height * (transformedParent?.scaleY ?: 1f)).coerceAtLeast(1f)
@@ -695,8 +717,6 @@ class ScreenTranslateService : Service() {
                 .coerceIn(top + 1, bufferHeight)
         } else bufferHeight
 
-        // Hash only the translation frame when the source and display orientations match.
-        // When ImageReader is still portrait, defer horizontal cropping until after rotation.
         val region = CaptureRegion(
             left = left,
             top = top,
@@ -711,29 +731,30 @@ class ScreenTranslateService : Service() {
             landscapeOutputVisibleWidthOnScreen = visibleWidth,
             landscapeOutputVisibleHeightOnScreen = visibleHeight,
             landscapeOutputWidth = view.width,
-            landscapeOutputHeight = view.height
+            landscapeOutputHeight = view.height,
+            orientationSnapshot = snapshot
         )
         Log.i(
             "ScreenTranslator",
             "Landscape watch region display=${displayWidth}x${displayHeight} " +
                 "buffer=${bufferWidth}x${bufferHeight} matchingOrientation=$matchingOrientation " +
-                "region=$region"
+                "generation=${snapshot.geometryGeneration} region=$region"
         )
         return region
     }
 
-    private fun captureRegionForPortrait(view: View): CaptureRegion {
+    private fun captureRegionForPortrait(
+        view: View,
+        snapshot: ScreenOrientationSnapshot
+    ): CaptureRegion {
         val location = IntArray(2)
         view.getLocationOnScreen(location)
 
-        val displayWidth = screenWidth.coerceAtLeast(1)
-        val displayHeight = screenHeight.coerceAtLeast(1)
-        val bufferWidth = captureWidth.coerceAtLeast(1)
-        val bufferHeight = captureHeight.coerceAtLeast(1)
+        val displayWidth = snapshot.displayWidth
+        val displayHeight = snapshot.displayHeight
+        val bufferWidth = snapshot.bufferWidth
+        val bufferHeight = snapshot.bufferHeight
 
-        // The content surface keeps its original layout bounds and uses a persistent
-        // transform for move/resize. Convert the output's local dimensions to its
-        // actual on-screen dimensions before mapping them into the capture buffer.
         val transformedParent = view.parent as? View
         val visibleWidth = ceil(view.width * (transformedParent?.scaleX ?: 1f))
             .toInt().coerceAtLeast(1)
@@ -749,7 +770,32 @@ class ScreenTranslateService : Service() {
         val bottom = ((location[1] + visibleHeight).toLong() * bufferHeight / displayHeight)
             .toInt().coerceIn(top + 1, bufferHeight)
 
-        return CaptureRegion(left, top, right - left, bottom - top)
+        return CaptureRegion(
+            left,
+            top,
+            right - left,
+            bottom - top,
+            orientationSnapshot = snapshot
+        )
+    }
+
+    private fun isOrientationSnapshotCurrent(snapshot: ScreenOrientationSnapshot?): Boolean {
+        if (snapshot == null) return false
+        return ScreenOrientationDispatcher.isCurrent(
+            snapshot,
+            currentDisplayWidth = screenWidth,
+            currentDisplayHeight = screenHeight,
+            currentGeometryGeneration = screenGeometryGeneration
+        )
+    }
+
+    private fun isCaptureBufferReady(
+        snapshot: ScreenOrientationSnapshot?,
+        imageWidth: Int,
+        imageHeight: Int
+    ): Boolean {
+        if (snapshot == null) return false
+        return ScreenOrientationDispatcher.isCaptureBufferReady(snapshot, imageWidth, imageHeight)
     }
 
     /**
@@ -817,11 +863,33 @@ class ScreenTranslateService : Service() {
             return
         }
 
-        val region = captureRegionForView(
-            currentFrame.output,
-            visibleImage.width,
-            visibleImage.height
-        )
+        val region = try {
+            captureRegionForView(
+                currentFrame.output,
+                visibleImage.width,
+                visibleImage.height
+            )
+        } catch (error: Exception) {
+            try { visibleImage.close() } catch (_: Exception) { }
+            releaseFrameComparePending(compareGeneration)
+            Log.e("ScreenTranslator", "Unable to snapshot screen orientation for frame comparison", error)
+            scheduleCaptureRetry("屏幕方向正在同步")
+            return
+        }
+        val orientationSnapshot = region.orientationSnapshot
+        if (!isOrientationSnapshotCurrent(orientationSnapshot) ||
+            !isCaptureBufferReady(orientationSnapshot, visibleImage.width, visibleImage.height)
+        ) {
+            try { visibleImage.close() } catch (_: Exception) { }
+            releaseFrameComparePending(compareGeneration)
+            Log.i(
+                "ScreenTranslator",
+                "Discarding frame while orientation/buffer syncs: " +
+                    "display=${screenWidth}x${screenHeight} buffer=${visibleImage.width}x${visibleImage.height}"
+            )
+            scheduleCaptureRetry("屏幕方向与截图缓冲区正在同步", 450L)
+            return
+        }
 
         scope.launch(Dispatchers.Default) {
             val visibleHash = try {
@@ -1808,8 +1876,36 @@ class ScreenTranslateService : Service() {
     }
 
     private fun processImage(image: Image, region: CaptureRegion) {
-        if (screenWidth > screenHeight) processLandscapeImage(image, region)
-        else processPortraitImage(image, region)
+        val snapshot = region.orientationSnapshot
+        if (!isOrientationSnapshotCurrent(snapshot)) {
+            image.close()
+            Log.i(
+                "ScreenTranslator",
+                "Discarding stale capture generation=${snapshot?.geometryGeneration} " +
+                    "current=${screenGeometryGeneration}"
+            )
+            scheduleCaptureRetry("屏幕方向刚刚变化，正在重新获取画面", 450L)
+            return
+        }
+        if (!isCaptureBufferReady(snapshot, image.width, image.height)) {
+            image.close()
+            Log.i(
+                "ScreenTranslator",
+                "Waiting for capture buffer to match ${snapshot?.orientation}: " +
+                    "${image.width}x${image.height}, rotation=${snapshot?.displayRotation}"
+            )
+            scheduleCaptureRetry("截图缓冲区尚未切换到当前方向", 450L)
+            return
+        }
+
+        when (snapshot?.orientation) {
+            ScreenOrientation.LANDSCAPE -> processLandscapeImage(image, region)
+            ScreenOrientation.PORTRAIT -> processPortraitImage(image, region)
+            null -> {
+                image.close()
+                scheduleCaptureRetry("无法确认当前屏幕方向")
+            }
+        }
     }
 
     private fun processPortraitImage(image: Image, region: CaptureRegion) {
@@ -1869,6 +1965,17 @@ class ScreenTranslateService : Service() {
                 try { image.close() } catch (_: Exception) { }
             }
             val cropped = crop
+            if (cropped != null && !isOrientationSnapshotCurrent(processedRegion.orientationSnapshot)) {
+                Log.i(
+                    "ScreenTranslator",
+                    "Discarding converted frame from stale orientation generation=" +
+                        "${processedRegion.orientationSnapshot?.geometryGeneration}"
+                )
+                cropped.recycle()
+                finishProcessing(cropped, generation)
+                scheduleCaptureRetry("处理期间屏幕方向发生变化", 450L)
+                return@launch
+            }
             if (cropped == null || cropped.width < 80 || cropped.height < 60) {
                 val dimensions = cropped?.let { "${it.width}x${it.height}" } ?: "null"
                 Log.w("ScreenTranslator", "Captured image is unusable: $dimensions")
@@ -2025,11 +2132,14 @@ class ScreenTranslateService : Service() {
         bitmapWidth: Int,
         bitmapHeight: Int
     ): Rect? {
-        if (screenWidth <= screenHeight || bitmapWidth <= 0 || bitmapHeight <= 0) return null
+        val snapshot = captureRegion.orientationSnapshot ?: return null
+        if (snapshot.orientation != ScreenOrientation.LANDSCAPE ||
+            bitmapWidth <= 0 || bitmapHeight <= 0
+        ) return null
         val displayWidth = captureRegion.landscapeDisplayWidth.takeIf { it > 0 }
-            ?: screenWidth.coerceAtLeast(1)
+            ?: snapshot.displayWidth
         val displayHeight = captureRegion.landscapeDisplayHeight.takeIf { it > 0 }
-            ?: screenHeight.coerceAtLeast(1)
+            ?: snapshot.displayHeight
         val bufferWidth = captureRegion.landscapeBufferWidth.takeIf { it > 0 } ?: bitmapWidth
         val bufferHeight = captureRegion.landscapeBufferHeight.takeIf { it > 0 } ?: bitmapHeight
         if ((displayWidth > displayHeight) != (bufferWidth > bufferHeight)) {
@@ -3071,8 +3181,16 @@ class ScreenTranslateService : Service() {
         items: List<BlockItem>,
         captureRegion: CaptureRegion
     ) {
+        val snapshot = captureRegion.orientationSnapshot
+        if (!isOrientationSnapshotCurrent(snapshot)) {
+            Log.i(
+                "ScreenTranslator",
+                "Skipping render from stale orientation generation=${snapshot?.geometryGeneration}"
+            )
+            return
+        }
         val displayItems = mergeParagraphDisplayItems(items)
-        if (screenWidth > screenHeight) {
+        if (snapshot?.orientation == ScreenOrientation.LANDSCAPE) {
             val output = frame?.output ?: run {
                 Log.w("ScreenTranslator", "Landscape render skipped: overlay output is missing")
                 return
@@ -3112,9 +3230,12 @@ class ScreenTranslateService : Service() {
             return
         }
 
+        val snapshot = captureRegion.orientationSnapshot
         val displayWidth = captureRegion.landscapeDisplayWidth.takeIf { it > 0 }
+            ?: snapshot?.displayWidth
             ?: screenWidth.coerceAtLeast(1)
         val displayHeight = captureRegion.landscapeDisplayHeight.takeIf { it > 0 }
+            ?: snapshot?.displayHeight
             ?: screenHeight.coerceAtLeast(1)
         val bufferWidth = captureRegion.landscapeBufferWidth.takeIf { it > 0 }
             ?: crop.width.coerceAtLeast(1)
@@ -3447,13 +3568,11 @@ class ScreenTranslateService : Service() {
 
             // Some devices keep the ImageReader buffer in its natural portrait orientation
             // after the physical display has turned landscape. Normalize pixels before OCR.
-            if (screenWidth > screenHeight && fullFrame.width < fullFrame.height) {
-                val displayRotation = try {
-                    @Suppress("DEPRECATION")
-                    wm.defaultDisplay.rotation
-                } catch (_: Exception) {
-                    android.view.Surface.ROTATION_90
-                }
+            val snapshot = captureRegion.orientationSnapshot
+            if (snapshot?.orientation == ScreenOrientation.LANDSCAPE &&
+                fullFrame.width < fullFrame.height
+            ) {
+                val displayRotation = snapshot.displayRotation
                 rotationDegrees = when (displayRotation) {
                     android.view.Surface.ROTATION_270 -> -90f
                     else -> 90f
@@ -3657,7 +3776,8 @@ class ScreenTranslateService : Service() {
         val landscapeOutputVisibleWidthOnScreen: Float = 0f,
         val landscapeOutputVisibleHeightOnScreen: Float = 0f,
         val landscapeOutputWidth: Int = 0,
-        val landscapeOutputHeight: Int = 0
+        val landscapeOutputHeight: Int = 0,
+        val orientationSnapshot: ScreenOrientationSnapshot? = null
     )
     private data class BlockItem(
         val bounds: Rect,
