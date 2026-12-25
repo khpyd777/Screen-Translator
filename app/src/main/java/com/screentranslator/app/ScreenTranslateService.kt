@@ -57,8 +57,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.joinAll
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.withContext
@@ -138,11 +136,10 @@ class ScreenTranslateService : Service() {
         private const val FRAME_INTERVAL_MS = 40L
         private const val LANDSCAPE_DEEP_SCAN_INTERVAL_MS = 2_000L
         private const val PORTRAIT_DEEP_SCAN_INTERVAL_MS = 5_000L
-        private const val TRANSLATION_BATCH_SIZE = 32
+        private const val MAX_TRANSLATION_WORKERS = 8
         private const val CAPTURE_DEBOUNCE_MS = 120L
         private const val CLEAN_CAPTURE_WATCHDOG_MS = 2_000L
         private const val FRAME_COMPARE_WATCHDOG_MS = 4_000L
-        private const val MAX_PARALLEL_TRANSLATIONS = 6
         private const val PROCESSING_WATCHDOG_MS = 12_000L
         private val ENGLISH_SUBJECT_CUES = setOf(
             "i", "you", "he", "she", "it", "we", "they", "there", "this", "that",
@@ -195,7 +192,6 @@ class ScreenTranslateService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val mainHandler = Handler(Looper.getMainLooper())
     private val translationCache = ConcurrentHashMap<String, String>()
-    private val translationSlots = Semaphore(MAX_PARALLEL_TRANSLATIONS)
     private val processingGeneration = java.util.concurrent.atomic.AtomicLong(0L)
     private val translationGeneration = java.util.concurrent.atomic.AtomicLong(0L)
     @Volatile private var processingWatchdog: Runnable? = null
@@ -2239,7 +2235,7 @@ class ScreenTranslateService : Service() {
 
         val requestId = translationGeneration.get()
         val cachedItems = candidates.mapNotNull { item ->
-            val key = (if (item.japaneseSource) "ja:" else "en:") + item.text
+            val key = translationCacheKey(item)
             val value = translationCache[key]?.trim().orEmpty()
             if (value.isNotBlank() && !value.equals(item.text, ignoreCase = true)) {
                 item.copy(translated = value)
@@ -2248,10 +2244,9 @@ class ScreenTranslateService : Service() {
         val cachedKeys = cachedItems.map {
             (if (it.japaneseSource) "ja:" else "en:") + it.text
         }.toSet()
-        val missingItems = candidates.filter { item ->
-            val key = (if (item.japaneseSource) "ja:" else "en:") + item.text
-            key !in cachedKeys
-        }
+        val missingItems = candidates
+            .distinctBy { translationCacheKey(it) }
+            .filter { translationCacheKey(it) !in cachedKeys }
 
         if (cachedItems.isNotEmpty()) renderTranslations(crop, cachedItems, captureRegion)
 
@@ -2269,64 +2264,77 @@ class ScreenTranslateService : Service() {
         activeTranslationSignature = signature
         updateHeaderStatus("OCR 已完成 · 在线翻译并行处理中")
         activeTranslationJob = scope.launch {
+            val workChannel = Channel<BlockItem>(Channel.UNLIMITED)
             val resultsChannel = Channel<Pair<BlockItem, Result<String>>>(Channel.UNLIMITED)
-            val translatedItems = mutableListOf<BlockItem>()
+            missingItems.forEach { workChannel.trySend(it) }
+            workChannel.close()
+
+            // A continuous pool replaces the old 32-item waves. A slow paragraph no
+            // longer prevents workers from starting later paragraphs in the same frame.
+            val workers = List(minOf(MAX_TRANSLATION_WORKERS, missingItems.size)) {
+                launch {
+                    for (item in workChannel) {
+                        try {
+                            val activeEngine = engine
+                                ?: throw IllegalStateException("在线翻译引擎未初始化")
+                            val translated = activeEngine.translate(item.text, item.japaneseSource).trim()
+                            resultsChannel.send(item to Result.success(translated))
+                        } catch (error: Exception) {
+                            if (error is kotlinx.coroutines.CancellationException) throw error
+                            resultsChannel.send(item to Result.failure(error))
+                        }
+                    }
+                }
+            }
 
             try {
-                // Do not truncate OCR output. Process every candidate in bounded batches.
-                for (batch in missingItems.chunked(TRANSLATION_BATCH_SIZE)) {
-                    if (requestId != translationGeneration.get()) return@launch
-                    val workers = batch.map { item ->
-                        launch(Dispatchers.IO) {
-                            try {
-                                val activeEngine = engine ?: throw IllegalStateException("在线翻译引擎未初始化")
-                                val value = translationSlots.withPermit {
-                                    activeEngine.translate(item.text, item.japaneseSource).trim()
-                                }
-                                resultsChannel.send(item to Result.success(value))
-                            } catch (error: Exception) {
-                                if (error is kotlinx.coroutines.CancellationException) throw error
-                                resultsChannel.send(item to Result.failure(error))
-                            }
-                        }
+                repeat(missingItems.size) {
+                    val (item, result) = resultsChannel.receive()
+                    if (requestId != translationGeneration.get()) {
+                        workers.forEach { it.cancel() }
+                        return@launch
                     }
 
-                    repeat(batch.size) {
-                        val (item, result) = resultsChannel.receive()
-                        if (requestId != translationGeneration.get()) {
-                            workers.forEach { it.cancel() }
-                            return@launch
+                    val value = result.getOrNull().orEmpty()
+                    if (value.isNotBlank() && !value.equals(item.text, ignoreCase = true)) {
+                        val key = translationCacheKey(item)
+                        translationCache[key] = value
+                        if (translationCache.size > 600) {
+                            translationCache.keys.firstOrNull()?.let { translationCache.remove(it) }
                         }
-                        val value = result.getOrNull().orEmpty()
-                        if (value.isNotBlank() && !value.equals(item.text, ignoreCase = true)) {
-                            val key = (if (item.japaneseSource) "ja:" else "en:") + item.text
-                            translationCache[key] = value
-                            if (translationCache.size > 600) {
-                                translationCache.keys.firstOrNull()?.let { translationCache.remove(it) }
-                            }
-                            translatedItems += item.copy(translated = value)
-                            val visible = (cachedItems + translatedItems)
-                                .sortedWith(compareBy<BlockItem> { it.bounds.top }.thenBy { it.bounds.left })
-                            renderTranslations(crop, visible, captureRegion)
-                            updateHeaderStatus(
-                                "在线翻译处理中 · 已显示 " +
-                                    (cachedItems.size + translatedItems.size) + "/" + candidates.size + " 段"
-                            )
-                        } else {
-                            val reason = result.exceptionOrNull()?.message
-                            Log.w("ScreenTranslator", "Online paragraph translation returned no text", result.exceptionOrNull())
-                            updateHeaderStatus(
-                                if (reason.isNullOrBlank()) "在线翻译处理中 · 有一段暂未返回"
-                                else "在线请求失败：" + reason.take(54)
-                            )
-                        }
+
+                        // Re-use one translation at every position containing the same
+                        // language + normalized source text in the current frame.
+                        val visible = candidates.mapNotNull { candidate ->
+                            val translated = translationCache[translationCacheKey(candidate)]
+                                ?.trim().orEmpty()
+                            if (translated.isNotBlank() &&
+                                !translated.equals(candidate.text, ignoreCase = true)
+                            ) candidate.copy(translated = translated) else null
+                        }.sortedWith(compareBy<BlockItem> { it.bounds.top }.thenBy { it.bounds.left })
+
+                        if (visible.isNotEmpty()) renderTranslations(crop, visible, captureRegion)
+                        updateHeaderStatus(
+                            "在线翻译处理中 · 已显示 ${visible.size}/${candidates.size} 段"
+                        )
+                    } else {
+                        val reason = result.exceptionOrNull()?.message
+                        Log.w("ScreenTranslator", "Online paragraph translation returned no text", result.exceptionOrNull())
+                        updateHeaderStatus(
+                            if (reason.isNullOrBlank()) "在线翻译处理中 · 有一段暂未返回"
+                            else "在线请求失败：" + reason.take(54)
+                        )
                     }
-                    workers.joinAll()
                 }
+                workers.joinAll()
 
                 if (requestId != translationGeneration.get()) return@launch
-                val allTranslated = (cachedItems + translatedItems)
-                    .sortedWith(compareBy<BlockItem> { it.bounds.top }.thenBy { it.bounds.left })
+                val allTranslated = candidates.mapNotNull { candidate ->
+                    translationCache[translationCacheKey(candidate)]
+                        ?.trim()
+                        ?.takeIf { it.isNotBlank() && !it.equals(candidate.text, ignoreCase = true) }
+                        ?.let { candidate.copy(translated = it) }
+                }.sortedWith(compareBy<BlockItem> { it.bounds.top }.thenBy { it.bounds.left })
                 val missingCount = (candidates.size - allTranslated.size).coerceAtLeast(0)
                 if (allTranslated.isNotEmpty()) renderTranslations(crop, allTranslated, captureRegion)
 
@@ -2334,10 +2342,7 @@ class ScreenTranslateService : Service() {
                     clearTranslationRetry()
                     updateHeaderStatus("在线翻译完成 · " + allTranslated.size + " 段中文")
                 } else {
-                    Log.w(
-                        "ScreenTranslator",
-                        "Online translation incomplete: $missingCount of ${candidates.size} blocks still missing"
-                    )
+                    Log.w("ScreenTranslator", "Online translation incomplete: $missingCount of ${candidates.size} blocks still missing")
                     scheduleTranslationRetry(
                         if (allTranslated.isEmpty()) "在线翻译暂时没有返回译文"
                         else "还有 $missingCount 段译文未返回"
@@ -2352,7 +2357,9 @@ class ScreenTranslateService : Service() {
                     )
                 }
             } finally {
+                workChannel.close()
                 resultsChannel.close()
+                workers.forEach { it.cancel() }
                 if (!crop.isRecycled) crop.recycle()
                 if (requestId == translationGeneration.get()) {
                     activeTranslationJob = null
@@ -3027,6 +3034,9 @@ class ScreenTranslateService : Service() {
     }
 
     /** Give each independent OCR item or complete paragraph a stable label key. */
+    private fun translationCacheKey(item: BlockItem): String =
+        TranslationTextUtils.translationCacheKey(item.text, item.japaneseSource)
+
     private fun translationViewKey(item: BlockItem): String {
         val language = if (item.japaneseSource) "ja" else "en"
         item.paragraphGroupId?.let { return "$language:paragraph:$it" }

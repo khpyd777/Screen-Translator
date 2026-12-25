@@ -57,6 +57,13 @@ internal object TranslationTextUtils {
         return result
     }
 
+    /** Normalize whitespace only; language-specific casing and punctuation stay intact. */
+    fun normalizeForCache(text: String): String =
+        text.trim().replace(Regex("\\s+"), " ")
+
+    fun translationCacheKey(text: String, japanese: Boolean): String =
+        (if (japanese) "ja:" else "en:") + normalizeForCache(text)
+
     /**
      * Keep a translation label inside the visible output area, even when OCR detects
      * source text close to the right edge of the free frame.

@@ -67,4 +67,32 @@ class TranslationTextUtilsTest {
         assertEquals(5, TranslationTextUtils.availableLabelWidth(95, 100, 40))
         assertEquals(1, TranslationTextUtils.availableLabelWidth(120, 100, 40))
     }
+
+    @Test
+    fun translationCacheKeyNormalizesWhitespaceButKeepsLanguageAndCaseSeparate() {
+        assertEquals(
+            TranslationTextUtils.translationCacheKey("  Hello\\n world  ", false),
+            TranslationTextUtils.translationCacheKey("Hello   world", false)
+        )
+        assertFalse(
+            TranslationTextUtils.translationCacheKey("Hello world", false) ==
+                TranslationTextUtils.translationCacheKey("Hello world", true)
+        )
+        assertFalse(
+            TranslationTextUtils.translationCacheKey("Hello", false) ==
+                TranslationTextUtils.translationCacheKey("hello", false)
+        )
+    }
+
+    @Test
+    fun dynamicConcurrencyMovesBetweenFourAndEight() {
+        val policy = TranslationConcurrencyPolicy(initial = 6)
+        repeat(3) { policy.recordResult(success = true, elapsedMs = 500) }
+        assertEquals(7, policy.currentLimit())
+        repeat(6) { policy.recordResult(success = true, elapsedMs = 400) }
+        assertEquals(8, policy.currentLimit())
+
+        repeat(10) { policy.recordResult(success = false, elapsedMs = 5_000) }
+        assertEquals(4, policy.currentLimit())
+    }
 }
