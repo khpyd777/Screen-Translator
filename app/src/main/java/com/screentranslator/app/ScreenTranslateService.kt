@@ -20,6 +20,8 @@ import android.graphics.RectF
 import android.graphics.Region
 import android.graphics.Shader
 import android.graphics.Color
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
@@ -141,6 +143,7 @@ class ScreenTranslateService : Service() {
         // Sample lightly and wait for a short stable interval before OCR.
         private const val FRAME_INTERVAL_MS = 40L
         private const val LANDSCAPE_DEEP_SCAN_INTERVAL_MS = 2_000L
+        private const val LANDSCAPE_OCR_FALLBACK_MAX_LINES = 3
         private const val CAPTURE_DEBOUNCE_MS = 120L
         private const val CLEAN_CAPTURE_WATCHDOG_MS = 2_000L
         private const val FRAME_COMPARE_WATCHDOG_MS = 4_000L
@@ -1971,6 +1974,7 @@ class ScreenTranslateService : Service() {
         return hash
     }
 
+
     private fun recognizeCrop(
         crop: Bitmap,
         generation: Long,
@@ -1980,9 +1984,8 @@ class ScreenTranslateService : Service() {
             finishProcessing(crop, generation)
             return
         }
-        val latin = latinRecognizer
-        val japanese = japaneseRecognizer
-        if (latin == null && japanese == null) {
+        val recognizer = if (selectedJapaneseSource) japaneseRecognizer else latinRecognizer
+        if (recognizer == null) {
             updateHeaderStatus("OCR 引擎未初始化")
             lastVisibleFrameHash = Long.MIN_VALUE
             lastPixelHash = Long.MIN_VALUE
@@ -1990,7 +1993,34 @@ class ScreenTranslateService : Service() {
             return
         }
 
-        val input = try { InputImage.fromBitmap(crop, 0) } catch (error: Exception) {
+        fun completeWithResults(availableResults: List<Pair<Text, Boolean>>) {
+            if (processingGeneration.get() != generation) {
+                finishProcessing(crop, generation)
+                return
+            }
+            if (availableResults.isEmpty()) {
+                Log.w("ScreenTranslator", "Selected OCR recognizer failed after landscape fallback")
+                updateHeaderStatus(if (selectedJapaneseSource) "日文识别失败，稍后重试" else "英文识别失败，稍后重试")
+                lastVisibleFrameHash = Long.MIN_VALUE
+                lastPixelHash = Long.MIN_VALUE
+                finishProcessing(crop, generation)
+                return
+            }
+            val recognizedBlockCount = availableResults.sumOf { it.first.textBlocks.size }
+            val recognizedLineCount = availableResults.sumOf {
+                it.first.textBlocks.sumOf { block -> block.lines.size }
+            }
+            Log.i(
+                "ScreenTranslator",
+                "OCR completed; recognizedBlocks=$recognizedBlockCount " +
+                    "recognizedLines=$recognizedLineCount japanese=$selectedJapaneseSource"
+            )
+            translateBlocks(crop, availableResults, generation, captureRegion)
+        }
+
+        val input = try {
+            InputImage.fromBitmap(crop, 0)
+        } catch (error: Exception) {
             Log.e("ScreenTranslator", "Cannot create ML Kit input image", error)
             updateHeaderStatus("图像转换失败")
             lastVisibleFrameHash = Long.MIN_VALUE
@@ -1998,61 +2028,129 @@ class ScreenTranslateService : Service() {
             finishProcessing(crop, generation)
             return
         }
-        val latinTask = if (!selectedJapaneseSource) {
-            try { latin?.process(input) } catch (error: Exception) {
-                Log.e("ScreenTranslator", "English OCR could not start", error)
-                null
-            }
-        } else null
-        val japaneseTask = if (selectedJapaneseSource) {
-            try { japanese?.process(input) } catch (error: Exception) {
-                Log.e("ScreenTranslator", "Japanese OCR could not start", error)
-                null
-            }
-        } else null
-        val tasks = listOfNotNull(latinTask, japaneseTask)
-        if (tasks.isEmpty()) {
+        val primaryTask = try {
+            recognizer.process(input)
+        } catch (error: Exception) {
+            Log.e("ScreenTranslator", "Selected OCR could not start", error)
+            null
+        }
+        if (primaryTask == null) {
             updateHeaderStatus("OCR 模型无法启动")
             lastVisibleFrameHash = Long.MIN_VALUE
             lastPixelHash = Long.MIN_VALUE
             finishProcessing(crop, generation)
             return
         }
-        Tasks.whenAllComplete(tasks).addOnCompleteListener {
+
+        primaryTask.addOnCompleteListener { primary ->
             if (processingGeneration.get() != generation) {
                 finishProcessing(crop, generation)
                 return@addOnCompleteListener
             }
-            try {
-                val availableResults = buildList {
-                    if (!selectedJapaneseSource && latinTask?.isSuccessful == true) {
-                        add(latinTask.result to false)
-                    }
-                    if (selectedJapaneseSource && japaneseTask?.isSuccessful == true) {
-                        add(japaneseTask.result to true)
-                    }
-                }
-                if (availableResults.isEmpty()) {
-                    Log.w("ScreenTranslator", "Selected OCR recognizer failed")
-                    updateHeaderStatus(if (selectedJapaneseSource) "日文识别失败，稍后重试" else "英文识别失败，稍后重试")
-                    lastVisibleFrameHash = Long.MIN_VALUE
-                    lastPixelHash = Long.MIN_VALUE
-                    finishProcessing(crop, generation)
-                    return@addOnCompleteListener
-                }
-                val recognizedBlockCount = availableResults.sumOf { it.first.textBlocks.size }
-                Log.i("ScreenTranslator", "OCR completed; recognizedBlocks=$recognizedBlockCount japanese=$selectedJapaneseSource")
-                translateBlocks(crop, availableResults, generation, captureRegion)
+            val primaryResults = if (primary.isSuccessful) {
+                listOf(primary.result to selectedJapaneseSource)
+            } else {
+                Log.w("ScreenTranslator", "Primary OCR pass failed", primary.exception)
+                emptyList()
+            }
+            val primaryLineCount = primaryResults.sumOf {
+                it.first.textBlocks.sumOf { block -> block.lines.size }
+            }
+            val shouldRunLandscapeFallback =
+                screenWidth > screenHeight &&
+                    crop.width >= dp(300) &&
+                    crop.height >= dp(180) &&
+                    primaryLineCount <= LANDSCAPE_OCR_FALLBACK_MAX_LINES
+
+            if (!shouldRunLandscapeFallback) {
+                completeWithResults(primaryResults)
+                return@addOnCompleteListener
+            }
+
+            updateHeaderStatus("横屏识别到的文字较少，正在增强复核")
+            val enhancedBitmap = try {
+                createLandscapeOcrFallbackBitmap(crop)
             } catch (error: Exception) {
-                Log.e("ScreenTranslator", "OCR result handling failed", error)
-                updateHeaderStatus("OCR 处理失败，正在重试")
-                lastVisibleFrameHash = Long.MIN_VALUE
-                lastPixelHash = Long.MIN_VALUE
-                finishProcessing(crop, generation)
+                Log.w("ScreenTranslator", "Unable to create enhanced landscape OCR image", error)
+                completeWithResults(primaryResults)
+                return@addOnCompleteListener
+            }
+            val enhancedInput = try {
+                InputImage.fromBitmap(enhancedBitmap, 0)
+            } catch (error: Exception) {
+                enhancedBitmap.recycle()
+                Log.w("ScreenTranslator", "Unable to prepare enhanced landscape OCR image", error)
+                completeWithResults(primaryResults)
+                return@addOnCompleteListener
+            }
+            val enhancedTask = try {
+                recognizer.process(enhancedInput)
+            } catch (error: Exception) {
+                null
+            }
+            if (enhancedTask == null) {
+                enhancedBitmap.recycle()
+                completeWithResults(primaryResults)
+                return@addOnCompleteListener
+            }
+
+            enhancedTask.addOnCompleteListener { enhanced ->
+                try {
+                    if (processingGeneration.get() != generation) {
+                        finishProcessing(crop, generation)
+                        return@addOnCompleteListener
+                    }
+                    val extraResults = if (enhanced.isSuccessful) {
+                        listOf(enhanced.result to selectedJapaneseSource)
+                    } else {
+                        Log.w("ScreenTranslator", "Enhanced landscape OCR pass failed", enhanced.exception)
+                        emptyList()
+                    }
+                    val extraLineCount = extraResults.sumOf {
+                        it.first.textBlocks.sumOf { block -> block.lines.size }
+                    }
+                    Log.i(
+                        "ScreenTranslator",
+                        "Landscape OCR fallback merged primaryLines=$primaryLineCount " +
+                            "enhancedLines=$extraLineCount"
+                    )
+                    completeWithResults(primaryResults + extraResults)
+                } catch (error: Exception) {
+                    Log.e("ScreenTranslator", "Enhanced landscape OCR result handling failed", error)
+                    completeWithResults(primaryResults)
+                } finally {
+                    if (!enhancedBitmap.isRecycled) enhancedBitmap.recycle()
+                }
             }
         }
     }
 
+    /**
+     * Same-size contrast enhancement used only when landscape OCR initially returns
+     * three or fewer lines. Coordinates remain identical to the original crop.
+     */
+    private fun createLandscapeOcrFallbackBitmap(source: Bitmap): Bitmap {
+        val enhanced = Bitmap.createBitmap(
+            source.width,
+            source.height,
+            Bitmap.Config.ARGB_8888
+        )
+        val contrast = 1.42f
+        val offset = 127.5f * (1f - contrast)
+        val matrix = ColorMatrix(
+            floatArrayOf(
+                contrast, 0f, 0f, 0f, offset,
+                0f, contrast, 0f, 0f, offset,
+                0f, 0f, contrast, 0f, offset,
+                0f, 0f, 0f, 1f, 0f
+            )
+        )
+        val paint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
+            colorFilter = ColorMatrixColorFilter(matrix)
+        }
+        Canvas(enhanced).drawBitmap(source, 0f, 0f, paint)
+        return enhanced
+    }
     private fun landscapeFrameBoundsInBitmap(
         captureRegion: CaptureRegion,
         bitmapWidth: Int,
@@ -2139,7 +2237,9 @@ class ScreenTranslateService : Service() {
                         paragraphSentenceCandidates(
                             paragraphLines,
                             selectedJapaneseSource,
-                            fromJapaneseRecognizer
+                            fromJapaneseRecognizer,
+                            paragraphBounds,
+                            paragraphText
                         )
                     } else {
                         paragraphLines.flatMap { line ->
@@ -2157,7 +2257,9 @@ class ScreenTranslateService : Service() {
         val uniqueCandidates = mutableListOf<BlockItem>()
         rawCandidates.sortedByDescending { candidateQuality(it) }.forEach { candidate ->
             val overlapIndex = uniqueCandidates.indexOfFirst { existing ->
-                overlapRatio(candidate.bounds, existing.bounds) > 0.30f
+                val sameParagraph = candidate.paragraphGroupId != null &&
+                    candidate.paragraphGroupId == existing.paragraphGroupId
+                !sameParagraph && overlapRatio(candidate.bounds, existing.bounds) > 0.30f
             }
             if (overlapIndex < 0) uniqueCandidates.add(candidate)
             else if (candidateQuality(candidate) > candidateQuality(uniqueCandidates[overlapIndex])) {
@@ -2418,16 +2520,23 @@ class ScreenTranslateService : Service() {
      * language-specific sentence terminator is reached. Bounds are estimated
      * from each sentence's text range, then unioned across wrapped lines.
      */
+
     private fun paragraphSentenceCandidates(
         lines: List<Text.Line>,
         japanese: Boolean,
-        fromJapaneseRecognizer: Boolean
+        fromJapaneseRecognizer: Boolean,
+        paragraphBounds: Rect,
+        paragraphText: String
     ): List<BlockItem> {
         val candidates = mutableListOf<BlockItem>()
         val currentText = StringBuilder()
         var currentBounds: Rect? = null
         var currentLineCount = 0
         var lastLineIndex = -1
+        val groupId = (if (japanese) "ja" else "en") + ":" +
+            paragraphBounds.left + ":" + paragraphBounds.top + ":" +
+            paragraphBounds.right + ":" + paragraphBounds.bottom + ":" +
+            paragraphText.hashCode()
 
         fun flushSentence() {
             val value = currentText.toString().trim()
@@ -2438,7 +2547,12 @@ class ScreenTranslateService : Service() {
                     text = value,
                     lineCount = currentLineCount.coerceAtLeast(1),
                     japaneseSource = japanese,
-                    fromJapaneseRecognizer = fromJapaneseRecognizer
+                    fromJapaneseRecognizer = fromJapaneseRecognizer,
+                    paragraphGroupId = groupId,
+                    paragraphBounds = Rect(paragraphBounds),
+                    paragraphSourceText = paragraphText,
+                    paragraphLineCount = lines.size,
+                    paragraphSequence = candidates.size
                 )
             }
             currentText.setLength(0)
@@ -2490,19 +2604,11 @@ class ScreenTranslateService : Service() {
         }
 
         flushSentence()
-        return candidates
+        val segmentCount = candidates.size
+        return candidates.mapIndexed { index, candidate ->
+            candidate.copy(paragraphSegmentCount = segmentCount, paragraphSequence = index)
+        }
     }
-
-    /**
-     * Long, naturally wrapped prose is kept as one translation unit. A list of
-     * short word-like rows is deliberately excluded so each entry stays separate.
-     */
-
-    /**
-     * Keep naturally wrapped prose together while leaving genuine vocabulary rows
-     * independent. Japanese and English use separate language cues because Japanese
-     * does not normally place spaces between words.
-     */
     private fun isLongParagraph(lines: List<Text.Line>, japanese: Boolean): Boolean {
         if (lines.isEmpty()) return false
         val text = lines.joinToString(if (japanese) "" else " ") { it.text.trim() }
@@ -3006,10 +3112,51 @@ class ScreenTranslateService : Service() {
         return intersectionArea.toFloat() / smallerArea.toFloat()
     }
 
-    /** Give every OCR text block its own Chinese paragraph label. */
+    /**
+     * Several network requests may belong to one visual paragraph. Keep those
+     * requests independent, but render their translated results in one text label
+     * so long Chinese sentences cannot collide with neighboring sentence labels.
+     */
+    private fun mergeParagraphDisplayItems(items: List<BlockItem>): List<BlockItem> {
+        val merged = items.filter { it.paragraphGroupId == null }.toMutableList()
+        val groups = items.filter { it.paragraphGroupId != null }
+            .groupBy { it.paragraphGroupId!! }
+
+        groups.values.forEach { rawGroup ->
+            val ordered = rawGroup.sortedBy { it.paragraphSequence }
+            val first = ordered.first()
+            val bounds = first.paragraphBounds ?: unionRect(ordered.map { it.bounds })
+                ?: return@forEach
+            val originalText = first.paragraphSourceText
+                ?: ordered.joinToString(if (first.japaneseSource) "" else " ") { it.text }
+            val targetText = ordered.joinToString("") { it.translated.trim() }
+                .trim()
+            if (targetText.isBlank()) return@forEach
+
+            merged += first.copy(
+                bounds = Rect(bounds),
+                text = originalText,
+                lineCount = first.paragraphLineCount ?: ordered.sumOf { it.lineCount },
+                translated = targetText,
+                paragraphComplete = ordered.size >= (first.paragraphSegmentCount ?: ordered.size)
+            )
+        }
+
+        return merged.sortedWith(compareBy<BlockItem> { it.bounds.top }.thenBy { it.bounds.left })
+    }
+
+    private fun unionRect(rectangles: List<Rect>): Rect? {
+        if (rectangles.isEmpty()) return null
+        return Rect(rectangles.first()).apply {
+            rectangles.drop(1).forEach { union(it) }
+        }
+    }
+
+    /** Give each independent OCR item or complete paragraph a stable label key. */
     private fun translationViewKey(item: BlockItem): String {
-        val bounds = item.bounds
         val language = if (item.japaneseSource) "ja" else "en"
+        item.paragraphGroupId?.let { return "$language:paragraph:$it" }
+        val bounds = item.bounds
         return language + ":" + bounds.left + ":" + bounds.top + ":" +
             bounds.right + ":" + bounds.bottom + ":" + item.text
     }
@@ -3046,15 +3193,15 @@ class ScreenTranslateService : Service() {
         items: List<BlockItem>,
         captureRegion: CaptureRegion
     ) {
+        val displayItems = mergeParagraphDisplayItems(items)
         if (screenWidth > screenHeight) {
             val output = frame?.output ?: run {
                 Log.w("ScreenTranslator", "Landscape render skipped: overlay output is missing")
                 return
             }
-            renderLandscapeTranslations(crop, items, output, captureRegion)
+            renderLandscapeTranslations(crop, displayItems, output, captureRegion)
         } else {
-            // Keep portrait rendering implementation unchanged.
-            renderPortraitTranslations(crop, items)
+            renderPortraitTranslations(crop, displayItems)
         }
     }
 
@@ -3178,24 +3325,31 @@ class ScreenTranslateService : Service() {
             var textSizeSp = (sourceLineHeight * 0.88f).coerceIn(9f, 18f)
             label.setTextSize(TypedValue.COMPLEX_UNIT_SP, textSizeSp)
 
-            val availableWidth = (output.width - bounds.left).coerceAtLeast(dp(48))
+            val groupedParagraph = item.paragraphGroupId != null
+            val availableWidth = if (groupedParagraph) {
+                min(
+                    bounds.width().coerceAtLeast(dp(48)),
+                    (output.width - bounds.left).coerceAtLeast(dp(48))
+                )
+            } else {
+                (output.width - bounds.left).coerceAtLeast(dp(48))
+            }
             label.maxWidth = availableWidth
             val params = (label.layoutParams as? FrameLayout.LayoutParams)
                 ?: FrameLayout.LayoutParams(
                     FrameLayout.LayoutParams.WRAP_CONTENT,
                     FrameLayout.LayoutParams.WRAP_CONTENT
                 )
-            params.width = FrameLayout.LayoutParams.WRAP_CONTENT
+            params.width = if (groupedParagraph) availableWidth else FrameLayout.LayoutParams.WRAP_CONTENT
             params.height = FrameLayout.LayoutParams.WRAP_CONTENT
             params.leftMargin = bounds.left
             params.gravity = Gravity.TOP or Gravity.START
 
-            // Translated Chinese can be taller than the source text box. Measure its
-            // actual wrapped height before placing it, then move bottom-edge labels up
-            // just enough to keep the full text and white background on the display.
+            // Grouped sentence requests share one paragraph label. Measure to the
+            // original paragraph width and preserve its source height once complete.
             val widthMeasureSpec = View.MeasureSpec.makeMeasureSpec(
                 availableWidth,
-                View.MeasureSpec.AT_MOST
+                if (groupedParagraph) View.MeasureSpec.EXACTLY else View.MeasureSpec.AT_MOST
             )
             val heightMeasureSpec = View.MeasureSpec.makeMeasureSpec(
                 output.height.coerceAtLeast(1),
@@ -3211,7 +3365,13 @@ class ScreenTranslateService : Service() {
                 if (textFitsVertically) break
                 textSizeSp -= 1f
             }
-            val lowestSafeTop = (output.height - measuredHeight).coerceAtLeast(0)
+            val finalHeight = if (groupedParagraph && item.paragraphComplete) {
+                max(measuredHeight, bounds.height())
+            } else {
+                measuredHeight
+            }
+            if (groupedParagraph) params.height = finalHeight
+            val lowestSafeTop = (output.height - finalHeight).coerceAtLeast(0)
             params.topMargin = bounds.top.coerceAtMost(lowestSafeTop)
             label.layoutParams = params
             output.bringChildToFront(label)
@@ -3288,20 +3448,47 @@ class ScreenTranslateService : Service() {
                 (sourceLineHeight * 0.88f).coerceIn(9f, 18f)
             )
 
-            // Keep short labels tight to their text; only long translations use the
-            // remaining frame width as a wrapping limit.
-            val availableWidth = (crop.width - bounds.left).coerceAtLeast(dp(48))
+            val groupedParagraph = item.paragraphGroupId != null
+            val availableWidth = if (groupedParagraph) {
+                min(
+                    bounds.width().coerceAtLeast(dp(48)),
+                    (crop.width - bounds.left).coerceAtLeast(dp(48))
+                )
+            } else {
+                (crop.width - bounds.left).coerceAtLeast(dp(48))
+            }
             label.maxWidth = availableWidth
             val params = (label.layoutParams as? FrameLayout.LayoutParams)
                 ?: FrameLayout.LayoutParams(
                     FrameLayout.LayoutParams.WRAP_CONTENT,
                     FrameLayout.LayoutParams.WRAP_CONTENT
                 )
-            params.width = FrameLayout.LayoutParams.WRAP_CONTENT
+            params.width = if (groupedParagraph) availableWidth else FrameLayout.LayoutParams.WRAP_CONTENT
             params.height = FrameLayout.LayoutParams.WRAP_CONTENT
             params.leftMargin = bounds.left
-            params.topMargin = bounds.top
             params.gravity = Gravity.TOP or Gravity.START
+
+            if (groupedParagraph) {
+                val widthMeasureSpec = View.MeasureSpec.makeMeasureSpec(
+                    availableWidth,
+                    View.MeasureSpec.EXACTLY
+                )
+                val heightMeasureSpec = View.MeasureSpec.makeMeasureSpec(
+                    crop.height.coerceAtLeast(1),
+                    View.MeasureSpec.AT_MOST
+                )
+                label.measure(widthMeasureSpec, heightMeasureSpec)
+                val measuredHeight = label.measuredHeight.coerceAtLeast(1)
+                params.height = if (item.paragraphComplete) {
+                    max(measuredHeight, bounds.height())
+                } else {
+                    measuredHeight
+                }
+                val safeTop = (crop.height - params.height).coerceAtLeast(0)
+                params.topMargin = bounds.top.coerceAtMost(safeTop)
+            } else {
+                params.topMargin = bounds.top
+            }
             label.layoutParams = params
             output.bringChildToFront(label)
         }
@@ -3609,7 +3796,14 @@ class ScreenTranslateService : Service() {
         val lineCount: Int,
         val translated: String = "",
         val japaneseSource: Boolean = false,
-        val fromJapaneseRecognizer: Boolean = false
+        val fromJapaneseRecognizer: Boolean = false,
+        val paragraphGroupId: String? = null,
+        val paragraphBounds: Rect? = null,
+        val paragraphSourceText: String? = null,
+        val paragraphLineCount: Int? = null,
+        val paragraphSequence: Int = 0,
+        val paragraphSegmentCount: Int? = null,
+        val paragraphComplete: Boolean = false
     )
 }
 
