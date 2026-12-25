@@ -44,6 +44,8 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewTreeObserver
+import android.view.WindowInsets
+import android.view.RoundedCorner
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.TextView
@@ -172,6 +174,9 @@ class ScreenTranslateService : Service() {
     private var pendingCaptureRunnable: Runnable? = null
     private var pendingCleanCaptureRunnable: Runnable? = null
     private var cleanCapturePending = false // Accessed only on main thread.
+    private var cleanCaptureReady = false // True after the hidden output has passed a draw traversal.
+    private var cleanCapturePreDrawObserver: ViewTreeObserver? = null
+    private var cleanCapturePreDrawListener: ViewTreeObserver.OnPreDrawListener? = null
     private var cleanCaptureOutput: FrameLayout? = null
     private var cleanCapturePreviousVisibility = View.VISIBLE
     private var cleanCaptureWatchdog: Runnable? = null // Accessed only on main thread.
@@ -182,6 +187,8 @@ class ScreenTranslateService : Service() {
 
     private var screenWidth = 0
     private var screenHeight = 0
+    // Insets reported by the actual display/window: system bars, cutout, gesture edges and rounded corners.
+    private val deviceSafeInsets = Rect()
     private var captureWidth = 0
     private var captureHeight = 0
     private var screenDensityDpi = 0
@@ -470,55 +477,79 @@ class ScreenTranslateService : Service() {
     }
 
     private fun calculateFrameGeometry(): FrameGeometry {
-        val landscape = screenWidth > screenHeight
+        if (screenWidth > screenHeight) {
+            val bounds = landscapeSafeBounds()
+            val safeWidth = bounds.width().coerceAtLeast(1)
+            val safeHeight = bounds.height().coerceAtLeast(1)
+            val minWidth = dp(190).coerceAtMost(safeWidth)
+            val minHeight = dp(150).coerceAtMost(safeHeight)
+            val width = (safeWidth * 0.84f).toInt().coerceIn(minWidth, safeWidth)
+            val height = (safeHeight * LANDSCAPE_FRAME_HEIGHT_FRACTION)
+                .toInt().coerceIn(minHeight, safeHeight)
+            val x = bounds.left + (safeWidth - width) / 2
+            val y = bounds.top + (safeHeight - height) / 2
+            return FrameGeometry(width, height, x, y)
+        }
+
+        // Preserve the original portrait geometry and margins.
         val safeWidth = (screenWidth - dp(32)).coerceAtLeast(1)
         val topInset = dp(44).coerceAtMost((screenHeight - 1).coerceAtLeast(0))
-        val bottomInset = frameBottomInset().coerceAtMost((screenHeight - 1).coerceAtLeast(0))
+        val bottomInset = dp(24).coerceAtMost((screenHeight - 1).coerceAtLeast(0))
         val safeHeight = (screenHeight - topInset - bottomInset).coerceAtLeast(1)
         val minWidth = dp(190).coerceAtMost(safeWidth)
         val minHeight = dp(150).coerceAtMost(safeHeight)
         val width = (screenWidth * 0.84f).toInt().coerceIn(minWidth, safeWidth)
-        val requestedHeight = if (landscape) {
-            (safeHeight * LANDSCAPE_FRAME_HEIGHT_FRACTION).toInt()
-        } else {
-            (screenHeight * 0.46f).toInt()
-        }
-        val height = requestedHeight.coerceIn(minHeight, safeHeight)
-        val x = if (landscape) {
-            ((screenWidth - width) / 2).coerceIn(0, (screenWidth - width).coerceAtLeast(0))
-        } else {
-            dp(20).coerceAtMost((screenWidth - width).coerceAtLeast(0))
-        }
+        val height = (screenHeight * 0.46f).toInt().coerceIn(minHeight, safeHeight)
+        val x = dp(20).coerceAtMost((screenWidth - width).coerceAtLeast(0))
         val maxY = (screenHeight - height - bottomInset).coerceAtLeast(topInset)
-        val y = if (landscape) {
-            ((screenHeight - height) / 2).coerceIn(topInset, maxY)
-        } else {
-            (screenHeight * 0.18f).toInt().coerceIn(topInset, maxY)
-        }
+        val y = (screenHeight * 0.18f).toInt().coerceIn(topInset, maxY)
         return FrameGeometry(width, height, x, y)
     }
 
     private fun updateOverlayForScreenGeometry(orientationChanged: Boolean) {
         val currentFrame = frame ?: return
         val params = currentFrame.params
-        val topInset = dp(44).coerceAtMost((screenHeight - 1).coerceAtLeast(0))
-        val bottomInset = frameBottomInset().coerceAtMost((screenHeight - 1).coerceAtLeast(0))
-        val safeWidth = (screenWidth - dp(32)).coerceAtLeast(1)
-        val safeHeight = (screenHeight - topInset - bottomInset).coerceAtLeast(1)
-        val minWidth = dp(190).coerceAtMost(safeWidth)
-        val minHeight = dp(150).coerceAtMost(safeHeight)
-        if (orientationChanged) {
-            val geometry = calculateFrameGeometry()
-            params.width = geometry.width
-            params.height = geometry.height
-            params.x = geometry.x
-            params.y = geometry.y
+        if (screenWidth > screenHeight) {
+            val bounds = landscapeSafeBounds()
+            val safeWidth = bounds.width().coerceAtLeast(1)
+            val safeHeight = bounds.height().coerceAtLeast(1)
+            val minWidth = dp(190).coerceAtMost(safeWidth)
+            val minHeight = dp(150).coerceAtMost(safeHeight)
+            if (orientationChanged) {
+                val geometry = calculateFrameGeometry()
+                params.width = geometry.width
+                params.height = geometry.height
+                params.x = geometry.x
+                params.y = geometry.y
+            } else {
+                params.width = params.width.coerceIn(minWidth, safeWidth)
+                params.height = params.height.coerceIn(minHeight, safeHeight)
+                val maxX = (bounds.right - params.width).coerceAtLeast(bounds.left)
+                val maxY = (bounds.bottom - params.height).coerceAtLeast(bounds.top)
+                params.x = params.x.coerceIn(bounds.left, maxX)
+                params.y = params.y.coerceIn(bounds.top, maxY)
+            }
         } else {
-            params.width = params.width.coerceIn(minWidth, safeWidth)
-            params.height = params.height.coerceIn(minHeight, safeHeight)
-            params.x = params.x.coerceIn(0, (screenWidth - params.width).coerceAtLeast(0))
-            val maxY = (screenHeight - params.height - bottomInset).coerceAtLeast(topInset)
-            params.y = params.y.coerceIn(topInset, maxY)
+            // Preserve the established portrait boundaries.
+            val topInset = dp(44).coerceAtMost((screenHeight - 1).coerceAtLeast(0))
+            val bottomInset = dp(24).coerceAtMost((screenHeight - 1).coerceAtLeast(0))
+            val safeWidth = (screenWidth - dp(32)).coerceAtLeast(1)
+            val safeHeight = (screenHeight - topInset - bottomInset).coerceAtLeast(1)
+            val minWidth = dp(190).coerceAtMost(safeWidth)
+            val minHeight = dp(150).coerceAtMost(safeHeight)
+            if (orientationChanged) {
+                val geometry = calculateFrameGeometry()
+                params.width = geometry.width
+                params.height = geometry.height
+                params.x = geometry.x
+                params.y = geometry.y
+            } else {
+                params.width = params.width.coerceIn(minWidth, safeWidth)
+                params.height = params.height.coerceIn(minHeight, safeHeight)
+                params.x = params.x.coerceIn(0, (screenWidth - params.width).coerceAtLeast(0))
+                val maxY = (screenHeight - params.height - bottomInset).coerceAtLeast(topInset)
+                params.y = params.y.coerceIn(topInset, maxY)
+            }
         }
         applyFrameLayerGeometry(currentFrame.contentSurface, params.width, params.height, params.x, params.y)
         applyFrameLayerGeometry(currentFrame.controlSurface, params.width, params.height, params.x, params.y)
@@ -526,8 +557,6 @@ class ScreenTranslateService : Service() {
         currentFrame.rootParams.height = screenHeight
         try {
             wm.updateViewLayout(currentFrame.root, currentFrame.rootParams)
-            // Wait for the rotated frame's child layout before reading its screen coordinates.
-            // postOnAnimation can run before traversal and leave the separate touch windows at old bounds.
             val moveView = headerOverlay ?: return
             val moveParams = moveHandleParams ?: return
             val resizeView = resizeOverlay ?: return
@@ -535,9 +564,94 @@ class ScreenTranslateService : Service() {
             syncGripWindowsAfterNextLayout(
                 currentFrame.controlSurface, moveView, moveParams, resizeView, resizeParams
             ) { }
+            currentFrame.root.post { currentFrame.root.requestApplyInsets() }
         } catch (error: Exception) {
             Log.e("ScreenTranslator", "Unable to reposition overlay after display rotation", error)
         }
+    }
+
+    /**
+     * Read the device's actual landscape-safe edges. System bars and cutouts protect
+     * reserved screen areas; gesture insets protect edge-swipe zones; rounded corners
+     * keep the frame inside the physical display's usable corner radius.
+     */
+    private fun updateDeviceSafeInsets(windowInsets: WindowInsets) {
+        val stable = windowInsets.getInsetsIgnoringVisibility(
+            WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()
+        )
+        val gestures = windowInsets.getInsets(
+            WindowInsets.Type.systemGestures() or WindowInsets.Type.mandatorySystemGestures()
+        )
+        var left = max(stable.left, gestures.left)
+        var top = max(stable.top, gestures.top)
+        var right = max(stable.right, gestures.right)
+        var bottom = max(stable.bottom, gestures.bottom)
+
+        fun includeRoundedCorner(position: Int) {
+            val corner = windowInsets.getRoundedCorner(position) ?: return
+            val point = corner.position
+            when (position) {
+                RoundedCorner.POSITION_TOP_LEFT -> {
+                    left = max(left, point.x)
+                    top = max(top, point.y)
+                }
+                RoundedCorner.POSITION_TOP_RIGHT -> {
+                    right = max(right, screenWidth - point.x)
+                    top = max(top, point.y)
+                }
+                RoundedCorner.POSITION_BOTTOM_LEFT -> {
+                    left = max(left, point.x)
+                    bottom = max(bottom, screenHeight - point.y)
+                }
+                RoundedCorner.POSITION_BOTTOM_RIGHT -> {
+                    right = max(right, screenWidth - point.x)
+                    bottom = max(bottom, screenHeight - point.y)
+                }
+            }
+        }
+        includeRoundedCorner(RoundedCorner.POSITION_TOP_LEFT)
+        includeRoundedCorner(RoundedCorner.POSITION_TOP_RIGHT)
+        includeRoundedCorner(RoundedCorner.POSITION_BOTTOM_LEFT)
+        includeRoundedCorner(RoundedCorner.POSITION_BOTTOM_RIGHT)
+
+        val next = Rect(
+            left.coerceIn(0, (screenWidth - 1).coerceAtLeast(0)),
+            top.coerceIn(0, (screenHeight - 1).coerceAtLeast(0)),
+            right.coerceIn(0, (screenWidth - 1).coerceAtLeast(0)),
+            bottom.coerceIn(0, (screenHeight - 1).coerceAtLeast(0))
+        )
+        if (next == deviceSafeInsets) return
+        deviceSafeInsets.set(next)
+        Log.i(
+            "ScreenTranslator",
+            "Device-safe display edges updated: left=$left top=$top right=$right bottom=$bottom"
+        )
+
+        // Re-clamp an existing landscape frame when the OS reports a new device boundary.
+        if (screenWidth > screenHeight && frame != null && !glassInteractionActive) {
+            if (!geometryAdjusting) beginGeometryAdjustment()
+            updateOverlayForScreenGeometry(orientationChanged = false)
+            scheduleGeometryAdjustmentFinish()
+        }
+    }
+
+    private fun landscapeSafeBounds(): Rect {
+        val width = screenWidth.coerceAtLeast(1)
+        val height = screenHeight.coerceAtLeast(1)
+        val left = deviceSafeInsets.left.coerceIn(0, width - 1)
+        val top = deviceSafeInsets.top.coerceIn(0, height - 1)
+        val right = (width - deviceSafeInsets.right).coerceIn(left + 1, width)
+        val bottom = (height - deviceSafeInsets.bottom).coerceIn(top + 1, height)
+        return Rect(left, top, right, bottom)
+    }
+
+    /** Safe rectangle for both move and resize gestures. */
+    private fun frameMovementBounds(): Rect {
+        if (screenWidth > screenHeight) return landscapeSafeBounds()
+        val top = dp(44).coerceAtMost((screenHeight - 1).coerceAtLeast(0))
+        val bottomInset = dp(24).coerceAtMost((screenHeight - 1).coerceAtLeast(0))
+        val bottom = (screenHeight - bottomInset).coerceAtLeast(top + 1)
+        return Rect(0, top, screenWidth.coerceAtLeast(1), bottom)
     }
 
     private fun scheduleGeometryAdjustmentFinish() {
@@ -588,9 +702,16 @@ class ScreenTranslateService : Service() {
             try { source.acquireLatestImage()?.close() } catch (_: Exception) { }
             return
         }
-        // Do not drain ImageReader while translation labels are temporarily hidden;
-        // the clean OCR frame is acquired by the scheduled capture callback.
-        if (cleanCapturePending) return
+        // When a clean frame is pending, consume the first projection frame after
+        // the hidden output has passed pre-draw, then restore labels immediately.
+        if (cleanCapturePending) {
+            if (cleanCaptureReady) {
+                pendingCleanCaptureRunnable?.run()
+            } else {
+                try { source.acquireLatestImage()?.close() } catch (_: Exception) { }
+            }
+            return
+        }
         if (glassInteractionActive || geometryAdjusting) {
             // The decoration is pixel-transparent; drain frames without OCR during gestures.
             try { source.acquireLatestImage()?.close() } catch (_: Exception) { }
@@ -671,7 +792,9 @@ class ScreenTranslateService : Service() {
                     // unobstructed source, while keeping the frame outline visible.
                     val output = activeFrame.output
                     val previousVisibility = output.visibility
+                    try { source.acquireLatestImage()?.close() } catch (_: Exception) { }
                     cleanCapturePending = true
+                    cleanCaptureReady = false
                     cleanCaptureOutput = output
                     cleanCapturePreviousVisibility = previousVisibility
                     output.visibility = View.INVISIBLE
@@ -684,10 +807,12 @@ class ScreenTranslateService : Service() {
                         if (!cleanCapturePending || cleanCaptureOutput !== output) return@Runnable
                         pendingCleanCaptureRunnable?.let { mainHandler.removeCallbacks(it) }
                         pendingCleanCaptureRunnable = null
+                        removeCleanCapturePreDrawListener()
                         output.visibility = previousVisibility
                         output.invalidate()
                         cleanCaptureOutput = null
                         cleanCapturePending = false
+                        cleanCaptureReady = false
                         cleanCaptureWatchdog = null
                         lastVisibleFrameHash = Long.MIN_VALUE
                         lastPixelHash = Long.MIN_VALUE
@@ -698,9 +823,11 @@ class ScreenTranslateService : Service() {
                     mainHandler.postDelayed(cleanWatchdog, CLEAN_CAPTURE_WATCHDOG_MS)
 
                     val captureWithoutTranslation = Runnable {
+                        if (!cleanCapturePending || !cleanCaptureReady) return@Runnable
                         pendingCleanCaptureRunnable = null
                         cleanCaptureWatchdog?.let { mainHandler.removeCallbacks(it) }
                         cleanCaptureWatchdog = null
+                        removeCleanCapturePreDrawListener()
                         val cleanImage = try { source.acquireLatestImage() } catch (error: Exception) {
                             Log.e("ScreenTranslator", "Unable to acquire clean OCR frame", error)
                             null
@@ -709,16 +836,17 @@ class ScreenTranslateService : Service() {
                         output.invalidate()
                         if (cleanCaptureOutput === output) cleanCaptureOutput = null
                         cleanCapturePending = false
+                        cleanCaptureReady = false
 
                         if (cleanImage == null) {
-                            Log.w("ScreenTranslator", "No clean OCR frame after hiding translation labels")
+                            Log.w("ScreenTranslator", "No clean OCR frame after hidden output was drawn")
                             scheduleCaptureRetry("正式截图帧获取失败")
                         } else {
                             processImage(cleanImage, settledRegion)
                         }
                     }
                     pendingCleanCaptureRunnable = captureWithoutTranslation
-                    mainHandler.postDelayed(captureWithoutTranslation, 64L)
+                    armCleanCaptureReadiness(output)
                 }
                 pendingCaptureRunnable = captureAfterSettling
                 mainHandler.postDelayed(captureAfterSettling, CAPTURE_DEBOUNCE_MS)
@@ -731,6 +859,10 @@ class ScreenTranslateService : Service() {
             setBackgroundColor(Color.TRANSPARENT)
             clipChildren = false
             clipToPadding = false
+            setOnApplyWindowInsetsListener { _, insets ->
+                updateDeviceSafeInsets(insets)
+                insets
+            }
         }
         val composeOwner = OverlayComposeOwner()
         root.setViewTreeLifecycleOwner(composeOwner)
@@ -886,6 +1018,10 @@ class ScreenTranslateService : Service() {
             wm.addView(root, rootParams)
             wm.addView(moveHandle, headerParams)
             wm.addView(resize, resizeParams)
+            root.post {
+                root.requestApplyInsets()
+                root.rootWindowInsets?.let { updateDeviceSafeInsets(it) }
+            }
             controlSurface.postOnAnimation {
                 syncGripWindowsToSurface(controlSurface, moveHandle, headerParams, resize, resizeParams)
             }
@@ -1108,17 +1244,57 @@ class ScreenTranslateService : Service() {
         updateHeaderStatus("$reason；稍后自动重试")
     }
 
+    private fun armCleanCaptureReadiness(output: FrameLayout) {
+        removeCleanCapturePreDrawListener()
+        val observer = output.viewTreeObserver
+        if (!observer.isAlive) {
+            output.postOnAnimation {
+                if (cleanCapturePending && cleanCaptureOutput === output) cleanCaptureReady = true
+            }
+            return
+        }
+
+        val listener = object : ViewTreeObserver.OnPreDrawListener {
+            override fun onPreDraw(): Boolean {
+                if (observer.isAlive) observer.removeOnPreDrawListener(this)
+                if (cleanCapturePreDrawListener === this) {
+                    cleanCapturePreDrawObserver = null
+                    cleanCapturePreDrawListener = null
+                }
+                if (cleanCapturePending && cleanCaptureOutput === output) {
+                    cleanCaptureReady = true
+                }
+                return true
+            }
+        }
+        cleanCapturePreDrawObserver = observer
+        cleanCapturePreDrawListener = listener
+        observer.addOnPreDrawListener(listener)
+    }
+
+    private fun removeCleanCapturePreDrawListener() {
+        val observer = cleanCapturePreDrawObserver
+        val listener = cleanCapturePreDrawListener
+        if (observer?.isAlive == true && listener != null) {
+            observer.removeOnPreDrawListener(listener)
+        }
+        cleanCapturePreDrawObserver = null
+        cleanCapturePreDrawListener = null
+    }
+
     private fun cancelPendingCleanCapture() {
         pendingCleanCaptureRunnable?.let { mainHandler.removeCallbacks(it) }
         pendingCleanCaptureRunnable = null
         cleanCaptureWatchdog?.let { mainHandler.removeCallbacks(it) }
         cleanCaptureWatchdog = null
+        removeCleanCapturePreDrawListener()
         cleanCaptureOutput?.let { output ->
             output.visibility = cleanCapturePreviousVisibility
             output.invalidate()
         }
         cleanCaptureOutput = null
         cleanCapturePending = false
+        cleanCaptureReady = false
     }
 
     private fun clearTranslationRetry() {
@@ -1255,11 +1431,11 @@ class ScreenTranslateService : Service() {
                         beginGeometryAdjustment()
                     }
                     if (dragging) {
-                        val maxX = (screenWidth - frameParams.width).coerceAtLeast(0)
-                        val minY = dp(44).coerceAtMost((screenHeight - frameParams.height).coerceAtLeast(0))
-                        val maxY = (screenHeight - frameParams.height - frameBottomInset()).coerceAtLeast(minY)
-                        val nextX = (startFrameX + dx).coerceIn(0, maxX)
-                        val nextY = (startFrameY + dy).coerceIn(minY, maxY)
+                        val bounds = frameMovementBounds()
+                        val maxX = (bounds.right - frameParams.width).coerceAtLeast(bounds.left)
+                        val maxY = (bounds.bottom - frameParams.height).coerceAtLeast(bounds.top)
+                        val nextX = (startFrameX + dx).coerceIn(bounds.left, maxX)
+                        val nextY = (startFrameY + dy).coerceIn(bounds.top, maxY)
                         appliedDx = nextX - startFrameX
                         appliedDy = nextY - startFrameY
                         // Border/control owns the drag; translation content mirrors it only.
@@ -1278,10 +1454,11 @@ class ScreenTranslateService : Service() {
                     animateSlimePress(handle, false)
                     glassInteractionActive = false
                     if (wasDragging) {
-                        frameParams.x = (startFrameX + appliedDx).coerceIn(0, (screenWidth - frameParams.width).coerceAtLeast(0))
-                        val minY = dp(44).coerceAtMost((screenHeight - frameParams.height).coerceAtLeast(0))
-                        val maxY = (screenHeight - frameParams.height - frameBottomInset()).coerceAtLeast(minY)
-                        frameParams.y = (startFrameY + appliedDy).coerceIn(minY, maxY)
+                        val bounds = frameMovementBounds()
+                        val maxX = (bounds.right - frameParams.width).coerceAtLeast(bounds.left)
+                        val maxY = (bounds.bottom - frameParams.height).coerceAtLeast(bounds.top)
+                        frameParams.x = (startFrameX + appliedDx).coerceIn(bounds.left, maxX)
+                        frameParams.y = (startFrameY + appliedDy).coerceIn(bounds.top, maxY)
                         applyFrameLayerGeometry(controlSurface, frameParams.width, frameParams.height, frameParams.x, frameParams.y, preservePreviewTransform = true)
                         applyFrameLayerGeometry(contentSurface, frameParams.width, frameParams.height, frameParams.x, frameParams.y, preservePreviewTransform = true)
                         syncGripWindowsAfterNextLayout(controlSurface, moveHandle, moveParams, resizeHandle, resizeParams) {
@@ -1349,10 +1526,11 @@ class ScreenTranslateService : Service() {
                         beginGeometryAdjustment()
                     }
                     if (dragging) {
-                        val availableWidth = (screenWidth - frameParams.x).coerceAtLeast(1)
+                        val bounds = frameMovementBounds()
+                        val availableWidth = (bounds.right - frameParams.x).coerceAtLeast(1)
                         val minWidth = dp(190).coerceAtMost(availableWidth)
                         previewW = (startW + dx).coerceIn(minWidth, availableWidth)
-                        val availableHeight = (screenHeight - frameParams.y - frameBottomInset()).coerceAtLeast(1)
+                        val availableHeight = (bounds.bottom - frameParams.y).coerceAtLeast(1)
                         val minHeight = dp(150).coerceAtMost(availableHeight)
                         previewH = (startH + dy).coerceIn(minHeight, availableHeight)
                         val scaleX = previewW.toFloat() / startW.coerceAtLeast(1)
@@ -2422,9 +2600,6 @@ class ScreenTranslateService : Service() {
             )
         }
     }
-
-    private fun frameBottomInset(): Int =
-        if (screenWidth > screenHeight) 0 else dp(24)
 
     private fun dp(value: Int): Int = (value * density).toInt()
 
