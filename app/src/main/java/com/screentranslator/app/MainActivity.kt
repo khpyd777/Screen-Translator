@@ -332,7 +332,7 @@ private fun TranslatorHome(activity: MainActivity) {
                         SectionTitle("在线翻译", "ONLINE TRANSLATION")
                         Spacer(Modifier.height(10.dp))
                         Text(
-                            "仅使用网络翻译服务，支持英文→中文与日文→中文。识别到新文字后并行请求，每个识别段落独立显示为中文译文块。",
+                            "仅使用网络翻译服务，支持英文→中文与日文→中文。识别到新文字后并行请求，每个识别段落独立显示为中文译文块。原文会发送给 Google Translate；主服务不可用时可能发送给 MyMemory。",
                             color = muted(),
                             fontSize = 11.sp,
                             lineHeight = 17.sp
@@ -612,7 +612,7 @@ private fun TranslatorHome(activity: MainActivity) {
                 }
 
                 Text(
-                    "SCREEN TRANSLATOR  ·  LIQUID GLASS  ·  V2.7.0",
+                    "SCREEN TRANSLATOR  ·  LIQUID GLASS  ·  V3.1.23",
                     modifier = Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 12.dp),
                     color = muted().copy(alpha = 0.65f),
                     fontSize = 8.sp,

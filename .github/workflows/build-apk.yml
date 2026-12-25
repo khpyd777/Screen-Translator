@@ -22,7 +22,6 @@ jobs:
       - name: Cancel superseded builds and clean old artifacts
         env:
           GH_TOKEN: ${{ github.token }}
-          KEEP_ARTIFACT_NAME: ScreenTranslator-v3.1.20-release-apk
         shell: bash
         run: |
           set -euo pipefail
@@ -35,16 +34,13 @@ jobs:
 
           echo "Listing Actions artifacts..."
           gh api --paginate "repos/$GITHUB_REPOSITORY/actions/artifacts?per_page=100" --jq '.artifacts[] | [.id, .name] | @tsv' > artifacts.tsv
-          awk -F '\t' -v keep="$KEEP_ARTIFACT_NAME" '
-            $2 == keep { print "Keeping latest successful fallback: " $2 " (" $1 ")" > "/dev/stderr"; next }
-            { print $1 }
-          ' artifacts.tsv > artifacts-to-delete.txt
+          cut -f1 artifacts.tsv > artifacts-to-delete.txt
           artifact_count=$(wc -l < artifacts-to-delete.txt | tr -d ' ')
           echo "Deleting $artifact_count old artifacts in parallel (8 workers)..."
           if [ "$artifact_count" -gt 0 ]; then
             xargs -r -n 1 -P 8 -I '{}' gh api --method DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/{}" < artifacts-to-delete.txt
           fi
-          echo "Cleanup complete: deleted=$artifact_count; latest successful fallback retained."
+          echo "Cleanup complete: deleted=$artifact_count; new build will publish the only current Actions artifact."
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
@@ -91,7 +87,7 @@ jobs:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: gradle --no-daemon assembleRelease
+        run: gradle --no-daemon testReleaseUnitTest assembleRelease
 
       - name: Publish signed APK as private release asset
         env:
@@ -100,21 +96,22 @@ jobs:
         run: |
           set -euo pipefail
           APK_PATH="app/build/outputs/apk/release/app-release.apk"
-          APK_ASSET="ScreenTranslator-v3.1.22.apk"
-          RELEASE_TAG="v3.1.22"
+          APK_ASSET="ScreenTranslator-v3.1.23.apk"
+          RELEASE_TAG="v3.1.23"
           if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$RELEASE_TAG" "$APK_PATH#$APK_ASSET" --clobber --repo "$GITHUB_REPOSITORY"
           else
             gh release create "$RELEASE_TAG" "$APK_PATH#$APK_ASSET" \
               --repo "$GITHUB_REPOSITORY" \
-              --title "Screen Translator v3.1.22" \
-              --notes "正式签名 APK。英文／日文段落译文合并显示；横屏采用全屏录制；新增后台运行保护入口。"
+              --title "Screen Translator v3.1.23" \
+              --notes "翻译流程可靠性更新：更密集的画面检测、完整文字候选分批处理、长文本分块翻译、英文标点判断修正、竖屏译文边界保护及通知入口修复。"
           fi
 
       - name: Upload permanently signed APK artifact
         uses: actions/upload-artifact@v4
         continue-on-error: true
         with:
-          name: ScreenTranslator-v3.1.22-release-apk
+          name: ScreenTranslator-v3.1.23-release-apk
           path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
+          retention-days: 1

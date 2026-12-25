@@ -29,22 +29,35 @@ class TranslatorEngine {
         val sourceText = text.trim()
         if (sourceText.isBlank()) return ""
 
-        val translated = withTimeoutOrNull(9_000L) {
-            try {
-                onlineTranslate(sourceText, if (japaneseSource) "ja" else "en")
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                Log.w("ScreenTranslator", "Online translation request failed", error)
-                null
-            }
-        }?.trim().orEmpty()
+        // Keep each piece within the limits of both online providers.
+        val chunks = TranslationTextUtils.splitForTranslation(
+            sourceText,
+            maxChars = 400,
+            japanese = japaneseSource
+        )
+        val translatedChunks = mutableListOf<String>()
+        for (chunk in chunks) {
+            if (closed.get()) throw CancellationException("在线翻译服务已关闭")
+            val requestText = chunk.trim()
+            if (requestText.isBlank()) continue
+            val translated = withTimeoutOrNull(9_000L) {
+                try {
+                    onlineTranslate(requestText, if (japaneseSource) "ja" else "en")
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    Log.w("ScreenTranslator", "Online translation request failed", error)
+                    null
+                }
+            }?.trim().orEmpty()
 
-        if (translated.isBlank() || translated.equals(sourceText, ignoreCase = true)) {
-            onStatus?.invoke("在线翻译暂未返回，请检查网络")
-            return ""
+            if (translated.isBlank() || translated.equals(requestText, ignoreCase = true)) {
+                onStatus?.invoke("在线翻译暂未完整返回，请检查网络")
+                return ""
+            }
+            translatedChunks += translated
         }
-        return translated
+        return translatedChunks.joinToString("")
     }
 
     private suspend fun onlineTranslate(text: String, source: String): String? =
@@ -71,9 +84,9 @@ class TranslatorEngine {
             }
         }
 
-    /** Public lightweight Google endpoint; longer OCR paragraphs are accepted up to 1,600 chars. */
+    /** Public lightweight Google endpoint; requests are pre-chunked to 400 characters. */
     private fun googleQuickTranslate(text: String, source: String): String? {
-        if (text.length > 1_600) return null
+        if (text.length > 400) return null
         val encoded = URLEncoder.encode(text, "UTF-8")
         val url = URL(
             "https://translate.googleapis.com/translate_a/single?client=gtx&sl=$source&tl=zh-CN&dt=t&q=$encoded"
@@ -103,7 +116,7 @@ class TranslatorEngine {
     }
 
     private fun myMemoryTranslate(text: String, source: String): String? {
-        if (text.length > 450) return null
+        if (text.length > 400) return null
         val encoded = URLEncoder.encode(text, "UTF-8")
         val pair = URLEncoder.encode("$source|zh-CN", "UTF-8")
         val url = URL("https://api.mymemory.translated.net/get?q=$encoded&langpair=$pair")

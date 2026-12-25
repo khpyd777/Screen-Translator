@@ -17,8 +17,8 @@ android {
         applicationId = "com.screentranslator.app"
         minSdk = 34
         targetSdk = 35
-        versionCode = 332
-        versionName = "3.1.22"
+        versionCode = 333
+        versionName = "3.1.23"
     }
     signingConfigs {
         create("release") {
@@ -58,4 +58,6 @@ dependencies {
 
     // Glasmio 0.1.7: Liquid Glass rendering, AGSL refraction and Compose controls.
     implementation("io.github.neoruaa.glasmio:glasmio-preference:0.1.7")
+
+    testImplementation("junit:junit:4.13.2")
 }

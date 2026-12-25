@@ -142,12 +142,12 @@ class ScreenTranslateService : Service() {
         // Sample lightly and wait for a short stable interval before OCR.
         private const val FRAME_INTERVAL_MS = 40L
         private const val LANDSCAPE_DEEP_SCAN_INTERVAL_MS = 2_000L
+        private const val PORTRAIT_DEEP_SCAN_INTERVAL_MS = 5_000L
+        private const val TRANSLATION_BATCH_SIZE = 32
         private const val CAPTURE_DEBOUNCE_MS = 120L
         private const val CLEAN_CAPTURE_WATCHDOG_MS = 2_000L
         private const val FRAME_COMPARE_WATCHDOG_MS = 4_000L
         private const val MAX_PARALLEL_TRANSLATIONS = 4
-        private const val MAX_BLOCKS_PER_FRAME = 32
-        private const val MAX_JAPANESE_SENTENCES_PER_FRAME = 32
         private const val PROCESSING_WATCHDOG_MS = 12_000L
         private val ENGLISH_SUBJECT_CUES = setOf(
             "i", "you", "he", "she", "it", "we", "they", "there", "this", "that",
@@ -242,6 +242,7 @@ class ScreenTranslateService : Service() {
     private var frameCompareWatchdog: Runnable? = null // Accessed only on main thread.
     private var lastCaptureAt = 0L
     private var lastLandscapeDeepScanAt = 0L
+    private var lastPortraitDeepScanAt = 0L
     @Volatile private var lastPixelHash = Long.MIN_VALUE
     private var lastVisibleFrameHash = Long.MIN_VALUE
     private val translationTextViews = mutableMapOf<String, TextView>()
@@ -299,14 +300,7 @@ class ScreenTranslateService : Service() {
             @Suppress("DEPRECATION")
             Notification.Builder(this)
         }
-        val openAppIntent = Intent(this, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or
-                Intent.FLAG_ACTIVITY_SINGLE_TOP
-        }
-        val openAppPendingIntent = PendingIntent.getActivity(
-            this, NOTIFICATION_ID, openAppIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
+        val openAppPendingIntent = createOpenAppPendingIntent()
         val notification = notificationBuilder
             .setSmallIcon(android.R.drawable.ic_menu_view)
             .setContentTitle("屏幕翻译器正在运行")
@@ -350,6 +344,7 @@ class ScreenTranslateService : Service() {
         captureWidth = screenWidth
         captureHeight = screenHeight
         lastLandscapeDeepScanAt = 0L
+        lastPortraitDeepScanAt = 0L
         screenDensityDpi = metrics.densityDpi
         density = metrics.density
         portraitTopLimit = dp(44)
@@ -447,6 +442,7 @@ class ScreenTranslateService : Service() {
         screenWidth = width
         screenHeight = height
         lastLandscapeDeepScanAt = 0L
+        lastPortraitDeepScanAt = 0L
 
         updateOverlayForScreenGeometry(orientationChanged)
         clearTranslationOverlay()
@@ -864,13 +860,21 @@ class ScreenTranslateService : Service() {
                 val forceLandscapeDeepScan = screenWidth > screenHeight &&
                     (lastLandscapeDeepScanAt == 0L ||
                         now - lastLandscapeDeepScanAt >= LANDSCAPE_DEEP_SCAN_INTERVAL_MS)
-                if (hash == lastVisibleFrameHash && !forceLandscapeDeepScan) return@withContext
+                val forcePortraitDeepScan = screenWidth <= screenHeight &&
+                    (lastPortraitDeepScanAt == 0L ||
+                        now - lastPortraitDeepScanAt >= PORTRAIT_DEEP_SCAN_INTERVAL_MS)
+                if (hash == lastVisibleFrameHash && !forceLandscapeDeepScan && !forcePortraitDeepScan) {
+                    return@withContext
+                }
                 lastVisibleFrameHash = hash
-                if (screenWidth > screenHeight && forceLandscapeDeepScan) {
+                if (forceLandscapeDeepScan) {
                     lastLandscapeDeepScanAt = now
-                    // Do not let the previous crop hash suppress a scheduled clean OCR pass.
                     lastPixelHash = Long.MIN_VALUE
                     Log.i("ScreenTranslator", "Landscape periodic deep scan triggered")
+                } else if (forcePortraitDeepScan) {
+                    lastPortraitDeepScanAt = now
+                    lastPixelHash = Long.MIN_VALUE
+                    Log.i("ScreenTranslator", "Portrait periodic deep scan triggered")
                 }
 
                 pendingCaptureRunnable?.let { mainHandler.removeCallbacks(it) }
@@ -1183,6 +1187,9 @@ class ScreenTranslateService : Service() {
                 .setSmallIcon(android.R.drawable.ic_menu_view)
                 .setContentTitle("屏幕翻译器正在运行")
                 .setContentText(message.take(90))
+                .setCategory(Notification.CATEGORY_SERVICE)
+                .setContentIntent(createOpenAppPendingIntent())
+                .setOnlyAlertOnce(true)
                 .setOngoing(true)
                 .build()
             getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification)
@@ -1965,28 +1972,8 @@ class ScreenTranslateService : Service() {
         return hash
     }
 
-    /** Cheap sampled hash: unchanged pages skip OCR entirely. */
-    private fun quickFrameHash(bitmap: Bitmap): Long {
-        val columns = 24
-        val rows = 24
-        val stepX = max(1, bitmap.width / columns)
-        val stepY = max(1, bitmap.height / rows)
-        var hash = 1125899906842597L
-        var y = stepY / 2
-        while (y < bitmap.height) {
-            var x = stepX / 2
-            while (x < bitmap.width) {
-                val pixel = bitmap.getPixel(x, y)
-                val quantized = ((Color.red(pixel) shr 4) shl 8) or
-                    ((Color.green(pixel) shr 4) shl 4) or
-                    (Color.blue(pixel) shr 4)
-                hash = hash * 31L + quantized
-                x += stepX
-            }
-            y += stepY
-        }
-        return hash
-    }
+    /** Dense sampled hash shared by both orientations: unchanged pages skip OCR. */
+    private fun quickFrameHash(bitmap: Bitmap): Long = quickLandscapeFrameHash(bitmap)
 
 
     private fun recognizeCrop(
@@ -2173,7 +2160,6 @@ class ScreenTranslateService : Service() {
         }
         val candidates = uniqueCandidates
             .sortedByDescending { candidateQuality(it) }
-            .take(if (selectedJapaneseSource) MAX_JAPANESE_SENTENCES_PER_FRAME else MAX_BLOCKS_PER_FRAME)
             .sortedWith(compareBy<BlockItem> { it.bounds.top }.thenBy { it.bounds.left })
 
         Log.i(
@@ -2195,9 +2181,14 @@ class ScreenTranslateService : Service() {
                 clearTranslationOverlay()
                 updateHeaderStatus("连续两次未识别到原文，已清除旧译文")
                 // A transient empty OCR result must not leave a static landscape screen blank.
-                if (screenWidth > screenHeight) {
-                    scheduleCaptureRetry("横屏未稳定识别到文字，正在重新扫描", 1_500L)
-                }
+                scheduleCaptureRetry(
+                    if (screenWidth > screenHeight) {
+                        "横屏连续未识别到文字，正在重新扫描"
+                    } else {
+                        "连续未识别到文字，正在重新扫描"
+                    },
+                    5_000L
+                )
             } else {
                 updateHeaderStatus(
                     if (screenWidth > screenHeight) {
@@ -2292,60 +2283,64 @@ class ScreenTranslateService : Service() {
         activeTranslationJob = scope.launch {
             val resultsChannel = Channel<Pair<BlockItem, Result<String>>>(Channel.UNLIMITED)
             val translatedItems = mutableListOf<BlockItem>()
-            val workers = missingItems.map { item ->
-                launch(Dispatchers.IO) {
-                    try {
-                        val activeEngine = engine ?: throw IllegalStateException("在线翻译引擎未初始化")
-                        val value = translationSlots.withPermit {
-                            activeEngine.translate(item.text, item.japaneseSource).trim()
-                        }
-                        resultsChannel.send(item to Result.success(value))
-                    } catch (error: Exception) {
-                        if (error is kotlinx.coroutines.CancellationException) throw error
-                        resultsChannel.send(item to Result.failure(error))
-                    }
-                }
-            }
 
             try {
-                repeat(missingItems.size) {
-                    val (item, result) = resultsChannel.receive()
-                    if (requestId != translationGeneration.get()) {
-                        workers.forEach { it.cancel() }
-                        return@launch
-                    }
-                    val value = result.getOrNull().orEmpty()
-                    if (value.isNotBlank() && !value.equals(item.text, ignoreCase = true)) {
-                        val key = (if (item.japaneseSource) "ja:" else "en:") + item.text
-                        translationCache[key] = value
-                        if (translationCache.size > 600) {
-                            translationCache.keys.firstOrNull()?.let { translationCache.remove(it) }
+                // Do not truncate OCR output. Process every candidate in bounded batches.
+                for (batch in missingItems.chunked(TRANSLATION_BATCH_SIZE)) {
+                    if (requestId != translationGeneration.get()) return@launch
+                    val workers = batch.map { item ->
+                        launch(Dispatchers.IO) {
+                            try {
+                                val activeEngine = engine ?: throw IllegalStateException("在线翻译引擎未初始化")
+                                val value = translationSlots.withPermit {
+                                    activeEngine.translate(item.text, item.japaneseSource).trim()
+                                }
+                                resultsChannel.send(item to Result.success(value))
+                            } catch (error: Exception) {
+                                if (error is kotlinx.coroutines.CancellationException) throw error
+                                resultsChannel.send(item to Result.failure(error))
+                            }
                         }
-                        translatedItems += item.copy(translated = value)
-
-                        // Render immediately as each network response arrives, without clearing
-                        // the previous stable label or waiting for the slowest paragraph.
-                        val visible = (cachedItems + translatedItems)
-                            .sortedWith(compareBy<BlockItem> { it.bounds.top }.thenBy { it.bounds.left })
-                        renderTranslations(crop, visible, captureRegion)
-                        updateHeaderStatus("在线翻译处理中 · 已显示 " + translatedItems.size + "/" + missingItems.size + " 段")
-                    } else {
-                        val reason = result.exceptionOrNull()?.message
-                        Log.w("ScreenTranslator", "Online paragraph translation returned no text", result.exceptionOrNull())
-                        updateHeaderStatus(
-                            if (reason.isNullOrBlank()) "在线翻译处理中 · 有一段暂未返回" else "在线请求失败：" + reason.take(54)
-                        )
                     }
-                }
-                workers.joinAll()
-                if (requestId != translationGeneration.get()) return@launch
 
+                    repeat(batch.size) {
+                        val (item, result) = resultsChannel.receive()
+                        if (requestId != translationGeneration.get()) {
+                            workers.forEach { it.cancel() }
+                            return@launch
+                        }
+                        val value = result.getOrNull().orEmpty()
+                        if (value.isNotBlank() && !value.equals(item.text, ignoreCase = true)) {
+                            val key = (if (item.japaneseSource) "ja:" else "en:") + item.text
+                            translationCache[key] = value
+                            if (translationCache.size > 600) {
+                                translationCache.keys.firstOrNull()?.let { translationCache.remove(it) }
+                            }
+                            translatedItems += item.copy(translated = value)
+                            val visible = (cachedItems + translatedItems)
+                                .sortedWith(compareBy<BlockItem> { it.bounds.top }.thenBy { it.bounds.left })
+                            renderTranslations(crop, visible, captureRegion)
+                            updateHeaderStatus(
+                                "在线翻译处理中 · 已显示 " +
+                                    (cachedItems.size + translatedItems.size) + "/" + candidates.size + " 段"
+                            )
+                        } else {
+                            val reason = result.exceptionOrNull()?.message
+                            Log.w("ScreenTranslator", "Online paragraph translation returned no text", result.exceptionOrNull())
+                            updateHeaderStatus(
+                                if (reason.isNullOrBlank()) "在线翻译处理中 · 有一段暂未返回"
+                                else "在线请求失败：" + reason.take(54)
+                            )
+                        }
+                    }
+                    workers.joinAll()
+                }
+
+                if (requestId != translationGeneration.get()) return@launch
                 val allTranslated = (cachedItems + translatedItems)
                     .sortedWith(compareBy<BlockItem> { it.bounds.top }.thenBy { it.bounds.left })
                 val missingCount = (candidates.size - allTranslated.size).coerceAtLeast(0)
-                if (allTranslated.isNotEmpty()) {
-                    renderTranslations(crop, allTranslated, captureRegion)
-                }
+                if (allTranslated.isNotEmpty()) renderTranslations(crop, allTranslated, captureRegion)
 
                 if (missingCount == 0) {
                     clearTranslationRetry()
@@ -2356,11 +2351,8 @@ class ScreenTranslateService : Service() {
                         "Online translation incomplete: $missingCount of ${candidates.size} blocks still missing"
                     )
                     scheduleTranslationRetry(
-                        if (allTranslated.isEmpty()) {
-                            "在线翻译暂时没有返回译文"
-                        } else {
-                            "还有 $missingCount 段译文未返回"
-                        }
+                        if (allTranslated.isEmpty()) "在线翻译暂时没有返回译文"
+                        else "还有 $missingCount 段译文未返回"
                     )
                 }
             } catch (error: Exception) {
@@ -2541,14 +2533,16 @@ class ScreenTranslateService : Service() {
     private fun isSingleWrappedSentence(lines: List<Text.Line>, japanese: Boolean): Boolean {
         if (lines.size < 2) return false
         val text = lines.joinToString(if (japanese) "" else " ") { it.text.trim() }
-        val terminatorCount = text.count {
-            if (japanese) isJapaneseSentenceTerminator(it) else isEnglishSentenceTerminator(it)
+        val terminatorCount = if (japanese) {
+            text.count(::isJapaneseSentenceTerminator)
+        } else {
+            TranslationTextUtils.countEnglishSentenceTerminators(text)
         }
         val lastCharacter = lines.last().text.trim().lastOrNull() ?: return false
         val endsWithTerminator = if (japanese) {
             isJapaneseSentenceTerminator(lastCharacter)
         } else {
-            isEnglishSentenceTerminator(lastCharacter)
+            TranslationTextUtils.isEnglishSentenceTerminatorAt(text, text.lastIndex)
         }
         return terminatorCount == 1 && endsWithTerminator
     }
@@ -2565,7 +2559,7 @@ class ScreenTranslateService : Service() {
     private fun isLikelyShortEnglishSentence(lines: List<Text.Line>): Boolean {
         if (lines.size !in 2..8) return false
         val text = lines.joinToString(" ") { it.text.trim() }
-        if (text.count(::isEnglishSentenceTerminator) > 1) return false
+        if (TranslationTextUtils.countEnglishSentenceTerminators(text) > 1) return false
         return isLikelyEnglishSentenceText(text)
     }
 
@@ -2649,7 +2643,7 @@ class ScreenTranslateService : Service() {
                 .findAll(value)
                 .count()
             meaningful in 1..18 && wordCount in 1..3 &&
-                value.none(::isEnglishSentenceTerminator)
+                !TranslationTextUtils.hasEnglishSentenceTerminator(value)
         }
     }
 
@@ -2725,7 +2719,7 @@ class ScreenTranslateService : Service() {
         val elements = line.elements.filter {
             it.text.isNotBlank() && it.boundingBox != null
         }
-        val hasSentenceEnd = lineText.any(::isEnglishSentenceTerminator)
+        val hasSentenceEnd = TranslationTextUtils.hasEnglishSentenceTerminator(lineText)
         // Ordinary spacing inside short sentences must not split every OCR word.
         if (!hasSentenceEnd && elements.size in 2..16 &&
             !isLikelyEnglishSentenceText(lineText) &&
@@ -2772,24 +2766,8 @@ class ScreenTranslateService : Service() {
         }
     }
 
-    private fun splitEnglishTextByPunctuation(text: String): List<Triple<String, Int, Int>> {
-        val result = mutableListOf<Triple<String, Int, Int>>()
-        var start = 0
-        text.forEachIndexed { index, char ->
-            if (isEnglishSentenceTerminator(char)) {
-                val end = index + 1
-                val part = text.substring(start, end).trim()
-                if (part.isNotBlank()) result += Triple(part, start, end)
-                start = end
-            }
-        }
-        if (start < text.length) {
-            val part = text.substring(start).trim()
-            if (part.isNotBlank()) result += Triple(part, start, text.length)
-        }
-        if (result.isEmpty() && text.isNotBlank()) result += Triple(text, 0, text.length)
-        return result
-    }
+    private fun splitEnglishTextByPunctuation(text: String): List<Triple<String, Int, Int>> =
+        TranslationTextUtils.splitEnglishTextByPunctuation(text)
 
     /**
      * Detect larger visual spaces between OCR elements. Ordinary word spaces stay
@@ -3378,27 +3356,33 @@ class ScreenTranslateService : Service() {
             params.leftMargin = bounds.left
             params.gravity = Gravity.TOP or Gravity.START
 
-            if (groupedParagraph) {
-                val widthMeasureSpec = View.MeasureSpec.makeMeasureSpec(
-                    availableWidth,
-                    View.MeasureSpec.EXACTLY
-                )
-                val heightMeasureSpec = View.MeasureSpec.makeMeasureSpec(
-                    crop.height.coerceAtLeast(1),
-                    View.MeasureSpec.AT_MOST
-                )
+            val widthMeasureSpec = View.MeasureSpec.makeMeasureSpec(
+                availableWidth,
+                if (groupedParagraph) View.MeasureSpec.EXACTLY else View.MeasureSpec.AT_MOST
+            )
+            val heightMeasureSpec = View.MeasureSpec.makeMeasureSpec(
+                crop.height.coerceAtLeast(1),
+                View.MeasureSpec.AT_MOST
+            )
+            var measuredHeight = 1
+            var textSizeSp = (sourceLineHeight * 0.88f).coerceIn(9f, 18f)
+            while (textSizeSp >= 8f) {
+                label.setTextSize(TypedValue.COMPLEX_UNIT_SP, textSizeSp)
                 label.measure(widthMeasureSpec, heightMeasureSpec)
-                val measuredHeight = label.measuredHeight.coerceAtLeast(1)
-                params.height = if (item.paragraphComplete) {
-                    max(measuredHeight, bounds.height())
-                } else {
-                    measuredHeight
-                }
-                val safeTop = (crop.height - params.height).coerceAtLeast(0)
-                params.topMargin = bounds.top.coerceAtMost(safeTop)
-            } else {
-                params.topMargin = bounds.top
+                measuredHeight = label.measuredHeight.coerceAtLeast(1)
+                val textFitsVertically =
+                    (label.measuredHeightAndState and View.MEASURED_STATE_TOO_SMALL) == 0
+                if (textFitsVertically) break
+                textSizeSp -= 1f
             }
+            val finalHeight = if (groupedParagraph && item.paragraphComplete) {
+                max(measuredHeight, bounds.height())
+            } else {
+                measuredHeight
+            }
+            if (groupedParagraph) params.height = finalHeight
+            val safeTop = (crop.height - finalHeight).coerceAtLeast(0)
+            params.topMargin = bounds.top.coerceAtMost(safeTop)
             label.layoutParams = params
             output.bringChildToFront(label)
         }
@@ -3597,6 +3581,19 @@ class ScreenTranslateService : Service() {
         } finally {
             padded.recycle()
         }
+    }
+
+    private fun createOpenAppPendingIntent(): PendingIntent {
+        val openAppIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP
+        }
+        return PendingIntent.getActivity(
+            this,
+            NOTIFICATION_ID,
+            openAppIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
     }
 
     private fun createChannel() {
