@@ -38,13 +38,14 @@ class TranslatorEngine {
         .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
         .connectTimeout(1_500, TimeUnit.MILLISECONDS)
         .readTimeout(1_800, TimeUnit.MILLISECONDS)
-        .callTimeout(REQUEST_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        .callTimeout(3_300, TimeUnit.MILLISECONDS)
         .retryOnConnectionFailure(true)
         .build()
     // Shares the same dispatcher and connection pool, but preserves MyMemory's
     // original 1.2s connect timeout (Google keeps its original 1.5s timeout).
     private val myMemoryHttpClient = httpClient.newBuilder()
         .connectTimeout(1_200, TimeUnit.MILLISECONDS)
+        .callTimeout(3_000, TimeUnit.MILLISECONDS)
         .build()
 
     @Volatile
