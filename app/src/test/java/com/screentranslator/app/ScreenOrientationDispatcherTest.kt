@@ -70,5 +70,6 @@ class ScreenOrientationDispatcherTest {
         val nonRotatedSnapshot = rotatedSnapshot.copy(displayRotation = 0)
         assertFalse(ScreenOrientationDispatcher.isCaptureBufferReady(nonRotatedSnapshot, 640, 1280))
         assertTrue(ScreenOrientationDispatcher.isCaptureBufferReady(nonRotatedSnapshot, 1280, 640))
+        assertFalse(ScreenOrientationDispatcher.isCaptureBufferReady(nonRotatedSnapshot, 800, 800))
     }
 }
