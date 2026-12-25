@@ -96,6 +96,76 @@ class TranslationTextUtilsTest {
     }
 
     @Test
+    fun fullScreenLayoutRecognizesLongMultiLineEnglishParagraphs() {
+        val paragraph = "Anna was walking while she was playing on her mobile phone and suddenly it fell on the ground."
+        assertTrue(TranslationTextUtils.isParagraphLayout(paragraph, 3, japanese = false))
+        assertTrue(
+            TranslationTextUtils.isParagraphLayout(
+                paragraph,
+                3,
+                japanese = false,
+                lineTexts = listOf(
+                    "Anna was walking while she",
+                    "was playing on her mobile phone",
+                    "and suddenly it fell on the ground"
+                )
+            )
+        )
+    }
+
+    @Test
+    fun fullScreenLayoutKeepsShortMultiLineMenuTitleAndSingleWordsSeparate() {
+        assertFalse(
+            TranslationTextUtils.isParagraphLayout("STELLAR OVERDRIVE", 2, japanese = false)
+        )
+        assertFalse(
+            TranslationTextUtils.isParagraphLayout("START", 1, japanese = false)
+        )
+        assertFalse(
+            TranslationTextUtils.isParagraphLayout("OPTIONS DIGICAM REPLAY CREDITS", 1, japanese = false)
+        )
+        assertFalse(
+            TranslationTextUtils.isParagraphLayout(
+                "OPTIONS DIGICAM REPLAY CREDITS",
+                4,
+                japanese = false,
+                lineTexts = listOf("OPTIONS", "DIGICAM", "REPLAY", "CREDITS")
+            )
+        )
+    }
+
+    @Test
+    fun fullScreenLayoutRecognizesLongMultiLineJapaneseParagraphs() {
+        val paragraph = "彼女は携帯電話を見ながら歩いていて、突然携帯電話を地面に落としてしまいました。"
+        assertTrue(TranslationTextUtils.isParagraphLayout(paragraph, 2, japanese = true))
+        assertTrue(
+            TranslationTextUtils.isParagraphLayout(
+                paragraph,
+                2,
+                japanese = true,
+                lineTexts = listOf(
+                    "彼女は携帯電話を見ながら歩いていて",
+                    "突然携帯電話を地面に落としてしまいました"
+                )
+            )
+        )
+    }
+
+    @Test
+    fun paragraphContextMatchesCroppedPartButRejectsShortMenuLabels() {
+        val full = "Anna was walking while she was playing on her mobile phone and suddenly it fell."
+        assertTrue(
+            TranslationTextUtils.matchesParagraphContext(
+                "Anna was walking while she was playing",
+                full
+            )
+        )
+        assertFalse(
+            TranslationTextUtils.matchesParagraphContext("START", full)
+        )
+    }
+
+    @Test
     fun translationCacheKeyNormalizesWhitespaceButKeepsLanguageAndCaseSeparate() {
         assertEquals(
             TranslationTextUtils.translationCacheKey("  Hello\n world  ", false),

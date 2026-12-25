@@ -243,6 +243,10 @@ class ScreenTranslateService : Service() {
     private var lastTranslationContentSignature: String? = null
     private var latestTranslationCandidates: List<BlockItem> = emptyList()
     private var latestTranslationCaptureRegion: CaptureRegion? = null
+    // Full-screen OCR is an auxiliary layout pass, cached by cropped source text identity.
+    private var lastCropOcrSourceSignature: String? = null
+    private var lastFullScreenAnalysisSourceSignature: String? = null
+    private var latestFullScreenLayoutHints: List<FullScreenLayoutHint> = emptyList()
     private var activeTranslationSignature: String? = null
     private var emptyCandidateRounds = 0
     private var emptyCandidateRecheck: Runnable? = null
@@ -1966,8 +1970,15 @@ class ScreenTranslateService : Service() {
         mainHandler.postDelayed(watchdog, PROCESSING_WATCHDOG_MS)
         scope.launch(Dispatchers.Default) {
             var crop: Bitmap? = null
+            var fullScreenCapture: FullScreenOcrCapture? = null
             var processedRegion = region
             try {
+                fullScreenCapture = try {
+                    imageToFullScreenOcrCapture(image, region)
+                } catch (error: Exception) {
+                    Log.w("ScreenTranslator", "Unable to snapshot full screen for layout OCR; cropped OCR will continue", error)
+                    null
+                }
                 if (landscapeFullFrame) {
                     val captured = imageToLandscapeCapture(image, region)
                     crop = captured.first
@@ -1994,6 +2005,7 @@ class ScreenTranslateService : Service() {
                         "${processedRegion.orientationSnapshot?.geometryGeneration}"
                 )
                 cropped.recycle()
+                recycleFullScreenCapture(fullScreenCapture)
                 finishProcessing(cropped, generation)
                 scheduleCaptureRetry("处理期间屏幕方向发生变化", 450L)
                 return@launch
@@ -2002,6 +2014,7 @@ class ScreenTranslateService : Service() {
                 val dimensions = cropped?.let { "${it.width}x${it.height}" } ?: "null"
                 Log.w("ScreenTranslator", "Captured image is unusable: $dimensions")
                 cropped?.recycle()
+                recycleFullScreenCapture(fullScreenCapture)
                 finishProcessing(cropped, generation)
                 scheduleCaptureRetry("截图区域无效，请检查自由框位置或大小")
                 return@launch
@@ -2017,6 +2030,7 @@ class ScreenTranslateService : Service() {
                 quickFrameHash(cropped)
             }
             if (pixelHash == lastPixelHash) {
+                recycleFullScreenCapture(fullScreenCapture)
                 finishProcessing(cropped, generation)
                 return@launch
             }
@@ -2025,8 +2039,12 @@ class ScreenTranslateService : Service() {
                 if (landscapeFullFrame) "横屏框内截图已获取，正在识别文字" else "正在识别文字"
             )
             withContext(Dispatchers.Main.immediate) {
-                if (processingGeneration.get() == generation) recognizeCrop(cropped, generation, processedRegion)
-                else finishProcessing(cropped, generation)
+                if (processingGeneration.get() == generation) {
+                    recognizeCrop(cropped, fullScreenCapture, generation, processedRegion)
+                } else {
+                    recycleFullScreenCapture(fullScreenCapture)
+                    finishProcessing(cropped, generation)
+                }
             }
         }
     }
@@ -2087,17 +2105,20 @@ class ScreenTranslateService : Service() {
 
     private fun recognizeCrop(
         crop: Bitmap,
+        fullScreenCapture: FullScreenOcrCapture?,
         generation: Long,
         captureRegion: CaptureRegion
     ) {
         if (processingGeneration.get() != generation) {
+            recycleFullScreenCapture(fullScreenCapture)
             finishProcessing(crop, generation)
             return
         }
-        // Portrait and landscape use the same single-pass OCR and shared translation pipeline.
-        // Landscape keeps only its required screenshot orientation/crop and coordinate mapping.
+        // Crop OCR remains the source of translatable text. The full-screen recognizer
+        // runs only after this text signature changes, and contributes layout hints only.
         val recognizer = if (selectedJapaneseSource) japaneseRecognizer else latinRecognizer
         if (recognizer == null) {
+            recycleFullScreenCapture(fullScreenCapture)
             updateHeaderStatus("OCR 引擎未初始化")
             lastVisibleFrameHash = Long.MIN_VALUE
             lastPixelHash = Long.MIN_VALUE
@@ -2107,6 +2128,7 @@ class ScreenTranslateService : Service() {
         val input = try {
             InputImage.fromBitmap(crop, 0)
         } catch (error: Exception) {
+            recycleFullScreenCapture(fullScreenCapture)
             Log.e("ScreenTranslator", "Cannot create ML Kit input image", error)
             updateHeaderStatus("图像转换失败")
             lastVisibleFrameHash = Long.MIN_VALUE
@@ -2121,6 +2143,7 @@ class ScreenTranslateService : Service() {
             null
         }
         if (task == null) {
+            recycleFullScreenCapture(fullScreenCapture)
             updateHeaderStatus("OCR 模型无法启动")
             lastVisibleFrameHash = Long.MIN_VALUE
             lastPixelHash = Long.MIN_VALUE
@@ -2129,10 +2152,12 @@ class ScreenTranslateService : Service() {
         }
         task.addOnCompleteListener { completed ->
             if (processingGeneration.get() != generation) {
+                recycleFullScreenCapture(fullScreenCapture)
                 finishProcessing(crop, generation)
                 return@addOnCompleteListener
             }
             if (!completed.isSuccessful) {
+                recycleFullScreenCapture(fullScreenCapture)
                 Log.w("ScreenTranslator", "Selected OCR recognizer failed", completed.exception)
                 updateHeaderStatus(if (selectedJapaneseSource) "日文识别失败，稍后重试" else "英文识别失败，稍后重试")
                 lastVisibleFrameHash = Long.MIN_VALUE
@@ -2140,15 +2165,143 @@ class ScreenTranslateService : Service() {
                 finishProcessing(crop, generation)
                 return@addOnCompleteListener
             }
+
             val result = completed.result
+            val sourceSignature = TranslationTextUtils.recognitionContentSignature(
+                listOf(result.text to selectedJapaneseSource)
+            )
             Log.i(
                 "ScreenTranslator",
-                "OCR completed; blocks=${result.textBlocks.size} " +
+                "Crop OCR completed; blocks=${result.textBlocks.size} " +
                     "lines=${result.textBlocks.sumOf { it.lines.size }} japanese=$selectedJapaneseSource"
             )
-            translateBlocks(crop, listOf(result to selectedJapaneseSource), generation, captureRegion)
+
+            if (sourceSignature.isBlank()) {
+                recycleFullScreenCapture(fullScreenCapture)
+                translateBlocks(
+                    crop, listOf(result to selectedJapaneseSource),
+                    latestFullScreenLayoutHints, generation, captureRegion
+                )
+                return@addOnCompleteListener
+            }
+
+            if (sourceSignature != lastCropOcrSourceSignature) {
+                // Invalidate the previous page immediately, before the auxiliary full-screen
+                // analysis starts, so an old network response cannot repaint stale text.
+                lastCropOcrSourceSignature = sourceSignature
+                clearTranslationRetry()
+                translationGeneration.incrementAndGet()
+                activeTranslationJob?.cancel()
+                activeTranslationJob = null
+                activeTranslationSignature = null
+                clearTranslationOverlay()
+                updateHeaderStatus("框内原文内容变化 · 已清除旧译文")
+            }
+
+            if (sourceSignature == lastFullScreenAnalysisSourceSignature) {
+                // Same source text at a new position: reuse the prior full-screen layout analysis.
+                recycleFullScreenCapture(fullScreenCapture)
+                translateBlocks(
+                    crop, listOf(result to selectedJapaneseSource),
+                    latestFullScreenLayoutHints, generation, captureRegion
+                )
+                return@addOnCompleteListener
+            }
+
+            if (fullScreenCapture == null) {
+                // The full-screen snapshot was unavailable. Record this one attempt and fall
+                // back to the existing crop segmentation until the source text changes again.
+                lastFullScreenAnalysisSourceSignature = sourceSignature
+                latestFullScreenLayoutHints = emptyList()
+                translateBlocks(
+                    crop, listOf(result to selectedJapaneseSource),
+                    emptyList(), generation, captureRegion
+                )
+                return@addOnCompleteListener
+            }
+
+            updateHeaderStatus("原文内容变化 · 正在进行一次全屏段落结构分析")
+            val fullScreenInput = try {
+                InputImage.fromBitmap(
+                    fullScreenCapture.bitmap,
+                    fullScreenCapture.rotationDegrees
+                )
+            } catch (error: Exception) {
+                recycleFullScreenCapture(fullScreenCapture)
+                Log.w("ScreenTranslator", "Cannot create full-screen OCR input; using cropped OCR layout", error)
+                lastFullScreenAnalysisSourceSignature = sourceSignature
+                latestFullScreenLayoutHints = emptyList()
+                translateBlocks(
+                    crop, listOf(result to selectedJapaneseSource),
+                    emptyList(), generation, captureRegion
+                )
+                return@addOnCompleteListener
+            }
+            val fullScreenTask = try {
+                recognizer.process(fullScreenInput)
+            } catch (error: Exception) {
+                Log.w("ScreenTranslator", "Full-screen layout OCR could not start", error)
+                null
+            }
+
+            if (fullScreenTask == null) {
+                recycleFullScreenCapture(fullScreenCapture)
+                lastFullScreenAnalysisSourceSignature = sourceSignature
+                latestFullScreenLayoutHints = emptyList()
+                translateBlocks(
+                    crop, listOf(result to selectedJapaneseSource),
+                    emptyList(), generation, captureRegion
+                )
+                return@addOnCompleteListener
+            }
+
+            fullScreenTask.addOnCompleteListener { fullScreenCompleted ->
+                recycleFullScreenCapture(fullScreenCapture)
+                if (processingGeneration.get() != generation) {
+                    finishProcessing(crop, generation)
+                    return@addOnCompleteListener
+                }
+
+                lastFullScreenAnalysisSourceSignature = sourceSignature
+                latestFullScreenLayoutHints = if (fullScreenCompleted.isSuccessful) {
+                    buildFullScreenLayoutHints(fullScreenCompleted.result)
+                } else {
+                    Log.w(
+                        "ScreenTranslator",
+                        "Full-screen structure OCR failed; using cropped OCR segmentation",
+                        fullScreenCompleted.exception
+                    )
+                    emptyList()
+                }
+                Log.i(
+                    "ScreenTranslator",
+                    "Full-screen layout OCR completed; paragraphHints=${latestFullScreenLayoutHints.size}"
+                )
+                translateBlocks(
+                    crop, listOf(result to selectedJapaneseSource),
+                    latestFullScreenLayoutHints, generation, captureRegion
+                )
+            }
         }
     }
+
+    private fun buildFullScreenLayoutHints(result: Text): List<FullScreenLayoutHint> =
+        result.textBlocks.flatMap { block ->
+            paragraphLineGroups(block.lines).mapNotNull { lines ->
+                val text = lines.joinToString(
+                    separator = if (selectedJapaneseSource) "" else " "
+                ) { it.text.trim() }.trim()
+                val lineTexts = lines.map { it.text.trim() }
+                if (TranslationTextUtils.isParagraphLayout(
+                        text, lines.size, selectedJapaneseSource, lineTexts
+                    )
+                ) {
+                    FullScreenLayoutHint(text, lines.size, lineTexts)
+                } else {
+                    null
+                }
+            }
+        }
     private fun landscapeFrameBoundsInBitmap(
         captureRegion: CaptureRegion,
         bitmapWidth: Int,
@@ -2205,6 +2358,7 @@ class ScreenTranslateService : Service() {
     private fun translateBlocks(
         crop: Bitmap,
         results: List<Pair<Text, Boolean>>,
+        fullScreenLayoutHints: List<FullScreenLayoutHint>,
         generation: Long,
         captureRegion: CaptureRegion
     ) {
@@ -2224,6 +2378,11 @@ class ScreenTranslateService : Service() {
                     ) { it.text.trim() }.trim()
                     val paragraphBounds = unionLineBounds(paragraphLines)
                         ?: return@paragraphLoop emptyList()
+                    val fullScreenConfirmedParagraph = fullScreenLayoutHints.any { hint ->
+                        TranslationTextUtils.isParagraphLayout(
+                            hint.text, hint.lineCount, selectedJapaneseSource, hint.lineTexts
+                        ) && TranslationTextUtils.matchesParagraphContext(paragraphText, hint.text)
+                    }
                     val keepAsParagraph = isLongParagraph(paragraphLines, selectedJapaneseSource)
                     val languageSpecificWrappedSentence = if (selectedJapaneseSource) {
                         isLikelyJapaneseWrappedSentence(paragraphLines)
@@ -2234,7 +2393,19 @@ class ScreenTranslateService : Service() {
                         paragraphLines,
                         selectedJapaneseSource
                     ) || languageSpecificWrappedSentence
-                    if (keepAsParagraph || wrappedShortSentence) {
+                    if (fullScreenConfirmedParagraph) {
+                        // A full-screen multi-line paragraph remains one translation request;
+                        // do not split it into sentence fragments or punctuation-sized requests.
+                        listOf(
+                            BlockItem(
+                                bounds = Rect(paragraphBounds),
+                                text = paragraphText,
+                                lineCount = paragraphLines.size,
+                                japaneseSource = selectedJapaneseSource,
+                                fromJapaneseRecognizer = fromJapaneseRecognizer
+                            )
+                        )
+                    } else if (keepAsParagraph || wrappedShortSentence) {
                         paragraphSentenceCandidates(
                             paragraphLines,
                             selectedJapaneseSource,
@@ -2294,6 +2465,9 @@ class ScreenTranslateService : Service() {
                 lastTranslationContentSignature = null
                 latestTranslationCandidates = emptyList()
                 latestTranslationCaptureRegion = null
+                lastCropOcrSourceSignature = null
+                lastFullScreenAnalysisSourceSignature = null
+                latestFullScreenLayoutHints = emptyList()
                 updateHeaderStatus("连续两次未识别到原文，已清除旧译文")
                 // A transient empty OCR result must not leave a static landscape screen blank.
                 scheduleCaptureRetry(
@@ -3729,6 +3903,35 @@ class ScreenTranslateService : Service() {
         }
     }
 
+    /**
+     * Copy the current clean screen frame for optional layout OCR. This does not crop,
+     * remap coordinates, or alter the existing portrait/landscape capture branches.
+     * For a natural portrait buffer captured while landscape, pass the rotation to ML Kit.
+     */
+    private fun imageToFullScreenOcrCapture(
+        image: Image,
+        region: CaptureRegion
+    ): FullScreenOcrCapture {
+        val bitmap = imageToLandscapeBitmap(image)
+        val snapshot = region.orientationSnapshot
+        val rotationDegrees = if (
+            snapshot?.orientation == ScreenOrientation.LANDSCAPE &&
+            bitmap.width < bitmap.height
+        ) {
+            when (snapshot.displayRotation) {
+                android.view.Surface.ROTATION_270 -> 270
+                else -> 90
+            }
+        } else {
+            0
+        }
+        return FullScreenOcrCapture(bitmap, rotationDegrees)
+    }
+
+    private fun recycleFullScreenCapture(capture: FullScreenOcrCapture?) {
+        capture?.bitmap?.let { if (!it.isRecycled) it.recycle() }
+    }
+
     private fun imageToCropBitmap(image: Image, region: CaptureRegion): Bitmap {
         val plane = image.planes[0]
         val buffer = plane.buffer
@@ -3864,6 +4067,15 @@ class ScreenTranslateService : Service() {
         val landscapeOutputWidth: Int = 0,
         val landscapeOutputHeight: Int = 0,
         val orientationSnapshot: ScreenOrientationSnapshot? = null
+    )
+    private data class FullScreenOcrCapture(
+        val bitmap: Bitmap,
+        val rotationDegrees: Int
+    )
+    private data class FullScreenLayoutHint(
+        val text: String,
+        val lineCount: Int,
+        val lineTexts: List<String>
     )
     private data class BlockItem(
         val bounds: Rect,

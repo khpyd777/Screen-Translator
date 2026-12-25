@@ -66,6 +66,52 @@ internal object TranslationTextUtils {
         (if (japanese) "ja:" else "en:") + normalizeForCache(text)
 
     /**
+     * Full-screen OCR uses ML Kit's text-block line layout to distinguish prose paragraphs
+     * from short multi-line headings or isolated interface labels.
+     */
+    fun isParagraphLayout(
+        text: String,
+        lineCount: Int,
+        japanese: Boolean,
+        lineTexts: List<String> = emptyList()
+    ): Boolean {
+        if (lineCount < 2) return false
+        val normalized = normalizeForCache(text)
+        val meaningfulCharacters = normalized.count { it.isLetterOrDigit() }
+        if (lineTexts.isNotEmpty()) {
+            // A prose paragraph normally has at least two substantial text rows.
+            // This prevents a stack/row of short game-menu labels being merged together.
+            val minimumLineLength = if (japanese) 10 else 12
+            val substantialLines = lineTexts.count { line ->
+                line.count { it.isLetterOrDigit() } >= minimumLineLength
+            }
+            if (substantialLines < 2) return false
+        }
+        if (japanese) return meaningfulCharacters >= 20
+
+        val words = normalized.split(' ')
+            .count { token -> token.any { it.isLetterOrDigit() } }
+        return (meaningfulCharacters >= 34 && words >= 6) ||
+            (lineCount >= 3 && meaningfulCharacters >= 24 && words >= 4)
+    }
+
+    /**
+     * Match the cropped OCR text to a full-screen paragraph even when one pass has
+     * slightly different whitespace or punctuation. Very short labels never match.
+     */
+    fun matchesParagraphContext(croppedText: String, fullScreenText: String): Boolean {
+        fun compact(value: String): String =
+            value.lowercase().filter { it.isLetterOrDigit() }
+
+        val cropped = compact(croppedText)
+        val fullScreen = compact(fullScreenText)
+        if (cropped.length < 12 || fullScreen.length < 16) return false
+        return cropped == fullScreen ||
+            fullScreen.contains(cropped) ||
+            cropped.contains(fullScreen)
+    }
+
+    /**
      * Identify a recognized page by language and text only. Sorting removes OCR
      * position/order noise; retaining duplicates still detects added/removed copies.
      */
