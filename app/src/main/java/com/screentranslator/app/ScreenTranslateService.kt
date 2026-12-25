@@ -45,7 +45,6 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewTreeObserver
 import android.view.WindowInsets
-import android.view.RoundedCorner
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.TextView
@@ -187,13 +186,10 @@ class ScreenTranslateService : Service() {
 
     private var screenWidth = 0
     private var screenHeight = 0
-    // Physical usable display edges: system bars, display cutout and rounded corners.
-    // Gesture-exclusion areas are deliberately not treated as physical display boundaries.
-    private val deviceSafeInsets = Rect()
-    // WindowInsets and child-frame margins must use the same root-window coordinate space.
-    private var deviceSafeWindowWidth = 0
-    private var deviceSafeWindowHeight = 0
-    private var hasReceivedDeviceInsets = false
+    // Only the status-bar bottom is excluded. Left/right and bottom use the physical
+    // display edges; navigation bars, cutouts and rounded corners are intentionally ignored.
+    private var statusBarInsetTop = 0
+    private var hasReceivedStatusBarInsets = false
     private var captureWidth = 0
     private var captureHeight = 0
     private var screenDensityDpi = 0
@@ -400,10 +396,8 @@ class ScreenTranslateService : Service() {
         val orientationChanged = (screenWidth > screenHeight) != (width > height)
         // The old insets belong to the previous display geometry. Discard them before
         // applying the new root-window size; the next Insets pass repopulates this state.
-        deviceSafeInsets.setEmpty()
-        deviceSafeWindowWidth = 0
-        deviceSafeWindowHeight = 0
-        hasReceivedDeviceInsets = false
+        statusBarInsetTop = 0
+        hasReceivedStatusBarInsets = false
         beginGeometryAdjustment()
         screenWidth = width
         screenHeight = height
@@ -563,81 +557,36 @@ class ScreenTranslateService : Service() {
      * reserved screen areas; gesture insets protect edge-swipe zones; rounded corners
      * keep the frame inside the physical display's usable corner radius.
      */
+    /**
+     * Read only the status-bar top edge. The remaining three frame limits are the
+     * physical display edges: x=0, x=screen width, y=screen height.
+     * Navigation bars, display cutouts and rounded corners are deliberately ignored.
+     */
     private fun updateDeviceSafeInsets(windowInsets: WindowInsets) {
-        // WindowInsets and child margins are both relative to this overlay root, not
-        // necessarily to DisplayMetrics when Android has inset or letterboxed a window.
         val root = frame?.root
-        val windowWidth = root?.width?.takeIf { it > 0 } ?: screenWidth
-        val windowHeight = root?.height?.takeIf { it > 0 } ?: screenHeight
-        val origin = IntArray(2)
-        root?.getLocationOnScreen(origin)
+        val rootMatchesCurrentOrientation = root != null && root.width > 0 && root.height > 0 &&
+            ((root.width > root.height) == (screenWidth > screenHeight))
+        val windowHeight = if (rootMatchesCurrentOrientation) root!!.height else screenHeight
+        val nextTop = windowInsets.getInsetsIgnoringVisibility(
+            WindowInsets.Type.statusBars()
+        ).top.coerceIn(0, (windowHeight - 1).coerceAtLeast(0))
 
-        // These are actual display occlusions/reserved system bars. Gesture insets are
-        // intentionally excluded: they are touch-avoidance zones, not missing display area.
-        val stable = windowInsets.getInsetsIgnoringVisibility(
-            WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()
-        )
-        var left = stable.left
-        var top = stable.top
-        var right = stable.right
-        var bottom = stable.bottom
+        val firstInsets = !hasReceivedStatusBarInsets
+        val changed = nextTop != statusBarInsetTop
+        hasReceivedStatusBarInsets = true
+        statusBarInsetTop = nextTop
 
-        fun includeRoundedCorner(position: Int) {
-            val corner = windowInsets.getRoundedCorner(position) ?: return
-            val point = corner.center
-            when (position) {
-                RoundedCorner.POSITION_TOP_LEFT -> {
-                    left = max(left, point.x)
-                    top = max(top, point.y)
-                }
-                RoundedCorner.POSITION_TOP_RIGHT -> {
-                    right = max(right, windowWidth - point.x)
-                    top = max(top, point.y)
-                }
-                RoundedCorner.POSITION_BOTTOM_LEFT -> {
-                    left = max(left, point.x)
-                    bottom = max(bottom, windowHeight - point.y)
-                }
-                RoundedCorner.POSITION_BOTTOM_RIGHT -> {
-                    right = max(right, windowWidth - point.x)
-                    bottom = max(bottom, windowHeight - point.y)
-                }
-            }
-        }
-        includeRoundedCorner(RoundedCorner.POSITION_TOP_LEFT)
-        includeRoundedCorner(RoundedCorner.POSITION_TOP_RIGHT)
-        includeRoundedCorner(RoundedCorner.POSITION_BOTTOM_LEFT)
-        includeRoundedCorner(RoundedCorner.POSITION_BOTTOM_RIGHT)
-
-        val next = Rect(
-            left.coerceIn(0, (windowWidth - 1).coerceAtLeast(0)),
-            top.coerceIn(0, (windowHeight - 1).coerceAtLeast(0)),
-            right.coerceIn(0, (windowWidth - 1).coerceAtLeast(0)),
-            bottom.coerceIn(0, (windowHeight - 1).coerceAtLeast(0))
-        )
-        val firstInsets = !hasReceivedDeviceInsets
-        val windowSizeChanged =
-            windowWidth != deviceSafeWindowWidth || windowHeight != deviceSafeWindowHeight
-        hasReceivedDeviceInsets = true
-        deviceSafeWindowWidth = windowWidth
-        deviceSafeWindowHeight = windowHeight
-        val changed = next != deviceSafeInsets
-        if (changed) deviceSafeInsets.set(next)
-
-        if (changed || firstInsets || windowSizeChanged) {
+        if (firstInsets || changed) {
             Log.i(
                 "ScreenTranslator",
-                "Overlay safe bounds updated: root=${windowWidth}x${windowHeight} " +
-                    "origin=${origin[0]},${origin[1]} display=${screenWidth}x${screenHeight} " +
-                    "insets=left:${left} top:${top} right:${right} bottom:${bottom}"
+                "Display limits updated: display=${screenWidth}x${screenHeight} " +
+                    "root=${root?.width ?: 0}x${root?.height ?: 0} statusBarBottom=${nextTop}; " +
+                    "left=0 right=${screenWidth} bottom=${screenHeight}"
             )
         }
 
-        // Do not update WindowManager windows from inside the Insets dispatch traversal.
-        // Initial landscape sizing and post-rotation sizing wait for these fresh physical bounds.
-        if (frame != null && (changed || firstInsets || windowSizeChanged)) {
-            // First insets delivery constrains the existing frame in either orientation.
-            // It never re-centres a frame that the user has already positioned.
+        // Defer WindowManager updates until after the Insets dispatch traversal.
+        if (frame != null && (changed || firstInsets)) {
             scheduleSafeBoundsUpdate()
         }
     }
@@ -648,8 +597,7 @@ class ScreenTranslateService : Service() {
             override fun run() {
                 safeBoundsUpdateRunnable = null
                 if (frame == null) return
-                // Wait until a pointer gesture and its layout commit are both complete.
-                // A late Insets callback must not shift the frame during finger release.
+                // Do not move the frame while a grip pointer stream or its commit is active.
                 if (glassInteractionActive || geometryAdjusting) {
                     safeBoundsUpdateRunnable = this
                     mainHandler.postDelayed(this, 48L)
@@ -667,21 +615,22 @@ class ScreenTranslateService : Service() {
         mainHandler.post(update)
     }
 
-    /** Current usable display bounds in the overlay root's local coordinate space. */
+    /** Screen sides and bottom are physical edges; only the top status bar is excluded. */
     private fun deviceSafeBounds(): Rect {
         val root = frame?.root
         val useRootSize = root != null && root.width > 0 && root.height > 0 &&
             ((root.width > root.height) == (screenWidth > screenHeight))
         val width = (if (useRootSize) root!!.width else screenWidth).coerceAtLeast(1)
         val height = (if (useRootSize) root!!.height else screenHeight).coerceAtLeast(1)
-        val left = deviceSafeInsets.left.coerceIn(0, width - 1)
-        val top = deviceSafeInsets.top.coerceIn(0, height - 1)
-        val right = (width - deviceSafeInsets.right).coerceIn(left + 1, width)
-        val bottom = (height - deviceSafeInsets.bottom).coerceIn(top + 1, height)
-        return Rect(left, top, right, bottom)
+        val top = if (useRootSize && hasReceivedStatusBarInsets) {
+            statusBarInsetTop.coerceIn(0, height - 1)
+        } else {
+            0
+        }
+        return Rect(0, top, width, height)
     }
 
-    /** The same live device-safe rectangle limits moving and resizing in either orientation. */
+    /** The same physical screen rectangle limits moving and resizing in either orientation. */
     private fun frameMovementBounds(): Rect = deviceSafeBounds()
 
     private fun scheduleGeometryAdjustmentFinish() {
