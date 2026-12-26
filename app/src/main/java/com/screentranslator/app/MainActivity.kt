@@ -164,7 +164,7 @@ private fun ResetDefaultAction(onClick: () -> Unit) {
 
 private val Aqua = Color(0xFF6FE8F1)
 private val Sky = Color(0xFF83C8FF)
-private const val DEFAULT_TRANSLATION_BACKGROUND_OPACITY = 0.70f
+private const val DEFAULT_TRANSLATION_BACKGROUND_OPACITY = 0.80f
 private const val DEFAULT_FRAME_BORDER_TRANSPARENCY = 0.40f
 private const val DEFAULT_TRIANGLE_GRIP_TRANSPARENCY = 0.20f
 private const val DEFAULT_GLASS_TRANSPARENCY = 0.85f
@@ -189,10 +189,22 @@ private fun TranslatorHome(activity: MainActivity) {
     var isDarkAppearance by remember {
         mutableStateOf(prefs.getBoolean("dark_appearance", true))
     }
-    var translationBackgroundOpacity by remember {
-        mutableFloatStateOf(
-            prefs.getFloat("translation_background_opacity", DEFAULT_TRANSLATION_BACKGROUND_OPACITY)
+    val initialTranslationBackgroundOpacity = remember {
+        val savedOpacity = prefs.getFloat(
+            "translation_background_opacity",
+            DEFAULT_TRANSLATION_BACKGROUND_OPACITY
         )
+        if (prefs.contains("translation_background_opacity") && savedOpacity == 0.70f) {
+            prefs.edit()
+                .putFloat("translation_background_opacity", DEFAULT_TRANSLATION_BACKGROUND_OPACITY)
+                .apply()
+            DEFAULT_TRANSLATION_BACKGROUND_OPACITY
+        } else {
+            savedOpacity
+        }
+    }
+    var translationBackgroundOpacity by remember {
+        mutableFloatStateOf(initialTranslationBackgroundOpacity)
     }
     var frameBorderTransparency by remember {
         mutableFloatStateOf(
@@ -213,10 +225,15 @@ private fun TranslatorHome(activity: MainActivity) {
     var frameBorderOpacityNeutral by remember {
         mutableFloatStateOf(frameBorderTransparency)
     }
+    var triangleGripOpacityNeutral by remember {
+        mutableFloatStateOf(triangleGripTransparency)
+    }
     val effectiveTranslationBackgroundOpacity =
-        amplifiedOpacity(translationBackgroundOpacity, translationOpacityNeutral, 3f)
+        amplifiedOpacity(translationBackgroundOpacity, translationOpacityNeutral, 5f)
     val effectiveFrameBorderTransparency =
-        amplifiedOpacity(frameBorderTransparency, frameBorderOpacityNeutral, 2f)
+        amplifiedOpacity(frameBorderTransparency, frameBorderOpacityNeutral, 5f)
+    val effectiveTriangleGripTransparency =
+        amplifiedOpacity(triangleGripTransparency, triangleGripOpacityNeutral, 8f)
     var translationOpacitySliderDragging by remember { mutableStateOf(false) }
     var frameBorderTransparencySliderDragging by remember { mutableStateOf(false) }
     var triangleGripTransparencySliderDragging by remember { mutableStateOf(false) }
@@ -287,7 +304,7 @@ private fun TranslatorHome(activity: MainActivity) {
                 )
                 putExtra(
                     ScreenTranslateService.EXTRA_TRIANGLE_GRIP_TRANSPARENCY,
-                    triangleGripTransparency
+                    effectiveTriangleGripTransparency
                 )
                 putExtra(
                     ScreenTranslateService.EXTRA_PERIODIC_FRAME_RECHECK_ENABLED,
@@ -479,7 +496,7 @@ private fun TranslatorHome(activity: MainActivity) {
                                 )
                             }
                             Text(
-                                (amplifiedOpacity(displayedTranslationBackgroundOpacity, translationOpacityNeutral, 3f) * 100).toInt().toString() + "%",
+                                (amplifiedOpacity(displayedTranslationBackgroundOpacity, translationOpacityNeutral, 5f) * 100).toInt().toString() + "%",
                                 color = ink(),
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Bold
@@ -497,7 +514,7 @@ private fun TranslatorHome(activity: MainActivity) {
                                         .setAction(ScreenTranslateService.ACTION_UPDATE_TRANSLATION_BACKGROUND_OPACITY)
                                         .putExtra(
                                             ScreenTranslateService.EXTRA_TRANSLATION_BACKGROUND_OPACITY,
-                                            amplifiedOpacity(it, translationOpacityNeutral, 3f)
+                                            amplifiedOpacity(it, translationOpacityNeutral, 5f)
                                         )
                                 )
                             },
@@ -528,7 +545,7 @@ private fun TranslatorHome(activity: MainActivity) {
                                 )
                             }
                             Text(
-                                (amplifiedOpacity(displayedFrameBorderTransparency, frameBorderOpacityNeutral, 2f) * 100).toInt().toString() + "%",
+                                (amplifiedOpacity(displayedFrameBorderTransparency, frameBorderOpacityNeutral, 5f) * 100).toInt().toString() + "%",
                                 color = ink(),
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Bold
@@ -548,7 +565,7 @@ private fun TranslatorHome(activity: MainActivity) {
                                         .setAction(ScreenTranslateService.ACTION_UPDATE_FRAME_BORDER_TRANSPARENCY)
                                         .putExtra(
                                             ScreenTranslateService.EXTRA_FRAME_BORDER_TRANSPARENCY,
-                                            amplifiedOpacity(it, frameBorderOpacityNeutral, 2f)
+                                            amplifiedOpacity(it, frameBorderOpacityNeutral, 5f)
                                         )
                                 )
                             },
@@ -564,6 +581,7 @@ private fun TranslatorHome(activity: MainActivity) {
                             Spacer(Modifier.weight(1f))
                             ResetDefaultAction {
                                 triangleGripTransparency = DEFAULT_TRIANGLE_GRIP_TRANSPARENCY
+                                triangleGripOpacityNeutral = DEFAULT_TRIANGLE_GRIP_TRANSPARENCY
                                 prefs.edit().putFloat(
                                     "triangle_grip_transparency",
                                     DEFAULT_TRIANGLE_GRIP_TRANSPARENCY
@@ -573,12 +591,16 @@ private fun TranslatorHome(activity: MainActivity) {
                                         .setAction(ScreenTranslateService.ACTION_UPDATE_TRIANGLE_GRIP_TRANSPARENCY)
                                         .putExtra(
                                             ScreenTranslateService.EXTRA_TRIANGLE_GRIP_TRANSPARENCY,
-                                            DEFAULT_TRIANGLE_GRIP_TRANSPARENCY
+                                            amplifiedOpacity(
+                                                DEFAULT_TRIANGLE_GRIP_TRANSPARENCY,
+                                                triangleGripOpacityNeutral,
+                                                8f
+                                            )
                                         )
                                 )
                             }
                             Text(
-                                (displayedTriangleGripTransparency * 100).toInt().toString() + "%",
+                                (amplifiedOpacity(displayedTriangleGripTransparency, triangleGripOpacityNeutral, 8f) * 100).toInt().toString() + "%",
                                 color = ink(),
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Bold
@@ -598,7 +620,7 @@ private fun TranslatorHome(activity: MainActivity) {
                                         .setAction(ScreenTranslateService.ACTION_UPDATE_TRIANGLE_GRIP_TRANSPARENCY)
                                         .putExtra(
                                             ScreenTranslateService.EXTRA_TRIANGLE_GRIP_TRANSPARENCY,
-                                            it
+                                            amplifiedOpacity(it, triangleGripOpacityNeutral, 8f)
                                         )
                                 )
                             },
@@ -837,6 +859,16 @@ private fun TranslatorHome(activity: MainActivity) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text("最低系统版本", color = muted(), fontSize = 12.sp)
                             Text("Android 15", color = ink(), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("当前系统版本", color = muted(), fontSize = 12.sp)
+                            Text(
+                                "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})",
+                                color = ink(),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
                         }
                         Spacer(Modifier.height(8.dp))
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {

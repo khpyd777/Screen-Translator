@@ -228,9 +228,9 @@ class ScreenTranslateService : Service() {
     private var moveHandleParams: WindowManager.LayoutParams? = null
     private var resizeHandleParams: WindowManager.LayoutParams? = null
     private var selectedJapaneseSource = false
-    private var translationBackgroundOpacity = 0.70f
+    private var translationBackgroundOpacity = 0.80f
     private var frameBorderTransparency = 0.40f
-    private var triangleGripTransparency = 0.40f
+    private var triangleGripTransparency = 0.20f
     private var periodicFrameRecheckEnabled = true
     private var latinRecognizer: TextRecognizer? = null
     private var japaneseRecognizer: TextRecognizer? = null
@@ -392,7 +392,7 @@ class ScreenTranslateService : Service() {
         } else null
         translationBackgroundOpacity = intent.getFloatExtra(
             EXTRA_TRANSLATION_BACKGROUND_OPACITY,
-            0.70f
+            0.80f
         ).coerceIn(0f, 1f)
         frameBorderTransparency = intent.getFloatExtra(
             EXTRA_FRAME_BORDER_TRANSPARENCY,
