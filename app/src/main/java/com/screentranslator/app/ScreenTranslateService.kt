@@ -121,12 +121,14 @@ class ScreenTranslateService : Service() {
         const val ACTION_STOP = "screen.stop"
         const val ACTION_UPDATE_TRANSLATION_BACKGROUND_OPACITY = "screen.update_translation_background_opacity"
         const val ACTION_UPDATE_FRAME_BORDER_TRANSPARENCY = "screen.update_frame_border_transparency"
+        const val ACTION_UPDATE_TRIANGLE_GRIP_TRANSPARENCY = "screen.update_triangle_grip_transparency"
         const val ACTION_UPDATE_PERIODIC_FRAME_RECHECK = "screen.update_periodic_frame_recheck"
         const val EXTRA_RESULT_CODE = "resultCode"
         const val EXTRA_DATA = "projectionData"
         const val EXTRA_SOURCE_JAPANESE = "sourceJapanese"
         const val EXTRA_TRANSLATION_BACKGROUND_OPACITY = "translationBackgroundOpacity"
         const val EXTRA_FRAME_BORDER_TRANSPARENCY = "frameBorderTransparency"
+        const val EXTRA_TRIANGLE_GRIP_TRANSPARENCY = "triangleGripTransparency"
         const val EXTRA_PERIODIC_FRAME_RECHECK_ENABLED = "periodicFrameRecheckEnabled"
         private const val CHANNEL = "screen_translator"
         private const val NOTIFICATION_ID = 19
@@ -228,6 +230,7 @@ class ScreenTranslateService : Service() {
     private var selectedJapaneseSource = false
     private var translationBackgroundOpacity = 0.70f
     private var frameBorderTransparency = 0.40f
+    private var triangleGripTransparency = 0.40f
     private var periodicFrameRecheckEnabled = true
     private var latinRecognizer: TextRecognizer? = null
     private var japaneseRecognizer: TextRecognizer? = null
@@ -285,6 +288,13 @@ class ScreenTranslateService : Service() {
                     ?.getFloatExtra(EXTRA_FRAME_BORDER_TRANSPARENCY, frameBorderTransparency)
                     ?.coerceIn(0f, 1f) ?: frameBorderTransparency
                 applyFrameBorderTransparency()
+                if (projection == null) stopSelf(startId)
+            }
+            ACTION_UPDATE_TRIANGLE_GRIP_TRANSPARENCY -> {
+                triangleGripTransparency = intent
+                    ?.getFloatExtra(EXTRA_TRIANGLE_GRIP_TRANSPARENCY, triangleGripTransparency)
+                    ?.coerceIn(0f, 1f) ?: triangleGripTransparency
+                applyTriangleGripTransparency()
                 if (projection == null) stopSelf(startId)
             }
             ACTION_UPDATE_PERIODIC_FRAME_RECHECK -> {
@@ -388,7 +398,10 @@ class ScreenTranslateService : Service() {
             EXTRA_FRAME_BORDER_TRANSPARENCY,
             0.40f
         ).coerceIn(0f, 1f)
-        // The border and both triangle controls share one independent transparency setting.
+        triangleGripTransparency = intent.getFloatExtra(
+            EXTRA_TRIANGLE_GRIP_TRANSPARENCY,
+            frameBorderTransparency
+        ).coerceIn(0f, 1f)
         showFrame(0.88f)
 
         val manager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
@@ -1151,6 +1164,7 @@ class ScreenTranslateService : Service() {
         glasmioGripOverlay = glassGripOverlay
         controlSurface.addView(glassGripOverlay.view, FrameLayout.LayoutParams(-1, -1))
         applyFrameBorderTransparency()
+        applyTriangleGripTransparency()
 
         val initialGeometry = calculateFrameGeometry()
         val initialWidth = initialGeometry.width
@@ -3587,11 +3601,13 @@ class ScreenTranslateService : Service() {
         }
     }
 
-    /** Apply one transparency value to the frame stroke and both visible glass corner controls. */
+    /** The frame outline and triangle controls have independent transparency settings. */
     private fun applyFrameBorderTransparency() {
-        val visibleAlpha = (1f - frameBorderTransparency).coerceIn(0f, 1f)
-        frameDecorationView?.alpha = visibleAlpha
-        glasmioGripOverlay?.view?.alpha = visibleAlpha
+        frameDecorationView?.alpha = (1f - frameBorderTransparency).coerceIn(0f, 1f)
+    }
+
+    private fun applyTriangleGripTransparency() {
+        glasmioGripOverlay?.view?.alpha = (1f - triangleGripTransparency).coerceIn(0f, 1f)
     }
 
     /**

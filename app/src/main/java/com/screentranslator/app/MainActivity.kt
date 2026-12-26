@@ -156,6 +156,14 @@ private fun TranslatorHome(activity: MainActivity) {
     var frameBorderTransparency by remember {
         mutableFloatStateOf(prefs.getFloat("frame_border_transparency", 0.40f))
     }
+    var triangleGripTransparency by remember {
+        mutableFloatStateOf(
+            prefs.getFloat(
+                "triangle_grip_transparency",
+                prefs.getFloat("frame_border_transparency", 0.40f)
+            )
+        )
+    }
     var periodicFrameRecheckEnabled by remember {
         mutableStateOf(prefs.getBoolean("periodic_frame_recheck_enabled", true))
     }
@@ -164,15 +172,19 @@ private fun TranslatorHome(activity: MainActivity) {
     }
     val translationOpacityNeutral = remember { translationBackgroundOpacity }
     val frameBorderOpacityNeutral = remember { frameBorderTransparency }
+    val triangleGripOpacityNeutral = remember { triangleGripTransparency }
     val glassOpacityNeutral = remember { glassTransparency }
     val effectiveTranslationBackgroundOpacity =
         amplifiedOpacity(translationBackgroundOpacity, translationOpacityNeutral)
     val effectiveFrameBorderTransparency =
         amplifiedOpacity(frameBorderTransparency, frameBorderOpacityNeutral)
+    val effectiveTriangleGripTransparency =
+        amplifiedOpacity(triangleGripTransparency, triangleGripOpacityNeutral)
     val effectiveGlassTransparency =
         amplifiedOpacity(glassTransparency, glassOpacityNeutral)
     var translationOpacitySliderDragging by remember { mutableStateOf(false) }
     var frameBorderTransparencySliderDragging by remember { mutableStateOf(false) }
+    var triangleGripTransparencySliderDragging by remember { mutableStateOf(false) }
     var glassTransparencySliderDragging by remember { mutableStateOf(false) }
     val displayedTranslationBackgroundOpacity by animateFloatAsState(
         targetValue = translationBackgroundOpacity,
@@ -189,6 +201,14 @@ private fun TranslatorHome(activity: MainActivity) {
             stiffness = 360f
         ),
         label = "frame-border-transparency-track-settle"
+    )
+    val displayedTriangleGripTransparency by animateFloatAsState(
+        targetValue = triangleGripTransparency,
+        animationSpec = if (triangleGripTransparencySliderDragging) snap() else spring(
+            dampingRatio = 0.9f,
+            stiffness = 360f
+        ),
+        label = "triangle-grip-transparency-track-settle"
     )
     val displayedGlassTransparency by animateFloatAsState(
         targetValue = glassTransparency,
@@ -237,6 +257,10 @@ private fun TranslatorHome(activity: MainActivity) {
                 putExtra(
                     ScreenTranslateService.EXTRA_FRAME_BORDER_TRANSPARENCY,
                     effectiveFrameBorderTransparency
+                )
+                putExtra(
+                    ScreenTranslateService.EXTRA_TRIANGLE_GRIP_TRANSPARENCY,
+                    effectiveTriangleGripTransparency
                 )
                 putExtra(
                     ScreenTranslateService.EXTRA_PERIODIC_FRAME_RECHECK_ENABLED,
@@ -443,7 +467,7 @@ private fun TranslatorHome(activity: MainActivity) {
                 LiquidGlassPanel {
                     Column {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            SectionTitle("悬浮框边框透明度", "FRAME BORDER TRANSPARENCY")
+                            SectionTitle("边框透明度", "FRAME BORDER TRANSPARENCY")
                             Spacer(Modifier.weight(1f))
                             Text(
                                 (amplifiedOpacity(displayedFrameBorderTransparency, frameBorderOpacityNeutral) * 100).toInt().toString() + "%",
@@ -473,7 +497,48 @@ private fun TranslatorHome(activity: MainActivity) {
                             valueRange = 0f..1f
                         )
                         Text(
-                            "同时调整外边框与两个玻璃三角按键；默认 40%，滑动响应增强，越往右越透明。",
+                            "只调整悬浮框最外侧边框；默认 40%，滑动响应增强，越往右越透明。",
+                            color = muted(),
+                            fontSize = 10.sp,
+                            lineHeight = 15.sp
+                        )
+                    }
+                }
+
+                LiquidGlassPanel {
+                    Column {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            SectionTitle("三角按键透明度", "TRIANGLE BUTTON TRANSPARENCY")
+                            Spacer(Modifier.weight(1f))
+                            Text(
+                                (amplifiedOpacity(displayedTriangleGripTransparency, triangleGripOpacityNeutral) * 100).toInt().toString() + "%",
+                                color = ink(),
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        GlasmioSlider(
+                            modifier = Modifier.observeSliderDragging {
+                                triangleGripTransparencySliderDragging = it
+                            },
+                            backdrop = LocalGlassBackdrop.current,
+                            value = displayedTriangleGripTransparency,
+                            onValueChange = {
+                                triangleGripTransparency = it
+                                prefs.edit().putFloat("triangle_grip_transparency", it).apply()
+                                activity.startService(
+                                    Intent(activity, ScreenTranslateService::class.java)
+                                        .setAction(ScreenTranslateService.ACTION_UPDATE_TRIANGLE_GRIP_TRANSPARENCY)
+                                        .putExtra(
+                                            ScreenTranslateService.EXTRA_TRIANGLE_GRIP_TRANSPARENCY,
+                                            amplifiedOpacity(it, triangleGripOpacityNeutral)
+                                        )
+                                )
+                            },
+                            valueRange = 0f..1f
+                        )
+                        Text(
+                            "只调整左上角移动与右下角缩放三角按键；默认 40%，滑动响应增强，越往右越透明。",
                             color = muted(),
                             fontSize = 10.sp,
                             lineHeight = 15.sp
@@ -570,7 +635,7 @@ private fun TranslatorHome(activity: MainActivity) {
                             }
                         },
                         size = GlasmioButtonSize.Large,
-                        emphasis = GlassEmphasis.Prominent,
+                        emphasis = GlassEmphasis.Regular,
                     ) {
                         SfIcon(SfSymbol.PlayFilled, contentDescription = null, tint = ink(), size = 20.dp)
                         Text(
