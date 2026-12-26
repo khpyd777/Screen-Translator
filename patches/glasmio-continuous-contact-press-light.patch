@@ -1,0 +1,46 @@
+diff --git a/glasmio-glass/src/main/java/io/github/neoruaa/glasmio/glass/IosToolbarActionGroup.kt b/glasmio-glass/src/main/java/io/github/neoruaa/glasmio/glass/IosToolbarActionGroup.kt
+--- a/glasmio-glass/src/main/java/io/github/neoruaa/glasmio/glass/IosToolbarActionGroup.kt
++++ b/glasmio-glass/src/main/java/io/github/neoruaa/glasmio/glass/IosToolbarActionGroup.kt
+@@ -635,8 +635,12 @@ fun GlasmioToolbarActionHost(
+             materialPressProgress = { group.members.maxOfOrNull { it.highlight.pressProgress } ?: 0f },
+             highlight = { group.contactPressHighlight() },
+             sourceSize = { group.contactPressMember()?.bounds?.size ?: Size.Zero },
+-        )?.also {
+-            it.groupCapsules = group::contactCapsules
+-            it.groupPressWashCapsule = group::contactPressWashCapsule
++        )?.also { contactMember ->
++            contactMember.groupCapsules = group::contactCapsules
++            // Use one continuous wash mask only while the outer contact surface is fused.
++            // The underlying action members and their press transforms remain independent.
++            contactMember.groupPressWashCapsule = {
++                group.contactPressWashCapsule(contactMember.connected)
++            }
+         }
+     } else null
+@@ -1150,9 +1154,24 @@ class ToolbarActionGroup(
+         contactCapsule(requireNotNull(it.bounds), it).bounds
+     } ?: Rect.Zero
+ 
+-    internal fun contactPressWashCapsule(): LiquidContactCapsule? {
+-        if (separationProgress.value > 0f) return null
++    internal fun contactPressWashCapsule(contactConnected: Boolean = false): LiquidContactCapsule? {
+         val active = contactPressMember() ?: return null
++        if (contactConnected) {
++            // The contact row fuses the live transformed bounds even when this toolbar
++            // intentionally keeps its action slots separated for independent press physics.
++            // A single rounded wash region removes the hard seam between adjacent buttons.
++            val capsules = contactCapsules()
++            if (capsules.size > 1) {
++                val joinedBounds = Rect(
++                    capsules.minOf { it.bounds.left },
++                    capsules.minOf { it.bounds.top },
++                    capsules.maxOf { it.bounds.right },
++                    capsules.maxOf { it.bounds.bottom },
++                )
++                return LiquidContactCapsule(joinedBounds.size, joinedBounds)
++            }
++        }
++        if (separationProgress.value > 0f) return null
+         val run = connectedRun(active)
+         return if (run.size > 1) contactCapsule(bounds(run), active) else null
+     }

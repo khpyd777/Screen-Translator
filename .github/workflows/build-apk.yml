@@ -18,6 +18,14 @@ jobs:
     steps:
       - name: Checkout source
         uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Apply local Glasmio press-light patch
+        shell: bash
+        run: |
+          set -euo pipefail
+          git -C vendor/Glasmio apply "$GITHUB_WORKSPACE/patches/glasmio-continuous-contact-press-light.patch"
 
       - name: Cancel superseded builds and clean old artifacts
         env:
@@ -55,8 +63,8 @@ jobs:
           packages: platform-tools
           log-accepted-android-sdk-licenses: false
 
-      - name: Install Android SDK 37.1
-        run: sdkmanager 'platforms;android-37.1'
+      - name: Install Android SDK 37.1 and Glasmio native tools
+        run: sdkmanager 'platforms;android-37.1' 'ndk;27.1.12297006' 'cmake;3.22.1'
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -117,7 +125,7 @@ jobs:
             gh release create "$RELEASE_TAG" "$APK_PATH#$APK_ASSET" \
               --repo "$GITHUB_REPOSITORY" \
               --title "Screen Translator v1.0.1" \
-              --notes "修正 Glasmio 相邻操作按钮融合；顶部标题随当前页面切换；当前状态仅在主页显示，并增加关闭翻译框的通知栏提示；关于页增加 Glasmio 官方项目跳转按钮；增强三项透明度滑动响应。保留 OCR、在线翻译、全屏捕获与悬浮框服务逻辑。版本 1.0.1（versionCode 111），最低 Android 15。"
+              --notes "修正 Glasmio 相邻操作按钮融合与连续按压光效；顶部标题随当前页面切换；当前状态仅在主页显示，并增加关闭翻译框的通知栏提示；关于页增加 Glasmio 官方项目跳转按钮；增强三项透明度滑动响应。保留 OCR、在线翻译、全屏捕获与悬浮框服务逻辑。版本 1.0.1（versionCode 111），最低 Android 15。"
           fi
 
       - name: Upload permanently signed APK artifact
