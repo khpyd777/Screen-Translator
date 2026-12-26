@@ -4498,9 +4498,9 @@ private fun Modifier.triangleGlassFace(shape: Shape): Modifier =
     background(
         brush = Brush.linearGradient(
             colors = listOf(
-                ComposeColor.White.copy(alpha = 0.22f),
-                ComposeColor.White.copy(alpha = 0.12f),
-                ComposeColor.White.copy(alpha = 0.075f)
+                ComposeColor.White.copy(alpha = 0.42f),
+                ComposeColor.White.copy(alpha = 0.28f),
+                ComposeColor.White.copy(alpha = 0.20f)
             )
         ),
         shape = shape
@@ -4508,9 +4508,9 @@ private fun Modifier.triangleGlassFace(shape: Shape): Modifier =
         width = 0.7.dp,
         brush = Brush.linearGradient(
             colors = listOf(
-                ComposeColor.White.copy(alpha = 0.42f),
-                ComposeColor.White.copy(alpha = 0.16f),
-                ComposeColor.White.copy(alpha = 0.30f)
+                ComposeColor.White.copy(alpha = 0.68f),
+                ComposeColor.White.copy(alpha = 0.38f),
+                ComposeColor.White.copy(alpha = 0.52f)
             )
         ),
         shape = shape

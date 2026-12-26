@@ -232,15 +232,11 @@ private fun TranslatorHome(activity: MainActivity) {
     var frameBorderOpacityNeutral by remember {
         mutableFloatStateOf(frameBorderTransparency)
     }
-    var triangleGripOpacityNeutral by remember {
-        mutableFloatStateOf(triangleGripTransparency)
-    }
     val effectiveTranslationBackgroundOpacity =
         amplifiedOpacity(translationBackgroundOpacity, translationOpacityNeutral, 5f)
     val effectiveFrameBorderTransparency =
         amplifiedOpacity(frameBorderTransparency, frameBorderOpacityNeutral, 5f)
-    val effectiveTriangleGripTransparency =
-        amplifiedOpacity(triangleGripTransparency, triangleGripOpacityNeutral, 8f)
+    val effectiveTriangleGripTransparency = triangleGripTransparency
     var translationOpacitySliderDragging by remember { mutableStateOf(false) }
     var frameBorderTransparencySliderDragging by remember { mutableStateOf(false) }
     var triangleGripTransparencySliderDragging by remember { mutableStateOf(false) }
@@ -590,7 +586,6 @@ private fun TranslatorHome(activity: MainActivity) {
                             Spacer(Modifier.weight(1f))
                             ResetDefaultAction {
                                 triangleGripTransparency = DEFAULT_TRIANGLE_GRIP_TRANSPARENCY
-                                triangleGripOpacityNeutral = DEFAULT_TRIANGLE_GRIP_TRANSPARENCY
                                 prefs.edit().putFloat(
                                     "triangle_grip_transparency",
                                     DEFAULT_TRIANGLE_GRIP_TRANSPARENCY
@@ -600,17 +595,13 @@ private fun TranslatorHome(activity: MainActivity) {
                                         .setAction(ScreenTranslateService.ACTION_UPDATE_TRIANGLE_GRIP_TRANSPARENCY)
                                         .putExtra(
                                             ScreenTranslateService.EXTRA_TRIANGLE_GRIP_TRANSPARENCY,
-                                            amplifiedOpacity(
-                                                DEFAULT_TRIANGLE_GRIP_TRANSPARENCY,
-                                                triangleGripOpacityNeutral,
-                                                8f
-                                            )
+                                            DEFAULT_TRIANGLE_GRIP_TRANSPARENCY
                                         )
                                 )
                             }
                             Spacer(Modifier.width(10.dp))
                             Text(
-                                (amplifiedOpacity(displayedTriangleGripTransparency, triangleGripOpacityNeutral, 8f) * 100).toInt().toString() + "%",
+                                (displayedTriangleGripTransparency * 100).toInt().toString() + "%",
                                 color = ink(),
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Bold
@@ -630,7 +621,7 @@ private fun TranslatorHome(activity: MainActivity) {
                                         .setAction(ScreenTranslateService.ACTION_UPDATE_TRIANGLE_GRIP_TRANSPARENCY)
                                         .putExtra(
                                             ScreenTranslateService.EXTRA_TRIANGLE_GRIP_TRANSPARENCY,
-                                            amplifiedOpacity(it, triangleGripOpacityNeutral, 8f)
+                                            it
                                         )
                                 )
                             },
@@ -842,7 +833,7 @@ private fun TranslatorHome(activity: MainActivity) {
                                 },
                                 size = GlasmioButtonSize.Small,
                             ) {
-                                Text("点击前往该链接", color = ink(), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                Text("点击前往链接", color = ink(), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                             }
                         }
                         Spacer(Modifier.height(10.dp))
