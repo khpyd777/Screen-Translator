@@ -145,15 +145,15 @@ private fun muted(): Color = MaterialTheme.colorScheme.onSurfaceVariant
 private fun ResetDefaultAction(onClick: () -> Unit) {
     GlasmioButton(
         onClick = onClick,
-        modifier = Modifier.width(88.dp),
+        modifier = Modifier.width(64.dp),
         size = GlasmioButtonSize.Small,
         emphasis = GlassEmphasis.Regular,
         sampleBackdrop = true,
     ) {
         // GlasmioButton adds 10.dp horizontal inset on each side at Small size.
-        // A fixed inner width keeps the label exactly centered inside the glass capsule.
+        // A compact 44.dp content width leaves only a small margin around the centered label.
         Box(
-            modifier = Modifier.width(68.dp),
+            modifier = Modifier.width(44.dp),
             contentAlignment = Alignment.Center,
         ) {
             Text(
