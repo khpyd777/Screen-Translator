@@ -73,6 +73,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import kotlin.math.pow
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -118,8 +119,19 @@ private fun Modifier.observeSliderDragging(onDragging: (Boolean) -> Unit): Modif
         }
     }
 
-private fun amplifiedOpacity(value: Float, neutralValue: Float, gain: Float = 1.8f): Float =
-    (neutralValue + (value - neutralValue) * gain).coerceIn(0f, 1f)
+private fun amplifiedOpacity(value: Float, neutralValue: Float, gain: Float): Float {
+    val position = value.coerceIn(0f, 1f)
+    val neutral = neutralValue.coerceIn(0f, 1f)
+    if (neutral <= 0f) return (1f - (1f - position).pow(gain)).coerceIn(0f, 1f)
+    if (neutral >= 1f) return position.pow(gain).coerceIn(0f, 1f)
+
+    return if (position <= neutral) {
+        neutral * (position / neutral).coerceIn(0f, 1f).pow(gain)
+    } else {
+        1f - (1f - neutral) *
+            ((1f - position) / (1f - neutral)).coerceIn(0f, 1f).pow(gain)
+    }
+}
 
 @Composable
 private fun ink(): Color = MaterialTheme.colorScheme.onSurface
@@ -129,7 +141,8 @@ private fun muted(): Color = MaterialTheme.colorScheme.onSurfaceVariant
 
 private val Aqua = Color(0xFF6FE8F1)
 private val Sky = Color(0xFF83C8FF)
-private val LocalGlassTransparency = staticCompositionLocalOf { 0.85f }
+private const val DEFAULT_GLASS_TRANSPARENCY = 0.85f
+private val LocalGlassTransparency = staticCompositionLocalOf { DEFAULT_GLASS_TRANSPARENCY }
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -167,25 +180,18 @@ private fun TranslatorHome(activity: MainActivity) {
     var periodicFrameRecheckEnabled by remember {
         mutableStateOf(prefs.getBoolean("periodic_frame_recheck_enabled", true))
     }
-    var glassTransparency by remember {
-        mutableFloatStateOf(prefs.getFloat("liquid_glass_transparency", 0.85f))
-    }
     val translationOpacityNeutral = remember { translationBackgroundOpacity }
     val frameBorderOpacityNeutral = remember { frameBorderTransparency }
     val triangleGripOpacityNeutral = remember { triangleGripTransparency }
-    val glassOpacityNeutral = remember { glassTransparency }
     val effectiveTranslationBackgroundOpacity =
-        amplifiedOpacity(translationBackgroundOpacity, translationOpacityNeutral)
+        amplifiedOpacity(translationBackgroundOpacity, translationOpacityNeutral, 3f)
     val effectiveFrameBorderTransparency =
-        amplifiedOpacity(frameBorderTransparency, frameBorderOpacityNeutral)
+        amplifiedOpacity(frameBorderTransparency, frameBorderOpacityNeutral, 2f)
     val effectiveTriangleGripTransparency =
-        amplifiedOpacity(triangleGripTransparency, triangleGripOpacityNeutral)
-    val effectiveGlassTransparency =
-        amplifiedOpacity(glassTransparency, glassOpacityNeutral)
+        amplifiedOpacity(triangleGripTransparency, triangleGripOpacityNeutral, 3f)
     var translationOpacitySliderDragging by remember { mutableStateOf(false) }
     var frameBorderTransparencySliderDragging by remember { mutableStateOf(false) }
     var triangleGripTransparencySliderDragging by remember { mutableStateOf(false) }
-    var glassTransparencySliderDragging by remember { mutableStateOf(false) }
     val displayedTranslationBackgroundOpacity by animateFloatAsState(
         targetValue = translationBackgroundOpacity,
         animationSpec = if (translationOpacitySliderDragging) snap() else spring(
@@ -210,14 +216,6 @@ private fun TranslatorHome(activity: MainActivity) {
         ),
         label = "triangle-grip-transparency-track-settle"
     )
-    val displayedGlassTransparency by animateFloatAsState(
-        targetValue = glassTransparency,
-        animationSpec = if (glassTransparencySliderDragging) snap() else spring(
-            dampingRatio = 0.9f,
-            stiffness = 360f
-        ),
-        label = "glass-transparency-track-settle"
-    )
     var status by remember { mutableStateOf("准备就绪 · 在线翻译") }
     var selectedTab by remember { mutableStateOf("home") }
     val navigationCompactProgress = remember { mutableFloatStateOf(0f) }
@@ -235,6 +233,7 @@ private fun TranslatorHome(activity: MainActivity) {
 
     // Remove the legacy private NLLB cache after moving to the online-only release.
     LaunchedEffect(Unit) {
+        prefs.edit().remove("liquid_glass_transparency").apply()
         withContext(Dispatchers.IO) {
             File(activity.filesDir, "models/nllb-200-distilled-600M-mobile").deleteRecursively()
             File(activity.filesDir, "models/nllb-import-staging").deleteRecursively()
@@ -279,10 +278,10 @@ private fun TranslatorHome(activity: MainActivity) {
         isDark = isDarkAppearance,
         colorScheme = glasmioColorScheme(isDarkAppearance),
         appearance = GlassAppearance(
-            glassDiffusion = (1f - effectiveGlassTransparency).coerceIn(0f, 1f),
+            glassDiffusion = 1f - DEFAULT_GLASS_TRANSPARENCY,
         ),
     ) {
-      CompositionLocalProvider(LocalGlassTransparency provides effectiveGlassTransparency) {
+      CompositionLocalProvider(LocalGlassTransparency provides DEFAULT_GLASS_TRANSPARENCY) {
         GlasmioBackdropHost(
             modifier = Modifier.fillMaxSize(),
             sampledContent = {
@@ -436,7 +435,7 @@ private fun TranslatorHome(activity: MainActivity) {
                             SectionTitle("译文白底覆盖透明度", "TRANSLATION BACKGROUND OPACITY")
                             Spacer(Modifier.weight(1f))
                             Text(
-                                (amplifiedOpacity(displayedTranslationBackgroundOpacity, translationOpacityNeutral) * 100).toInt().toString() + "%",
+                                (amplifiedOpacity(displayedTranslationBackgroundOpacity, translationOpacityNeutral, 3f) * 100).toInt().toString() + "%",
                                 color = ink(),
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Bold
@@ -454,13 +453,13 @@ private fun TranslatorHome(activity: MainActivity) {
                                         .setAction(ScreenTranslateService.ACTION_UPDATE_TRANSLATION_BACKGROUND_OPACITY)
                                         .putExtra(
                                             ScreenTranslateService.EXTRA_TRANSLATION_BACKGROUND_OPACITY,
-                                            amplifiedOpacity(it, translationOpacityNeutral)
+                                            amplifiedOpacity(it, translationOpacityNeutral, 3f)
                                         )
                                 )
                             },
                             valueRange = 0f..1f
                         )
-                        Text("默认 70%；透明度滑动响应已增强，调整效果更明显。", color = muted(), fontSize = 10.sp)
+                        Text("默认 70%；灵敏度提高到原来的 3 倍，滑杆全程连续有效，最左端才达到 0。", color = muted(), fontSize = 10.sp)
                     }
                 }
 
@@ -470,7 +469,7 @@ private fun TranslatorHome(activity: MainActivity) {
                             SectionTitle("边框透明度", "FRAME BORDER TRANSPARENCY")
                             Spacer(Modifier.weight(1f))
                             Text(
-                                (amplifiedOpacity(displayedFrameBorderTransparency, frameBorderOpacityNeutral) * 100).toInt().toString() + "%",
+                                (amplifiedOpacity(displayedFrameBorderTransparency, frameBorderOpacityNeutral, 2f) * 100).toInt().toString() + "%",
                                 color = ink(),
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Bold
@@ -490,14 +489,14 @@ private fun TranslatorHome(activity: MainActivity) {
                                         .setAction(ScreenTranslateService.ACTION_UPDATE_FRAME_BORDER_TRANSPARENCY)
                                         .putExtra(
                                             ScreenTranslateService.EXTRA_FRAME_BORDER_TRANSPARENCY,
-                                            amplifiedOpacity(it, frameBorderOpacityNeutral)
+                                            amplifiedOpacity(it, frameBorderOpacityNeutral, 2f)
                                         )
                                 )
                             },
                             valueRange = 0f..1f
                         )
                         Text(
-                            "只调整悬浮框最外侧边框；默认 40%，滑动响应增强，越往右越透明。",
+                            "只调整悬浮框最外侧边框；默认 40%，灵敏度提高到原来的 2 倍，越往右越透明。",
                             color = muted(),
                             fontSize = 10.sp,
                             lineHeight = 15.sp
@@ -511,7 +510,7 @@ private fun TranslatorHome(activity: MainActivity) {
                             SectionTitle("三角按键透明度", "TRIANGLE BUTTON TRANSPARENCY")
                             Spacer(Modifier.weight(1f))
                             Text(
-                                (amplifiedOpacity(displayedTriangleGripTransparency, triangleGripOpacityNeutral) * 100).toInt().toString() + "%",
+                                (amplifiedOpacity(displayedTriangleGripTransparency, triangleGripOpacityNeutral, 3f) * 100).toInt().toString() + "%",
                                 color = ink(),
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Bold
@@ -531,14 +530,14 @@ private fun TranslatorHome(activity: MainActivity) {
                                         .setAction(ScreenTranslateService.ACTION_UPDATE_TRIANGLE_GRIP_TRANSPARENCY)
                                         .putExtra(
                                             ScreenTranslateService.EXTRA_TRIANGLE_GRIP_TRANSPARENCY,
-                                            amplifiedOpacity(it, triangleGripOpacityNeutral)
+                                            amplifiedOpacity(it, triangleGripOpacityNeutral, 3f)
                                         )
                                 )
                             },
                             valueRange = 0f..1f
                         )
                         Text(
-                            "只调整左上角移动与右下角缩放三角按键；默认 40%，滑动响应增强，越往右越透明。",
+                            "只调整左上角移动与右下角缩放三角按键；默认 40%，灵敏度提高到原来的 3 倍，越往右越透明。",
                             color = muted(),
                             fontSize = 10.sp,
                             lineHeight = 15.sp
@@ -546,36 +545,7 @@ private fun TranslatorHome(activity: MainActivity) {
                     }
                 }
 
-                LiquidGlassPanel {
-                    Column {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            SectionTitle("液态玻璃透明度", "LIQUID GLASS TRANSPARENCY")
-                            Spacer(Modifier.weight(1f))
-                            Text(
-                                (amplifiedOpacity(displayedGlassTransparency, glassOpacityNeutral) * 100).toInt().toString() + "%",
-                                color = ink(),
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                        GlasmioSlider(
-                            modifier = Modifier.observeSliderDragging { glassTransparencySliderDragging = it },
-                            backdrop = LocalGlassBackdrop.current,
-                            value = displayedGlassTransparency,
-                            onValueChange = {
-                                glassTransparency = it
-                                prefs.edit().putFloat("liquid_glass_transparency", it).apply()
-                            },
-                            valueRange = 0f..1f
-                        )
-                        Text(
-                            "数值越高，玻璃底色越透明；滑动响应增强，边缘反射与折射仍保留。",
-                            color = muted(),
-                            fontSize = 10.sp,
-                            lineHeight = 15.sp
-                        )
-                    }
-                }
+
 
             }
 
