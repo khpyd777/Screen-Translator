@@ -691,7 +691,7 @@ private fun TranslatorHome(activity: MainActivity) {
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(Modifier.weight(1f)) {
-                                SectionTitle("液态玻璃来源于Glasmio。", "GLASMIO LIQUID GLASS UI")
+                                SectionTitle("液态玻璃来源于Glasmio", "GLASMIO LIQUID GLASS UI")
                             }
                             GlasmioButton(
                                 onClick = {
