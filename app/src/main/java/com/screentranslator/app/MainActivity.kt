@@ -502,6 +502,7 @@ private fun TranslatorHome(activity: MainActivity) {
                                         )
                                 )
                             }
+                            Spacer(Modifier.width(10.dp))
                             Text(
                                 (amplifiedOpacity(displayedTranslationBackgroundOpacity, translationOpacityNeutral, 5f) * 100).toInt().toString() + "%",
                                 color = ink(),
@@ -551,6 +552,7 @@ private fun TranslatorHome(activity: MainActivity) {
                                         )
                                 )
                             }
+                            Spacer(Modifier.width(10.dp))
                             Text(
                                 (amplifiedOpacity(displayedFrameBorderTransparency, frameBorderOpacityNeutral, 5f) * 100).toInt().toString() + "%",
                                 color = ink(),
@@ -606,6 +608,7 @@ private fun TranslatorHome(activity: MainActivity) {
                                         )
                                 )
                             }
+                            Spacer(Modifier.width(10.dp))
                             Text(
                                 (amplifiedOpacity(displayedTriangleGripTransparency, triangleGripOpacityNeutral, 8f) * 100).toInt().toString() + "%",
                                 color = ink(),
