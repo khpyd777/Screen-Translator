@@ -340,60 +340,82 @@ private fun FreeUseNoticeDialog(
                         lineHeight = 21.sp,
                     )
                     Spacer(Modifier.height(15.dp))
-                    Row(
+                    GlasmioToolbarContactRow(
                         modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(9.dp),
+                        backdrop = LocalGlassBackdrop.current,
+                        enabled = true,
                     ) {
-                        GlasmioButton(
-                            onClick = onOpenSource,
-                            size = GlasmioButtonSize.Small,
-                            emphasis = GlassEmphasis.Regular,
-                            sampleBackdrop = true,
+                        GlasmioToolbarActionGroup(
+                            style = GlasmioToolbarActionStyle.Separated,
                         ) {
-                            Text(
-                                "前往链接",
-                                color = ink(),
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            )
+                            GlasmioButton(
+                                onClick = onOpenSource,
+                                size = GlasmioButtonSize.Small,
+                                emphasis = GlassEmphasis.Regular,
+                                sampleBackdrop = true,
+                            ) {
+                                Text(
+                                    "前往链接",
+                                    color = ink(),
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                            GlasmioButton(
+                                onClick = onOpenSource,
+                                modifier = Modifier.width(116.dp),
+                                size = GlasmioButtonSize.Small,
+                                emphasis = GlassEmphasis.Regular,
+                                sampleBackdrop = true,
+                            ) {
+                                Text(
+                                    "https://github.com/khpyd777/Screen-Translator",
+                                    color = muted(),
+                                    fontSize = 7.sp,
+                                    lineHeight = 9.sp,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Clip,
+                                )
+                            }
                         }
-                        Text(
-                            "https://github.com/khpyd777/Screen-Translator",
-                            modifier = Modifier.weight(1f),
-                            color = muted(),
-                            fontSize = 9.sp,
-                            lineHeight = 13.sp,
-                        )
                     }
                     Spacer(Modifier.height(13.dp))
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
+                    GlasmioToolbarContactRow(
+                        backdrop = LocalGlassBackdrop.current,
+                        enabled = true,
                     ) {
-                        GlasmioIconButton(
-                            modifier = Modifier.size(30.dp),
-                            onClick = { onDontShowAgainChange(!dontShowAgain) },
-                            size = 30.dp,
-                            backdrop = LocalGlassBackdrop.current,
-                            emphasis = GlassEmphasis.Regular,
-                            sampleBackdrop = true,
+                        GlasmioToolbarActionGroup(
+                            style = GlasmioToolbarActionStyle.Separated,
                         ) {
-                            SfIcon(
-                                if (dontShowAgain) "checkmark.square.fill" else "square",
-                                if (dontShowAgain) "已选择不再显示" else "选择不再显示",
-                                tint = ink(),
-                                size = 17.dp,
-                            )
+                            GlasmioIconButton(
+                                modifier = Modifier.size(30.dp),
+                                onClick = { onDontShowAgainChange(!dontShowAgain) },
+                                size = 30.dp,
+                                backdrop = LocalGlassBackdrop.current,
+                                emphasis = GlassEmphasis.Regular,
+                                sampleBackdrop = true,
+                            ) {
+                                SfIcon(
+                                    if (dontShowAgain) "checkmark.square.fill" else "square",
+                                    if (dontShowAgain) "已选择不再显示" else "选择不再显示",
+                                    tint = ink(),
+                                    size = 17.dp,
+                                )
+                            }
+                            GlasmioButton(
+                                onClick = { onDontShowAgainChange(!dontShowAgain) },
+                                size = GlasmioButtonSize.Small,
+                                emphasis = GlassEmphasis.Regular,
+                                sampleBackdrop = true,
+                            ) {
+                                Text(
+                                    "不再显示",
+                                    color = muted(),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                            }
                         }
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            "不再显示",
-                            modifier = Modifier.clickable {
-                                onDontShowAgainChange(!dontShowAgain)
-                            },
-                            color = muted(),
-                            fontSize = 11.sp,
-                        )
                     }
                 }
             }
