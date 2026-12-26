@@ -28,7 +28,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
@@ -51,9 +50,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.Icon
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -73,6 +70,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -145,20 +143,29 @@ private fun muted(): Color = MaterialTheme.colorScheme.onSurfaceVariant
 
 @Composable
 private fun ResetDefaultAction(onClick: () -> Unit) {
-    OutlinedButton(
+    GlasmioButton(
         onClick = onClick,
-        modifier = Modifier.height(30.dp),
-        shape = RoundedCornerShape(50),
-        colors = ButtonDefaults.outlinedButtonColors(
-            contentColor = muted()
-        ),
-        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
+        modifier = Modifier.width(88.dp),
+        size = GlasmioButtonSize.Small,
+        emphasis = GlassEmphasis.Regular,
+        sampleBackdrop = true,
     ) {
-        Text(
-            text = "恢复默认",
-            fontSize = 10.sp,
-            fontWeight = FontWeight.Medium
-        )
+        // GlasmioButton adds 10.dp horizontal inset on each side at Small size.
+        // A fixed inner width keeps the label exactly centered inside the glass capsule.
+        Box(
+            modifier = Modifier.width(68.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = "恢复默认",
+                modifier = Modifier.fillMaxWidth(),
+                color = muted(),
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Medium,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+            )
+        }
     }
 }
 
