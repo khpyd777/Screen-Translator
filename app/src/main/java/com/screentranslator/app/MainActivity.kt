@@ -1125,6 +1125,38 @@ private fun TranslatorHome(activity: MainActivity) {
                     }
                 }
                 LiquidGlassPanel {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "制作者: GitHub·khpyd777",
+                            modifier = Modifier.weight(1f),
+                            color = ink(),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        GlasmioButton(
+                            onClick = {
+                                activity.startActivity(
+                                    Intent(
+                                        Intent.ACTION_VIEW,
+                                        Uri.parse("https://github.com/khpyd777/Screen-Translator")
+                                    )
+                                )
+                            },
+                            size = GlasmioButtonSize.Small,
+                        ) {
+                            Text(
+                                "点击前往链接",
+                                color = ink(),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+                LiquidGlassPanel {
                     Column {
                         SectionTitle("应用信息", "APPLICATION INFO")
                         Spacer(Modifier.height(10.dp))
