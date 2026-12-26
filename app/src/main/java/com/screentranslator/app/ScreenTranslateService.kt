@@ -220,6 +220,9 @@ class ScreenTranslateService : Service() {
     private var displayListener: DisplayManager.DisplayListener? = null
     private var displayMetricsRefresh: Runnable? = null
     private var geometryFinishRunnable: Runnable? = null
+    // Display/inset corrections are deferred while a finger is actively moving the frame.
+    // Pair fields: orientationChanged, requestInsets.
+    private var pendingOverlayGeometryUpdate: Pair<Boolean, Boolean>? = null
     private var moveHandleParams: WindowManager.LayoutParams? = null
     private var resizeHandleParams: WindowManager.LayoutParams? = null
     private var selectedJapaneseSource = false
@@ -584,6 +587,18 @@ class ScreenTranslateService : Service() {
         requestInsets: Boolean = true
     ) {
         val currentFrame = frame ?: return
+        if (glassInteractionActive) {
+            val pending = pendingOverlayGeometryUpdate
+            pendingOverlayGeometryUpdate = Pair(
+                (pending?.first == true) || orientationChanged,
+                (pending?.second == true) || requestInsets
+            )
+            Log.i(
+                "ScreenTranslator",
+                "Deferring overlay geometry correction until the active gesture ends"
+            )
+            return
+        }
         val params = currentFrame.params
         val bounds = frameMovementBounds()
         val availableWidth = bounds.width().coerceAtLeast(1)
@@ -648,7 +663,19 @@ class ScreenTranslateService : Service() {
         Log.i("ScreenTranslator", "Portrait top limit updated: $portraitTopLimit")
         // Insets are delivered during a view traversal; apply any correction afterwards.
         mainHandler.post {
-            if (frame == null || screenWidth > screenHeight || glassInteractionActive) return@post
+            if (frame == null || screenWidth > screenHeight) return@post
+            if (glassInteractionActive) {
+                val pending = pendingOverlayGeometryUpdate
+                pendingOverlayGeometryUpdate = Pair(
+                    pending?.first == true,
+                    pending?.second == true
+                )
+                Log.i(
+                    "ScreenTranslator",
+                    "Deferring portrait inset correction until the active gesture ends"
+                )
+                return@post
+            }
             if (!geometryAdjusting) beginGeometryAdjustment()
             updateOverlayForScreenGeometry(orientationChanged = false, requestInsets = false)
             scheduleGeometryAdjustmentFinish()
@@ -1387,26 +1414,31 @@ class ScreenTranslateService : Service() {
         resizeParams: WindowManager.LayoutParams,
         beforeTouchSync: () -> Unit
     ) {
+        // A pending layout callback must never relocate the independent hit windows
+        // in the middle of a drag. Let the gesture finish first, then sync once.
+        fun syncWhenGestureIsIdle() {
+            if (!surface.isAttachedToWindow) return
+            if (glassInteractionActive) {
+                surface.postOnAnimation { syncWhenGestureIsIdle() }
+                return
+            }
+            beforeTouchSync()
+            syncGripWindowsToSurface(
+                surface, frameWidth, frameHeight,
+                moveHandle, moveParams, resizeHandle, resizeParams
+            )
+        }
+
         val observer = surface.viewTreeObserver
         if (!observer.isAlive) {
-            surface.post {
-                beforeTouchSync()
-                syncGripWindowsToSurface(
-                    surface, frameWidth, frameHeight,
-                    moveHandle, moveParams, resizeHandle, resizeParams
-                )
-            }
+            surface.post { syncWhenGestureIsIdle() }
             return
         }
         val listener = object : ViewTreeObserver.OnPreDrawListener {
             override fun onPreDraw(): Boolean {
                 val currentObserver = surface.viewTreeObserver
                 if (currentObserver.isAlive) currentObserver.removeOnPreDrawListener(this)
-                beforeTouchSync()
-                syncGripWindowsToSurface(
-                    surface, frameWidth, frameHeight,
-                    moveHandle, moveParams, resizeHandle, resizeParams
-                )
+                syncWhenGestureIsIdle()
                 return true
             }
         }
@@ -1587,6 +1619,22 @@ class ScreenTranslateService : Service() {
     /** Resume detection once, after the final window geometry has been applied. */
     private fun finishGeometryAdjustment() {
         if (!geometryAdjusting) return
+        if (glassInteractionActive) {
+            // A delayed display/inset callback must not reopen frame processing mid-gesture.
+            geometryFinishRunnable?.let { mainHandler.removeCallbacks(it) }
+            geometryFinishRunnable = null
+            return
+        }
+
+        val pendingUpdate = pendingOverlayGeometryUpdate
+        pendingOverlayGeometryUpdate = null
+        if (pendingUpdate != null) {
+            updateOverlayForScreenGeometry(
+                orientationChanged = pendingUpdate.first,
+                requestInsets = pendingUpdate.second
+            )
+        }
+
         geometryAdjusting = false
         lastVisibleFrameHash = Long.MIN_VALUE
         lastPixelHash = Long.MIN_VALUE
