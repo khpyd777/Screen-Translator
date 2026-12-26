@@ -725,7 +725,7 @@ private fun TranslatorHome(activity: MainActivity) {
                         Spacer(Modifier.height(10.dp))
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text("当前版本", color = muted(), fontSize = 12.sp)
-                            Text("1.1.12", color = ink(), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            Text(BuildConfig.VERSION_NAME, color = ink(), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                         }
                         Spacer(Modifier.height(8.dp))
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -740,7 +740,7 @@ private fun TranslatorHome(activity: MainActivity) {
                     }
                 }
                 Text(
-                    "SCREEN TRANSLATOR  ·  GLASMIO  ·  V1.1.12",
+                    "SCREEN TRANSLATOR  ·  GLASMIO  ·  V${BuildConfig.VERSION_NAME.uppercase()}",
                     modifier = Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 12.dp),
                     color = muted().copy(alpha = 0.65f),
                     fontSize = 8.sp,
