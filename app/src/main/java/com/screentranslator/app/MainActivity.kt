@@ -41,6 +41,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -70,9 +71,11 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -290,6 +293,7 @@ private fun FreeUseNoticeDialog(
     onDismiss: () -> Unit,
     onOpenSource: () -> Unit,
 ) {
+    val linkButtonWidthPx = remember { mutableIntStateOf(0) }
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
@@ -352,6 +356,7 @@ private fun FreeUseNoticeDialog(
                             ) {
                                 GlasmioButton(
                                     onClick = onOpenSource,
+                                    modifier = Modifier.onSizeChanged { linkButtonWidthPx.intValue = it.width },
                                     size = GlasmioButtonSize.Small,
                                     emphasis = GlassEmphasis.Regular,
                                     sampleBackdrop = true,
@@ -374,6 +379,13 @@ private fun FreeUseNoticeDialog(
                             }
                             Spacer(Modifier.height(2.dp))
                             Row(
+                                modifier = Modifier.offset {
+                                    val squareWidth = 30.dp.roundToPx()
+                                    IntOffset(
+                                        x = ((linkButtonWidthPx.intValue - squareWidth) / 2).coerceAtLeast(0),
+                                        y = 0,
+                                    )
+                                },
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 GlassSurface(
