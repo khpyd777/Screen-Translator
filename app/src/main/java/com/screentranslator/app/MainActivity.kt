@@ -576,10 +576,18 @@ private fun TranslatorHome(activity: MainActivity) {
                     }
                 }
 
-                GlasmioToolbarActionGroup(
+                // Keep the actions as separate members. GlasmioToolbarContactRow
+                // fuses their outlines only when their live press geometry comes within
+                // the contact distance, then restores two independent glass capsules.
+                GlasmioToolbarContactRow(
                     modifier = Modifier.fillMaxWidth(),
-                    style = GlasmioToolbarActionStyle.Merged,
+                    backdrop = LocalGlassBackdrop.current,
+                    enabled = true,
                 ) {
+                    GlasmioToolbarActionGroup(
+                        modifier = Modifier.fillMaxWidth(),
+                        style = GlasmioToolbarActionStyle.Separated,
+                    ) {
                     GlasmioButton(
                         modifier = Modifier.weight(1.38f),
                         onClick = {
@@ -631,6 +639,7 @@ private fun TranslatorHome(activity: MainActivity) {
                     ) {
                         SfIcon("stop.fill", contentDescription = null, tint = ink(), size = 18.dp)
                         Text("关闭", color = ink(), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    }
                     }
                 }
 
