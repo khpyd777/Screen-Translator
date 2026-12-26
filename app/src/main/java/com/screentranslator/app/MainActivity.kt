@@ -135,6 +135,99 @@ private fun amplifiedOpacity(value: Float, neutralValue: Float, gain: Float): Fl
     }
 }
 
+private fun opacityPercentLabel(value: Float): String =
+    "${opacityPercentValue(value)}%"
+
+@Composable
+private fun ResetSettingsActions(
+    onSettingsClick: () -> Unit,
+    onResetClick: () -> Unit,
+) {
+    GlasmioToolbarContactRow(
+        backdrop = LocalGlassBackdrop.current,
+        enabled = true,
+    ) {
+        GlasmioToolbarActionGroup(
+            style = GlasmioToolbarActionStyle.Separated,
+        ) {
+            GlasmioIconButton(
+                onClick = onSettingsClick,
+                modifier = Modifier.size(32.dp),
+                size = 32.dp,
+                backdrop = LocalGlassBackdrop.current,
+                emphasis = GlassEmphasis.Regular,
+                sampleBackdrop = true,
+            ) {
+                SfIcon(
+                    "gearshape",
+                    "设置自定义默认值",
+                    tint = muted(),
+                    size = 15.dp,
+                )
+            }
+            ResetDefaultAction(onClick = onResetClick)
+        }
+    }
+}
+
+@Composable
+private fun DefaultOpacityEditor(
+    value: Float,
+    onValueChange: (Float) -> Unit,
+    onConfirm: () -> Unit,
+) {
+    Column {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "自定义默认值",
+                color = ink(),
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
+            )
+            Spacer(Modifier.weight(1f))
+            Text(
+                opacityPercentLabel(value),
+                color = ink(),
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+            )
+        }
+        GlasmioSlider(
+            backdrop = LocalGlassBackdrop.current,
+            value = value,
+            onValueChange = onValueChange,
+            valueRange = 0f..1f,
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End,
+        ) {
+            GlasmioButton(
+                onClick = onConfirm,
+                modifier = Modifier.width(64.dp),
+                size = GlasmioButtonSize.Small,
+                emphasis = GlassEmphasis.Regular,
+                sampleBackdrop = true,
+            ) {
+                Box(
+                    modifier = Modifier.width(44.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        "确认",
+                        modifier = Modifier.fillMaxWidth(),
+                        color = muted(),
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun ink(): Color = MaterialTheme.colorScheme.onSurface
 
@@ -223,6 +316,42 @@ private fun TranslatorHome(activity: MainActivity) {
             prefs.getFloat("triangle_grip_transparency", DEFAULT_TRIANGLE_GRIP_TRANSPARENCY)
         )
     }
+    var translationBackgroundDefaultOpacity by remember {
+        mutableFloatStateOf(
+            prefs.getFloat(
+                "translation_background_default_opacity",
+                DEFAULT_TRANSLATION_BACKGROUND_OPACITY
+            ).coerceIn(0f, 1f)
+        )
+    }
+    var frameBorderDefaultTransparency by remember {
+        mutableFloatStateOf(
+            prefs.getFloat(
+                "frame_border_default_transparency",
+                DEFAULT_FRAME_BORDER_TRANSPARENCY
+            ).coerceIn(0f, 1f)
+        )
+    }
+    var triangleGripDefaultTransparency by remember {
+        mutableFloatStateOf(
+            prefs.getFloat(
+                "triangle_grip_default_transparency",
+                DEFAULT_TRIANGLE_GRIP_TRANSPARENCY
+            ).coerceIn(0f, 1f)
+        )
+    }
+    var translationDefaultDraft by remember {
+        mutableFloatStateOf(translationBackgroundDefaultOpacity)
+    }
+    var frameBorderDefaultDraft by remember {
+        mutableFloatStateOf(frameBorderDefaultTransparency)
+    }
+    var triangleGripDefaultDraft by remember {
+        mutableFloatStateOf(triangleGripDefaultTransparency)
+    }
+    var translationDefaultEditorExpanded by remember { mutableStateOf(false) }
+    var frameBorderDefaultEditorExpanded by remember { mutableStateOf(false) }
+    var triangleGripDefaultEditorExpanded by remember { mutableStateOf(false) }
     var periodicFrameRecheckEnabled by remember {
         mutableStateOf(prefs.getBoolean("periodic_frame_recheck_enabled", true))
     }
@@ -544,25 +673,39 @@ private fun TranslatorHome(activity: MainActivity) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             SectionTitle("译文白底覆盖透明度", "TRANSLATION BACKGROUND OPACITY")
                             Spacer(Modifier.weight(1f))
-                            ResetDefaultAction {
-                                translationBackgroundOpacity = DEFAULT_TRANSLATION_BACKGROUND_OPACITY
-                                translationOpacityNeutral = DEFAULT_TRANSLATION_BACKGROUND_OPACITY
-                                prefs.edit().putFloat(
-                                    "translation_background_opacity",
-                                    DEFAULT_TRANSLATION_BACKGROUND_OPACITY
-                                ).apply()
-                                activity.startService(
-                                    Intent(activity, ScreenTranslateService::class.java)
-                                        .setAction(ScreenTranslateService.ACTION_UPDATE_TRANSLATION_BACKGROUND_OPACITY)
-                                        .putExtra(
-                                            ScreenTranslateService.EXTRA_TRANSLATION_BACKGROUND_OPACITY,
-                                            DEFAULT_TRANSLATION_BACKGROUND_OPACITY
-                                        )
-                                )
-                            }
+                            ResetSettingsActions(
+                                onSettingsClick = {
+                                    if (translationDefaultEditorExpanded) {
+                                        translationDefaultEditorExpanded = false
+                                    } else {
+                                        translationDefaultDraft = translationBackgroundDefaultOpacity
+                                        translationDefaultEditorExpanded = true
+                                    }
+                                },
+                                onResetClick = {
+                                    val resetValue = translationBackgroundDefaultOpacity
+                                    translationBackgroundOpacity = resetValue
+                                    translationOpacityNeutral = resetValue
+                                    prefs.edit().putFloat("translation_background_opacity", resetValue).apply()
+                                    activity.startService(
+                                        Intent(activity, ScreenTranslateService::class.java)
+                                            .setAction(ScreenTranslateService.ACTION_UPDATE_TRANSLATION_BACKGROUND_OPACITY)
+                                            .putExtra(
+                                                ScreenTranslateService.EXTRA_TRANSLATION_BACKGROUND_OPACITY,
+                                                resetValue
+                                            )
+                                    )
+                                },
+                            )
                             Spacer(Modifier.width(10.dp))
                             Text(
-                                (amplifiedOpacity(displayedTranslationBackgroundOpacity, translationOpacityNeutral, 5f) * 100).toInt().toString() + "%",
+                                opacityPercentLabel(
+                                    amplifiedOpacity(
+                                        displayedTranslationBackgroundOpacity,
+                                        translationOpacityNeutral,
+                                        5f
+                                    )
+                                ),
                                 color = ink(),
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Bold
@@ -586,6 +729,23 @@ private fun TranslatorHome(activity: MainActivity) {
                             },
                             valueRange = 0f..1f
                         )
+                        if (translationDefaultEditorExpanded) {
+                            Spacer(Modifier.height(8.dp))
+                            DefaultOpacityEditor(
+                                value = translationDefaultDraft,
+                                onValueChange = { translationDefaultDraft = it },
+                                onConfirm = {
+                                    translationBackgroundDefaultOpacity = translationDefaultDraft
+                                    prefs.edit()
+                                        .putFloat(
+                                            "translation_background_default_opacity",
+                                            translationDefaultDraft
+                                        )
+                                        .apply()
+                                    translationDefaultEditorExpanded = false
+                                },
+                            )
+                        }
                     }
                 }
 
@@ -594,25 +754,39 @@ private fun TranslatorHome(activity: MainActivity) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             SectionTitle("边框透明度", "FRAME BORDER TRANSPARENCY")
                             Spacer(Modifier.weight(1f))
-                            ResetDefaultAction {
-                                frameBorderTransparency = DEFAULT_FRAME_BORDER_TRANSPARENCY
-                                frameBorderOpacityNeutral = DEFAULT_FRAME_BORDER_TRANSPARENCY
-                                prefs.edit().putFloat(
-                                    "frame_border_transparency",
-                                    DEFAULT_FRAME_BORDER_TRANSPARENCY
-                                ).apply()
-                                activity.startService(
-                                    Intent(activity, ScreenTranslateService::class.java)
-                                        .setAction(ScreenTranslateService.ACTION_UPDATE_FRAME_BORDER_TRANSPARENCY)
-                                        .putExtra(
-                                            ScreenTranslateService.EXTRA_FRAME_BORDER_TRANSPARENCY,
-                                            DEFAULT_FRAME_BORDER_TRANSPARENCY
-                                        )
-                                )
-                            }
+                            ResetSettingsActions(
+                                onSettingsClick = {
+                                    if (frameBorderDefaultEditorExpanded) {
+                                        frameBorderDefaultEditorExpanded = false
+                                    } else {
+                                        frameBorderDefaultDraft = frameBorderDefaultTransparency
+                                        frameBorderDefaultEditorExpanded = true
+                                    }
+                                },
+                                onResetClick = {
+                                    val resetValue = frameBorderDefaultTransparency
+                                    frameBorderTransparency = resetValue
+                                    frameBorderOpacityNeutral = resetValue
+                                    prefs.edit().putFloat("frame_border_transparency", resetValue).apply()
+                                    activity.startService(
+                                        Intent(activity, ScreenTranslateService::class.java)
+                                            .setAction(ScreenTranslateService.ACTION_UPDATE_FRAME_BORDER_TRANSPARENCY)
+                                            .putExtra(
+                                                ScreenTranslateService.EXTRA_FRAME_BORDER_TRANSPARENCY,
+                                                resetValue
+                                            )
+                                    )
+                                },
+                            )
                             Spacer(Modifier.width(10.dp))
                             Text(
-                                (amplifiedOpacity(displayedFrameBorderTransparency, frameBorderOpacityNeutral, 5f) * 100).toInt().toString() + "%",
+                                opacityPercentLabel(
+                                    amplifiedOpacity(
+                                        displayedFrameBorderTransparency,
+                                        frameBorderOpacityNeutral,
+                                        5f
+                                    )
+                                ),
                                 color = ink(),
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Bold
@@ -638,6 +812,23 @@ private fun TranslatorHome(activity: MainActivity) {
                             },
                             valueRange = 0f..1f
                         )
+                        if (frameBorderDefaultEditorExpanded) {
+                            Spacer(Modifier.height(8.dp))
+                            DefaultOpacityEditor(
+                                value = frameBorderDefaultDraft,
+                                onValueChange = { frameBorderDefaultDraft = it },
+                                onConfirm = {
+                                    frameBorderDefaultTransparency = frameBorderDefaultDraft
+                                    prefs.edit()
+                                        .putFloat(
+                                            "frame_border_default_transparency",
+                                            frameBorderDefaultDraft
+                                        )
+                                        .apply()
+                                    frameBorderDefaultEditorExpanded = false
+                                },
+                            )
+                        }
                     }
                 }
 
@@ -646,24 +837,32 @@ private fun TranslatorHome(activity: MainActivity) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             SectionTitle("三角按键透明度", "TRIANGLE BUTTON TRANSPARENCY")
                             Spacer(Modifier.weight(1f))
-                            ResetDefaultAction {
-                                triangleGripTransparency = DEFAULT_TRIANGLE_GRIP_TRANSPARENCY
-                                prefs.edit().putFloat(
-                                    "triangle_grip_transparency",
-                                    DEFAULT_TRIANGLE_GRIP_TRANSPARENCY
-                                ).apply()
-                                activity.startService(
-                                    Intent(activity, ScreenTranslateService::class.java)
-                                        .setAction(ScreenTranslateService.ACTION_UPDATE_TRIANGLE_GRIP_TRANSPARENCY)
-                                        .putExtra(
-                                            ScreenTranslateService.EXTRA_TRIANGLE_GRIP_TRANSPARENCY,
-                                            DEFAULT_TRIANGLE_GRIP_TRANSPARENCY
-                                        )
-                                )
-                            }
+                            ResetSettingsActions(
+                                onSettingsClick = {
+                                    if (triangleGripDefaultEditorExpanded) {
+                                        triangleGripDefaultEditorExpanded = false
+                                    } else {
+                                        triangleGripDefaultDraft = triangleGripDefaultTransparency
+                                        triangleGripDefaultEditorExpanded = true
+                                    }
+                                },
+                                onResetClick = {
+                                    val resetValue = triangleGripDefaultTransparency
+                                    triangleGripTransparency = resetValue
+                                    prefs.edit().putFloat("triangle_grip_transparency", resetValue).apply()
+                                    activity.startService(
+                                        Intent(activity, ScreenTranslateService::class.java)
+                                            .setAction(ScreenTranslateService.ACTION_UPDATE_TRIANGLE_GRIP_TRANSPARENCY)
+                                            .putExtra(
+                                                ScreenTranslateService.EXTRA_TRIANGLE_GRIP_TRANSPARENCY,
+                                                resetValue
+                                            )
+                                    )
+                                },
+                            )
                             Spacer(Modifier.width(10.dp))
                             Text(
-                                (displayedTriangleGripTransparency * 100).toInt().toString() + "%",
+                                opacityPercentLabel(displayedTriangleGripTransparency),
                                 color = ink(),
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Bold
@@ -689,10 +888,25 @@ private fun TranslatorHome(activity: MainActivity) {
                             },
                             valueRange = 0f..1f
                         )
+                        if (triangleGripDefaultEditorExpanded) {
+                            Spacer(Modifier.height(8.dp))
+                            DefaultOpacityEditor(
+                                value = triangleGripDefaultDraft,
+                                onValueChange = { triangleGripDefaultDraft = it },
+                                onConfirm = {
+                                    triangleGripDefaultTransparency = triangleGripDefaultDraft
+                                    prefs.edit()
+                                        .putFloat(
+                                            "triangle_grip_default_transparency",
+                                            triangleGripDefaultDraft
+                                        )
+                                        .apply()
+                                    triangleGripDefaultEditorExpanded = false
+                                },
+                            )
+                        }
                     }
                 }
-
-
 
             }
 
