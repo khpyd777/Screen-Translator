@@ -293,7 +293,7 @@ private fun FreeUseNoticeDialog(
     onDismiss: () -> Unit,
     onOpenSource: () -> Unit,
 ) {
-    val linkButtonWidthPx = remember { mutableIntStateOf(0) }
+    var linkButtonWidthPx by remember { mutableStateOf(0) }
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
@@ -356,7 +356,7 @@ private fun FreeUseNoticeDialog(
                             ) {
                                 GlasmioButton(
                                     onClick = onOpenSource,
-                                    modifier = Modifier.onSizeChanged { linkButtonWidthPx.intValue = it.width },
+                                    modifier = Modifier.onSizeChanged { linkButtonWidthPx = it.width },
                                     size = GlasmioButtonSize.Small,
                                     emphasis = GlassEmphasis.Regular,
                                     sampleBackdrop = true,
@@ -382,7 +382,7 @@ private fun FreeUseNoticeDialog(
                                 modifier = Modifier.offset {
                                     val squareWidth = 30.dp.roundToPx()
                                     IntOffset(
-                                        x = ((linkButtonWidthPx.intValue - squareWidth) / 2).coerceAtLeast(0),
+                                        x = ((linkButtonWidthPx - squareWidth) / 2).coerceAtLeast(0),
                                         y = 0,
                                     )
                                 },
