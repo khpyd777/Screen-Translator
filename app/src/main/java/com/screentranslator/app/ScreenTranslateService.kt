@@ -123,6 +123,7 @@ class ScreenTranslateService : Service() {
         const val ACTION_UPDATE_FRAME_BORDER_TRANSPARENCY = "screen.update_frame_border_transparency"
         const val ACTION_UPDATE_TRIANGLE_GRIP_TRANSPARENCY = "screen.update_triangle_grip_transparency"
         const val ACTION_UPDATE_PERIODIC_FRAME_RECHECK = "screen.update_periodic_frame_recheck"
+        const val ACTION_UPDATE_SCREEN_FRAME_RATE = "screen.update_screen_frame_rate"
         const val EXTRA_RESULT_CODE = "resultCode"
         const val EXTRA_DATA = "projectionData"
         const val EXTRA_SOURCE_JAPANESE = "sourceJapanese"
@@ -130,10 +131,10 @@ class ScreenTranslateService : Service() {
         const val EXTRA_FRAME_BORDER_TRANSPARENCY = "frameBorderTransparency"
         const val EXTRA_TRIANGLE_GRIP_TRANSPARENCY = "triangleGripTransparency"
         const val EXTRA_PERIODIC_FRAME_RECHECK_ENABLED = "periodicFrameRecheckEnabled"
+        const val EXTRA_SCREEN_FRAME_RATE = "screenFrameRate"
         private const val CHANNEL = "screen_translator"
         private const val NOTIFICATION_ID = 19
-        // Sample lightly and wait for a short stable interval before OCR.
-        private const val FRAME_INTERVAL_MS = 40L
+        // ScreenFrameRate keeps the previous 40 ms cadence for the Default option.
         private const val LANDSCAPE_DEEP_SCAN_INTERVAL_MS = 8_000L
         private const val PORTRAIT_DEEP_SCAN_INTERVAL_MS = 12_000L
         private const val MAX_TRANSLATION_WORKERS = 6
@@ -232,12 +233,15 @@ class ScreenTranslateService : Service() {
     private var frameBorderTransparency = 0.40f
     private var triangleGripTransparency = 0.20f
     private var periodicFrameRecheckEnabled = true
+    private var screenFrameRate = ScreenFrameRate.DEFAULT_OPTION
+    private var frameIntervalNanos = ScreenFrameRate.intervalNanos(ScreenFrameRate.DEFAULT_OPTION)
     private var latinRecognizer: TextRecognizer? = null
     private var japaneseRecognizer: TextRecognizer? = null
     private var capturePending = false // Accessed only on main thread.
     private var frameCompareGeneration = 0L // Accessed only on main thread.
     private var frameCompareWatchdog: Runnable? = null // Accessed only on main thread.
-    private var lastCaptureAt = 0L
+    // Monotonic timestamp of the last lightweight screen sample, in nanoseconds.
+    private var lastCaptureAtNanos = 0L
     private var lastLandscapeDeepScanAt = 0L
     private var lastPortraitDeepScanAt = 0L
     @Volatile private var lastPixelHash = Long.MIN_VALUE
@@ -272,7 +276,7 @@ class ScreenTranslateService : Service() {
                 // was waiting for a network retry while the service was paused.
                 lastVisibleFrameHash = Long.MIN_VALUE
                 lastPixelHash = Long.MIN_VALUE
-                lastCaptureAt = 0L
+                lastCaptureAtNanos = 0L
             }
             ACTION_UPDATE_TRANSLATION_BACKGROUND_OPACITY -> {
                 translationBackgroundOpacity = intent
@@ -314,6 +318,25 @@ class ScreenTranslateService : Service() {
                         if (enabled) "画面定时复查已开启"
                         else "画面定时复查已关闭 · 画面变化检测仍运行"
                     )
+                }
+                if (projection == null) stopSelf(startId)
+            }
+            ACTION_UPDATE_SCREEN_FRAME_RATE -> {
+                val requestedRate = intent?.getIntExtra(
+                    EXTRA_SCREEN_FRAME_RATE,
+                    screenFrameRate
+                ) ?: screenFrameRate
+                val normalizedRate = ScreenFrameRate.normalize(requestedRate)
+                if (normalizedRate != screenFrameRate) {
+                    screenFrameRate = normalizedRate
+                    frameIntervalNanos = ScreenFrameRate.intervalNanos(normalizedRate)
+                    lastCaptureAtNanos = 0L
+                    val rateLabel = if (normalizedRate == ScreenFrameRate.DEFAULT_OPTION) {
+                        "默认（约 25 次/秒）"
+                    } else {
+                        "目标 $normalizedRate 帧/秒"
+                    }
+                    updateHeaderStatus("屏幕帧率已切换：$rateLabel")
                 }
                 if (projection == null) stopSelf(startId)
             }
@@ -365,6 +388,10 @@ class ScreenTranslateService : Service() {
             EXTRA_PERIODIC_FRAME_RECHECK_ENABLED,
             true
         )
+        screenFrameRate = ScreenFrameRate.normalize(
+            intent.getIntExtra(EXTRA_SCREEN_FRAME_RATE, ScreenFrameRate.DEFAULT_OPTION)
+        )
+        frameIntervalNanos = ScreenFrameRate.intervalNanos(screenFrameRate)
         engine = TranslatorEngine().also { translator ->
             translator.onStatus = { message -> updateHeaderStatus(message) }
         }
@@ -498,7 +525,7 @@ class ScreenTranslateService : Service() {
 
         lastVisibleFrameHash = Long.MIN_VALUE
         lastPixelHash = Long.MIN_VALUE
-        lastCaptureAt = 0L
+        lastCaptureAtNanos = 0L
         Log.i(
             "ScreenTranslator",
             "Physical display changed to ${width}x${height}; orientationChanged=$orientationChanged"
@@ -521,7 +548,7 @@ class ScreenTranslateService : Service() {
         resizeCaptureSurface(width, height, metrics.densityDpi)
         lastVisibleFrameHash = Long.MIN_VALUE
         lastPixelHash = Long.MIN_VALUE
-        lastCaptureAt = 0L
+        lastCaptureAtNanos = 0L
         scheduleGeometryAdjustmentFinish()
         Log.i("ScreenTranslator", "Captured content resized to ${width}x${height}")
     }
@@ -565,7 +592,7 @@ class ScreenTranslateService : Service() {
         }
         lastVisibleFrameHash = Long.MIN_VALUE
         lastPixelHash = Long.MIN_VALUE
-        lastCaptureAt = 0L
+        lastCaptureAtNanos = 0L
         scheduleGeometryAdjustmentFinish()
     }
 
@@ -914,7 +941,8 @@ class ScreenTranslateService : Service() {
             return
         }
         val now = SystemClock.elapsedRealtime()
-        if (now - lastCaptureAt < FRAME_INTERVAL_MS) {
+        val nowNanos = SystemClock.elapsedRealtimeNanos()
+        if (nowNanos - lastCaptureAtNanos < frameIntervalNanos) {
             try { source.acquireLatestImage()?.close() } catch (_: Exception) { }
             return
         }
@@ -928,7 +956,7 @@ class ScreenTranslateService : Service() {
         capturePending = true
         val compareGeneration = ++frameCompareGeneration
         armFrameCompareWatchdog(compareGeneration)
-        lastCaptureAt = now
+        lastCaptureAtNanos = nowNanos
         // Hash the full frame. A translation label changing over source text must not
         // mask later changes in that same part of the screen.
         val visibleImage = try { source.acquireLatestImage() } catch (error: Exception) {
@@ -1468,7 +1496,7 @@ class ScreenTranslateService : Service() {
             capturePending = false
             lastVisibleFrameHash = Long.MIN_VALUE
             lastPixelHash = Long.MIN_VALUE
-            lastCaptureAt = 0L
+            lastCaptureAtNanos = 0L
             scheduleCaptureRetry("切屏画面检测等待超时")
             Log.w("ScreenTranslator", "Frame comparison watchdog reopened the capture loop")
         }
@@ -1499,7 +1527,7 @@ class ScreenTranslateService : Service() {
                 // and the online translation pipeline again without user interaction.
                 lastVisibleFrameHash = Long.MIN_VALUE
                 lastPixelHash = Long.MIN_VALUE
-                lastCaptureAt = 0L
+                lastCaptureAtNanos = 0L
             }
         }
         translationRetryRunnable = retry
@@ -1520,7 +1548,7 @@ class ScreenTranslateService : Service() {
             if (!paused.get() && projection != null) {
                 lastVisibleFrameHash = Long.MIN_VALUE
                 lastPixelHash = Long.MIN_VALUE
-                lastCaptureAt = 0L
+                lastCaptureAtNanos = 0L
                 Log.i("ScreenTranslator", "Capture retry gates reopened after: $reason")
             }
         }
@@ -1626,7 +1654,7 @@ class ScreenTranslateService : Service() {
         capturePending = false
         lastVisibleFrameHash = Long.MIN_VALUE
         lastPixelHash = Long.MIN_VALUE
-        lastCaptureAt = 0L
+        lastCaptureAtNanos = 0L
         // Keep the last completed translation visible; only the frame follows the finger.
     }
 
@@ -1652,7 +1680,7 @@ class ScreenTranslateService : Service() {
         geometryAdjusting = false
         lastVisibleFrameHash = Long.MIN_VALUE
         lastPixelHash = Long.MIN_VALUE
-        lastCaptureAt = 0L
+        lastCaptureAtNanos = 0L
         Log.i("ScreenTranslator", "Geometry adjustment finished; fresh frame comparison enabled")
     }
 
@@ -2027,7 +2055,7 @@ class ScreenTranslateService : Service() {
         capturePending = false
         lastVisibleFrameHash = Long.MIN_VALUE
         lastPixelHash = Long.MIN_VALUE
-        lastCaptureAt = 0L
+        lastCaptureAtNanos = 0L
         scheduleCaptureRetry(reason, 450L)
     }
 

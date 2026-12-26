@@ -226,6 +226,13 @@ private fun TranslatorHome(activity: MainActivity) {
     var periodicFrameRecheckEnabled by remember {
         mutableStateOf(prefs.getBoolean("periodic_frame_recheck_enabled", true))
     }
+    var screenFrameRate by remember {
+        mutableStateOf(
+            ScreenFrameRate.normalize(
+                prefs.getInt("screen_frame_rate", ScreenFrameRate.DEFAULT_OPTION)
+            )
+        )
+    }
     var translationOpacityNeutral by remember {
         mutableFloatStateOf(translationBackgroundOpacity)
     }
@@ -312,6 +319,10 @@ private fun TranslatorHome(activity: MainActivity) {
                 putExtra(
                     ScreenTranslateService.EXTRA_PERIODIC_FRAME_RECHECK_ENABLED,
                     periodicFrameRecheckEnabled
+                )
+                putExtra(
+                    ScreenTranslateService.EXTRA_SCREEN_FRAME_RATE,
+                    screenFrameRate
                 )
             }
             ContextCompat.startForegroundService(activity, service)
@@ -404,7 +415,11 @@ private fun TranslatorHome(activity: MainActivity) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             LiveDot()
                             Spacer(Modifier.width(7.dp))
-                            Text("画面轻量检测目标：每秒约 25 次", color = muted(), fontSize = 10.sp)
+                            Text(
+                                "画面轻量检测目标：每秒约 ${if (screenFrameRate == ScreenFrameRate.DEFAULT_OPTION) 25 else screenFrameRate} 次",
+                                color = muted(),
+                                fontSize = 10.sp
+                            )
                         }
                         Text(
                             "只有 OCR 确认识别文字发生变化，才会启动翻译；画面动画不重复翻译。",
@@ -430,7 +445,7 @@ private fun TranslatorHome(activity: MainActivity) {
                                 if (periodicFrameRecheckEnabled) {
                                     "开启：横屏每 8 秒、竖屏每 12 秒额外复查原文。"
                                 } else {
-                                    "关闭：不做定时复查；画面变化检测仍保持每秒约 25 次。"
+                                    "关闭：不做定时复查；画面变化检测仍按当前屏幕帧率设置运行。"
                                 },
                                 color = muted(),
                                 fontSize = 10.sp,
@@ -458,6 +473,53 @@ private fun TranslatorHome(activity: MainActivity) {
                     }
                 }
 
+            }
+
+            if (selectedTab == "adjust") {
+                LiquidGlassPanel {
+                    Column {
+                        SectionTitle("屏幕帧率", "SCREEN FRAME RATE")
+                        Spacer(Modifier.height(10.dp))
+                        GlasmioSegmentedControl(
+                            items = listOf(
+                                ScreenFrameRate.DEFAULT_OPTION to "默认",
+                                60 to "60",
+                                90 to "90",
+                                120 to "120"
+                            ),
+                            selected = screenFrameRate,
+                            onSelected = { selectedRate ->
+                                screenFrameRate = selectedRate
+                                prefs.edit().putInt("screen_frame_rate", selectedRate).apply()
+                                activity.startService(
+                                    Intent(activity, ScreenTranslateService::class.java)
+                                        .setAction(ScreenTranslateService.ACTION_UPDATE_SCREEN_FRAME_RATE)
+                                        .putExtra(
+                                            ScreenTranslateService.EXTRA_SCREEN_FRAME_RATE,
+                                            selectedRate
+                                        )
+                                )
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            height = 44.dp,
+                            backdrop = LocalGlassBackdrop.current,
+                        )
+                        Spacer(Modifier.height(7.dp))
+                        Text(
+                            "默认：保持原有约 25 次/秒的画面检测频率。",
+                            color = muted(),
+                            fontSize = 10.sp,
+                            lineHeight = 15.sp
+                        )
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            "帧率越高可能会导致画面卡顿或闪退",
+                            color = muted(),
+                            fontSize = 10.sp,
+                            lineHeight = 15.sp
+                        )
+                    }
+                }
             }
 
             if (selectedTab == "home") {
