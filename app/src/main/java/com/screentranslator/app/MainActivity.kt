@@ -24,6 +24,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
@@ -139,8 +140,25 @@ private fun ink(): Color = MaterialTheme.colorScheme.onSurface
 @Composable
 private fun muted(): Color = MaterialTheme.colorScheme.onSurfaceVariant
 
+@Composable
+private fun ResetDefaultAction(onClick: () -> Unit) {
+    Text(
+        text = "恢复默认",
+        modifier = Modifier
+            .clip(CircleShape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 5.dp),
+        color = muted(),
+        fontSize = 10.sp,
+        fontWeight = FontWeight.Medium
+    )
+}
+
 private val Aqua = Color(0xFF6FE8F1)
 private val Sky = Color(0xFF83C8FF)
+private const val DEFAULT_TRANSLATION_BACKGROUND_OPACITY = 0.70f
+private const val DEFAULT_FRAME_BORDER_TRANSPARENCY = 0.40f
+private const val DEFAULT_TRIANGLE_GRIP_TRANSPARENCY = 0.20f
 private const val DEFAULT_GLASS_TRANSPARENCY = 0.85f
 private val LocalGlassTransparency = staticCompositionLocalOf { DEFAULT_GLASS_TRANSPARENCY }
 
@@ -164,31 +182,33 @@ private fun TranslatorHome(activity: MainActivity) {
         mutableStateOf(prefs.getBoolean("dark_appearance", true))
     }
     var translationBackgroundOpacity by remember {
-        mutableFloatStateOf(prefs.getFloat("translation_background_opacity", 0.70f))
+        mutableFloatStateOf(
+            prefs.getFloat("translation_background_opacity", DEFAULT_TRANSLATION_BACKGROUND_OPACITY)
+        )
     }
     var frameBorderTransparency by remember {
-        mutableFloatStateOf(prefs.getFloat("frame_border_transparency", 0.40f))
+        mutableFloatStateOf(
+            prefs.getFloat("frame_border_transparency", DEFAULT_FRAME_BORDER_TRANSPARENCY)
+        )
     }
     var triangleGripTransparency by remember {
         mutableFloatStateOf(
-            prefs.getFloat(
-                "triangle_grip_transparency",
-                prefs.getFloat("frame_border_transparency", 0.40f)
-            )
+            prefs.getFloat("triangle_grip_transparency", DEFAULT_TRIANGLE_GRIP_TRANSPARENCY)
         )
     }
     var periodicFrameRecheckEnabled by remember {
         mutableStateOf(prefs.getBoolean("periodic_frame_recheck_enabled", true))
     }
-    val translationOpacityNeutral = remember { translationBackgroundOpacity }
-    val frameBorderOpacityNeutral = remember { frameBorderTransparency }
-    val triangleGripOpacityNeutral = remember { triangleGripTransparency }
+    var translationOpacityNeutral by remember {
+        mutableFloatStateOf(translationBackgroundOpacity)
+    }
+    var frameBorderOpacityNeutral by remember {
+        mutableFloatStateOf(frameBorderTransparency)
+    }
     val effectiveTranslationBackgroundOpacity =
         amplifiedOpacity(translationBackgroundOpacity, translationOpacityNeutral, 3f)
     val effectiveFrameBorderTransparency =
         amplifiedOpacity(frameBorderTransparency, frameBorderOpacityNeutral, 2f)
-    val effectiveTriangleGripTransparency =
-        amplifiedOpacity(triangleGripTransparency, triangleGripOpacityNeutral, 3f)
     var translationOpacitySliderDragging by remember { mutableStateOf(false) }
     var frameBorderTransparencySliderDragging by remember { mutableStateOf(false) }
     var triangleGripTransparencySliderDragging by remember { mutableStateOf(false) }
@@ -259,7 +279,7 @@ private fun TranslatorHome(activity: MainActivity) {
                 )
                 putExtra(
                     ScreenTranslateService.EXTRA_TRIANGLE_GRIP_TRANSPARENCY,
-                    effectiveTriangleGripTransparency
+                    triangleGripTransparency
                 )
                 putExtra(
                     ScreenTranslateService.EXTRA_PERIODIC_FRAME_RECHECK_ENABLED,
@@ -434,6 +454,22 @@ private fun TranslatorHome(activity: MainActivity) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             SectionTitle("译文白底覆盖透明度", "TRANSLATION BACKGROUND OPACITY")
                             Spacer(Modifier.weight(1f))
+                            ResetDefaultAction {
+                                translationBackgroundOpacity = DEFAULT_TRANSLATION_BACKGROUND_OPACITY
+                                translationOpacityNeutral = DEFAULT_TRANSLATION_BACKGROUND_OPACITY
+                                prefs.edit().putFloat(
+                                    "translation_background_opacity",
+                                    DEFAULT_TRANSLATION_BACKGROUND_OPACITY
+                                ).apply()
+                                activity.startService(
+                                    Intent(activity, ScreenTranslateService::class.java)
+                                        .setAction(ScreenTranslateService.ACTION_UPDATE_TRANSLATION_BACKGROUND_OPACITY)
+                                        .putExtra(
+                                            ScreenTranslateService.EXTRA_TRANSLATION_BACKGROUND_OPACITY,
+                                            DEFAULT_TRANSLATION_BACKGROUND_OPACITY
+                                        )
+                                )
+                            }
                             Text(
                                 (amplifiedOpacity(displayedTranslationBackgroundOpacity, translationOpacityNeutral, 3f) * 100).toInt().toString() + "%",
                                 color = ink(),
@@ -459,7 +495,6 @@ private fun TranslatorHome(activity: MainActivity) {
                             },
                             valueRange = 0f..1f
                         )
-                        Text("默认 70%；灵敏度提高到原来的 3 倍，滑杆全程连续有效，最左端才达到 0。", color = muted(), fontSize = 10.sp)
                     }
                 }
 
@@ -468,6 +503,22 @@ private fun TranslatorHome(activity: MainActivity) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             SectionTitle("边框透明度", "FRAME BORDER TRANSPARENCY")
                             Spacer(Modifier.weight(1f))
+                            ResetDefaultAction {
+                                frameBorderTransparency = DEFAULT_FRAME_BORDER_TRANSPARENCY
+                                frameBorderOpacityNeutral = DEFAULT_FRAME_BORDER_TRANSPARENCY
+                                prefs.edit().putFloat(
+                                    "frame_border_transparency",
+                                    DEFAULT_FRAME_BORDER_TRANSPARENCY
+                                ).apply()
+                                activity.startService(
+                                    Intent(activity, ScreenTranslateService::class.java)
+                                        .setAction(ScreenTranslateService.ACTION_UPDATE_FRAME_BORDER_TRANSPARENCY)
+                                        .putExtra(
+                                            ScreenTranslateService.EXTRA_FRAME_BORDER_TRANSPARENCY,
+                                            DEFAULT_FRAME_BORDER_TRANSPARENCY
+                                        )
+                                )
+                            }
                             Text(
                                 (amplifiedOpacity(displayedFrameBorderTransparency, frameBorderOpacityNeutral, 2f) * 100).toInt().toString() + "%",
                                 color = ink(),
@@ -495,12 +546,6 @@ private fun TranslatorHome(activity: MainActivity) {
                             },
                             valueRange = 0f..1f
                         )
-                        Text(
-                            "只调整悬浮框最外侧边框；默认 40%，灵敏度提高到原来的 2 倍，越往右越透明。",
-                            color = muted(),
-                            fontSize = 10.sp,
-                            lineHeight = 15.sp
-                        )
                     }
                 }
 
@@ -509,8 +554,23 @@ private fun TranslatorHome(activity: MainActivity) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             SectionTitle("三角按键透明度", "TRIANGLE BUTTON TRANSPARENCY")
                             Spacer(Modifier.weight(1f))
+                            ResetDefaultAction {
+                                triangleGripTransparency = DEFAULT_TRIANGLE_GRIP_TRANSPARENCY
+                                prefs.edit().putFloat(
+                                    "triangle_grip_transparency",
+                                    DEFAULT_TRIANGLE_GRIP_TRANSPARENCY
+                                ).apply()
+                                activity.startService(
+                                    Intent(activity, ScreenTranslateService::class.java)
+                                        .setAction(ScreenTranslateService.ACTION_UPDATE_TRIANGLE_GRIP_TRANSPARENCY)
+                                        .putExtra(
+                                            ScreenTranslateService.EXTRA_TRIANGLE_GRIP_TRANSPARENCY,
+                                            DEFAULT_TRIANGLE_GRIP_TRANSPARENCY
+                                        )
+                                )
+                            }
                             Text(
-                                (amplifiedOpacity(displayedTriangleGripTransparency, triangleGripOpacityNeutral, 3f) * 100).toInt().toString() + "%",
+                                (displayedTriangleGripTransparency * 100).toInt().toString() + "%",
                                 color = ink(),
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Bold
@@ -530,17 +590,11 @@ private fun TranslatorHome(activity: MainActivity) {
                                         .setAction(ScreenTranslateService.ACTION_UPDATE_TRIANGLE_GRIP_TRANSPARENCY)
                                         .putExtra(
                                             ScreenTranslateService.EXTRA_TRIANGLE_GRIP_TRANSPARENCY,
-                                            amplifiedOpacity(it, triangleGripOpacityNeutral, 3f)
+                                            it
                                         )
                                 )
                             },
                             valueRange = 0f..1f
-                        )
-                        Text(
-                            "只调整左上角移动与右下角缩放三角按键；默认 40%，灵敏度提高到原来的 3 倍，越往右越透明。",
-                            color = muted(),
-                            fontSize = 10.sp,
-                            lineHeight = 15.sp
                         )
                     }
                 }

@@ -400,7 +400,7 @@ class ScreenTranslateService : Service() {
         ).coerceIn(0f, 1f)
         triangleGripTransparency = intent.getFloatExtra(
             EXTRA_TRIANGLE_GRIP_TRANSPARENCY,
-            frameBorderTransparency
+            0.20f
         ).coerceIn(0f, 1f)
         showFrame(0.88f)
 
