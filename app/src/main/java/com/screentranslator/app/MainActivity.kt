@@ -41,7 +41,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -71,11 +70,9 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -293,7 +290,6 @@ private fun FreeUseNoticeDialog(
     onDismiss: () -> Unit,
     onOpenSource: () -> Unit,
 ) {
-    var linkButtonWidthPx by remember { mutableStateOf(0) }
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
@@ -344,81 +340,65 @@ private fun FreeUseNoticeDialog(
                         lineHeight = 21.sp,
                     )
                     Spacer(Modifier.height(15.dp))
-                    GlasmioToolbarContactRow(
+                    Row(
                         modifier = Modifier.fillMaxWidth(),
-                        backdrop = LocalGlassBackdrop.current,
-                        enabled = true,
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(9.dp),
                     ) {
-                        Column(Modifier.fillMaxWidth()) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
+                        GlasmioButton(
+                            onClick = onOpenSource,
+                            size = GlasmioButtonSize.Small,
+                            emphasis = GlassEmphasis.Regular,
+                            sampleBackdrop = true,
+                        ) {
+                            Text(
+                                "前往链接",
+                                color = ink(),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                        Text(
+                            "https://github.com/khpyd777/Screen-Translator",
+                            modifier = Modifier.weight(1f),
+                            color = muted(),
+                            fontSize = 9.sp,
+                            lineHeight = 13.sp,
+                        )
+                    }
+                    Spacer(Modifier.height(13.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        GlassSurface(
+                            modifier = Modifier.size(30.dp),
+                            backdrop = LocalGlassBackdrop.current,
+                            shape = ContinuousRoundedRectangle(7.dp),
+                            emphasis = GlassEmphasis.Regular,
+                            sampleBackdrop = true,
+                            onClick = { onDontShowAgainChange(!dontShowAgain) },
+                        ) {
+                            Box(
+                                modifier = Modifier.fillMaxSize(),
+                                contentAlignment = Alignment.Center,
                             ) {
-                                GlasmioButton(
-                                    onClick = onOpenSource,
-                                    modifier = Modifier.onSizeChanged { linkButtonWidthPx = it.width },
-                                    size = GlasmioButtonSize.Small,
-                                    emphasis = GlassEmphasis.Regular,
-                                    sampleBackdrop = true,
-                                ) {
-                                    Text(
-                                        "前往链接",
-                                        color = ink(),
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                    )
-                                }
-                                Spacer(Modifier.width(9.dp))
-                                Text(
-                                    "https://github.com/khpyd777/Screen-Translator",
-                                    modifier = Modifier.weight(1f),
-                                    color = muted(),
-                                    fontSize = 9.sp,
-                                    lineHeight = 13.sp,
-                                )
-                            }
-                            Spacer(Modifier.height(2.dp))
-                            Row(
-                                modifier = Modifier.offset {
-                                    val squareWidth = 30.dp.roundToPx()
-                                    IntOffset(
-                                        x = ((linkButtonWidthPx - squareWidth) / 2).coerceAtLeast(0),
-                                        y = 0,
-                                    )
-                                },
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                GlassSurface(
-                                    modifier = Modifier.size(30.dp),
-                                    backdrop = LocalGlassBackdrop.current,
-                                    shape = ContinuousRoundedRectangle(7.dp),
-                                    emphasis = GlassEmphasis.Regular,
-                                    sampleBackdrop = true,
-                                    onClick = { onDontShowAgainChange(!dontShowAgain) },
-                                ) {
-                                    Box(
-                                        modifier = Modifier.fillMaxSize(),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        SfIcon(
-                                            if (dontShowAgain) "checkmark.square.fill" else "square",
-                                            if (dontShowAgain) "已选择不再显示" else "选择不再显示",
-                                            tint = ink(),
-                                            size = 17.dp,
-                                        )
-                                    }
-                                }
-                                Spacer(Modifier.width(8.dp))
-                                Text(
-                                    "不再显示",
-                                    modifier = Modifier.clickable {
-                                        onDontShowAgainChange(!dontShowAgain)
-                                    },
-                                    color = muted(),
-                                    fontSize = 11.sp,
+                                SfIcon(
+                                    if (dontShowAgain) "checkmark.square.fill" else "square",
+                                    if (dontShowAgain) "已选择不再显示" else "选择不再显示",
+                                    tint = ink(),
+                                    size = 17.dp,
                                 )
                             }
                         }
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            "不再显示",
+                            modifier = Modifier.clickable {
+                                onDontShowAgainChange(!dontShowAgain)
+                            },
+                            color = muted(),
+                            fontSize = 11.sp,
+                        )
                     }
                 }
             }
