@@ -60,6 +60,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -74,6 +75,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import kotlin.math.pow
 import kotlinx.coroutines.Dispatchers
@@ -281,6 +284,124 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
+private fun FreeUseNoticeDialog(
+    dontShowAgain: Boolean,
+    onDontShowAgainChange: (Boolean) -> Unit,
+    onDismiss: () -> Unit,
+    onOpenSource: () -> Unit,
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            GlassSurface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = ContinuousRoundedRectangle(27.dp),
+                emphasis = GlassEmphasis.Regular,
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 18.dp, vertical = 16.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "免费使用声明",
+                            modifier = Modifier.weight(1f),
+                            color = ink(),
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        GlasmioIconButton(
+                            modifier = Modifier.size(34.dp),
+                            onClick = onDismiss,
+                            size = 34.dp,
+                            backdrop = LocalGlassBackdrop.current,
+                            emphasis = GlassEmphasis.Regular,
+                            sampleBackdrop = true,
+                        ) {
+                            SfIcon("xmark", "关闭弹窗", tint = ink(), size = 15.dp)
+                        }
+                    }
+                    Spacer(Modifier.height(13.dp))
+                    Text(
+                        "此翻译软件为免费，不收1分钱，不收1分钱，不收1分钱，所有源码均已在Git开源，如下载到盗版，请删除后进行退款。",
+                        color = ink(),
+                        fontSize = 13.sp,
+                        lineHeight = 21.sp,
+                    )
+                    Spacer(Modifier.height(15.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(9.dp),
+                    ) {
+                        GlasmioButton(
+                            onClick = onOpenSource,
+                            size = GlasmioButtonSize.Small,
+                            emphasis = GlassEmphasis.Regular,
+                            sampleBackdrop = true,
+                        ) {
+                            Text(
+                                "前往链接",
+                                color = ink(),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                        Text(
+                            "https://github.com/khpyd777/Screen-Translator",
+                            modifier = Modifier.weight(1f),
+                            color = muted(),
+                            fontSize = 9.sp,
+                            lineHeight = 13.sp,
+                        )
+                    }
+                    Spacer(Modifier.height(13.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        GlasmioIconButton(
+                            modifier = Modifier.size(30.dp),
+                            onClick = { onDontShowAgainChange(!dontShowAgain) },
+                            size = 30.dp,
+                            backdrop = LocalGlassBackdrop.current,
+                            emphasis = GlassEmphasis.Regular,
+                            sampleBackdrop = true,
+                        ) {
+                            SfIcon(
+                                if (dontShowAgain) "checkmark.square.fill" else "square",
+                                if (dontShowAgain) "已选择不再显示" else "选择不再显示",
+                                tint = ink(),
+                                size = 17.dp,
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            "不再显示",
+                            modifier = Modifier.clickable {
+                                onDontShowAgainChange(!dontShowAgain)
+                            },
+                            color = muted(),
+                            fontSize = 11.sp,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun TranslatorHome(activity: MainActivity) {
     val prefs = remember { activity.getSharedPreferences("translator_setup", Context.MODE_PRIVATE) }
     var selectedJapaneseSource by remember {
@@ -402,6 +523,12 @@ private fun TranslatorHome(activity: MainActivity) {
     )
     var status by remember { mutableStateOf("准备就绪 · 在线翻译") }
     var selectedTab by remember { mutableStateOf("home") }
+    var showFreeUseNotice by rememberSaveable {
+        mutableStateOf(!prefs.getBoolean("free_use_notice_dont_show_again", false))
+    }
+    var freeUseNoticeDontShowAgain by rememberSaveable {
+        mutableStateOf(prefs.getBoolean("free_use_notice_dont_show_again", false))
+    }
     val navigationCompactProgress = remember { mutableFloatStateOf(0f) }
 
     LaunchedEffect(isDarkAppearance) {
@@ -1213,6 +1340,26 @@ private fun TranslatorHome(activity: MainActivity) {
                     .padding(horizontal = 26.dp)
                     .padding(top = 4.dp, bottom = 6.dp)
                     .navigationBarsPadding(),
+            )
+        }
+        if (showFreeUseNotice) {
+            FreeUseNoticeDialog(
+                dontShowAgain = freeUseNoticeDontShowAgain,
+                onDontShowAgainChange = { checked ->
+                    freeUseNoticeDontShowAgain = checked
+                    prefs.edit()
+                        .putBoolean("free_use_notice_dont_show_again", checked)
+                        .apply()
+                },
+                onDismiss = { showFreeUseNotice = false },
+                onOpenSource = {
+                    activity.startActivity(
+                        Intent(
+                            Intent.ACTION_VIEW,
+                            Uri.parse("https://github.com/khpyd777/Screen-Translator")
+                        )
+                    )
+                },
             )
         }
         }
